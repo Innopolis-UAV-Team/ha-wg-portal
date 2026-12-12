@@ -1,12 +1,12 @@
 <script setup>
 import {onMounted, onUnmounted, ref} from "vue";
 import {notify} from "@kyvg/vue3-notification";
-import {isIP} from "is-ip";
 import {apiWrapper} from "@/helpers/fetch-wrapper";
 import {base64_url_encode} from "@/helpers/encoding";
 import Modal from "@/components/Modal.vue";
 
 const exits = ref([])
+const clients = ref([])
 const lists = ref([])
 const settings = ref({DnsForwarderEnabled: false})
 const upstreams = ref('')
@@ -21,9 +21,11 @@ const iface = (x) => encodeURIComponent(x.InterfaceIdentifier)
 
 async function load() {
   try {
-    const [e, l] = await Promise.all([apiWrapper.get('/routing/exits'), apiWrapper.get('/routing/lists')])
+    const [e, l, c] = await Promise.all([apiWrapper.get('/routing/exits'), apiWrapper.get('/routing/lists'),
+      apiWrapper.get('/routing/clients')])
     exits.value = e || []
     lists.value = l || []
+    clients.value = c || []
     for (const x of exits.value) {
       if (!dirty.value[x.InterfaceIdentifier]) drafts.value[x.InterfaceIdentifier] = (x.Candidates || []).map(c => ({...c}))
     }
@@ -70,16 +72,16 @@ function addCandidate(x) {
   const p = (peers.value[id] || []).find(p => p.Identifier === text || p.DisplayName === text)
   if (!p) return notify({title: "No peer matches " + text, type: 'warn'})
   if (drafts.value[id].some(c => c.PeerIdentifier === p.Identifier)) return
-  drafts.value[id].push({PeerIdentifier: p.Identifier, DisplayName: p.DisplayName, EgressIp: ''})
+  drafts.value[id].push({PeerIdentifier: p.Identifier, DisplayName: p.DisplayName})
   dirty.value[id] = true
   pick.value[id] = ''
 }
 
-// a peer that already carries 0.0.0.0/0 (detected): adopt it, the admin still has to enter its egress IP and save
+// a peer that already carries 0.0.0.0/0 (detected): adopt it, the admin still has to save
 function adoptDetected(x, d) {
   const id = x.InterfaceIdentifier
   if (drafts.value[id].some(c => c.PeerIdentifier === d.PeerIdentifier)) return
-  drafts.value[id].push({PeerIdentifier: d.PeerIdentifier, DisplayName: d.DisplayName, EgressIp: ''})
+  drafts.value[id].push({PeerIdentifier: d.PeerIdentifier, DisplayName: d.DisplayName})
   dirty.value[id] = true
 }
 
@@ -88,22 +90,40 @@ function removeCandidate(x, i) {
   dirty.value[x.InterfaceIdentifier] = true
 }
 
-const candidatesValid = (x) => drafts.value[x.InterfaceIdentifier].every(c => isIP(c.EgressIp.trim()))
-
 const saveCandidates = (x) => run(`Exit candidates of ${x.InterfaceIdentifier} saved`, async () => {
   await apiWrapper.put(`/routing/exits/${iface(x)}/candidates`,
-      drafts.value[x.InterfaceIdentifier].map(c => ({PeerIdentifier: c.PeerIdentifier, EgressIp: c.EgressIp.trim()})))
+      drafts.value[x.InterfaceIdentifier].map(c => ({PeerIdentifier: c.PeerIdentifier})))
   dirty.value[x.InterfaceIdentifier] = false
 })
 
 function setActive(x, peerId) {
   if (peerId === x.ActivePeerIdentifier) return
   const c = x.Candidates.find(c => c.PeerIdentifier === peerId)
-  const q = c ? `Route all exit traffic of ${x.InterfaceIdentifier} through ${c.DisplayName || peerId}?`
-      : `Disable the exit node of ${x.InterfaceIdentifier}? Peers then leave through this server directly.`
+  const q = c ? `Make ${c.DisplayName || peerId} the default exit of ${x.InterfaceIdentifier}?`
+      : `Clear the default exit of ${x.InterfaceIdentifier}? Clients without their own exit then use the usable exit with the fewest clients.`
   if (!window.confirm(q)) return
-  run("Active exit node changed", () => apiWrapper.put(`/routing/exits/${iface(x)}/active`, {PeerIdentifier: peerId}))
+  run("Default exit changed", () => apiWrapper.put(`/routing/exits/${iface(x)}/active`, {PeerIdentifier: peerId}))
 }
+
+const when = (t) => t ? new Date(t).toLocaleString() : ''
+
+// --- clients
+
+const exitsOf = (ifaceId) => exits.value.find(x => x.InterfaceIdentifier === ifaceId)?.Candidates || []
+
+const clientPick = ref('')
+
+// a plain peer gets a client state (exit "default") and then shows up in the table
+function addClient() {
+  const text = clientPick.value.trim()
+  const p = Object.values(peers.value).flat().find(p => p.Identifier === text || p.DisplayName === text)
+  if (!p) return notify({title: "No peer matches " + text, type: 'warn'})
+  clientPick.value = ''
+  setClientExit({PeerIdentifier: p.Identifier, DisplayName: p.DisplayName}, '')
+}
+
+const setClientExit = (c, exit) => run(`Exit of ${c.DisplayName || c.PeerIdentifier} set`,
+    () => apiWrapper.put(`/routing/clients/${base64_url_encode(c.PeerIdentifier)}/exit`, {Exit: exit}))
 
 // --- lists
 
@@ -208,8 +228,8 @@ onUnmounted(() => clearInterval(timer))
     <div class="card-body">
       <div class="row">
         <div class="col-12 col-lg-4 mb-3">
-          <h6>Active exit node</h6>
-          <div class="form-check" v-for="c in [{PeerIdentifier: '', DisplayName: 'None (direct)'}, ...(x.Candidates || [])]"
+          <h6>Default exit</h6>
+          <div class="form-check" v-for="c in [{PeerIdentifier: '', DisplayName: 'None'}, ...(x.Candidates || [])]"
                :key="c.PeerIdentifier" :class="{'text-success fw-bold': c.PeerIdentifier && c.PeerIdentifier === x.ActivePeerIdentifier}">
             <input class="form-check-input" type="radio" :id="`exit-${x.InterfaceIdentifier}-${c.PeerIdentifier}`"
                    :name="`exit-${x.InterfaceIdentifier}`" :disabled="busy"
@@ -217,7 +237,7 @@ onUnmounted(() => clearInterval(timer))
             <label class="form-check-label" :for="`exit-${x.InterfaceIdentifier}-${c.PeerIdentifier}`">
               {{ c.DisplayName || c.PeerIdentifier }}
               <small v-if="c.EgressIp" class="text-muted">({{ c.EgressIp }})</small>
-              <span v-if="c.PeerIdentifier && c.PeerIdentifier === x.ActivePeerIdentifier" class="badge bg-success ms-1">active</span>
+              <span v-if="c.PeerIdentifier && c.PeerIdentifier === x.ActivePeerIdentifier" class="badge bg-success ms-1">default</span>
             </label>
           </div>
         </div>
@@ -229,7 +249,7 @@ onUnmounted(() => clearInterval(timer))
             <span v-if="!x.Candidates?.length">Until this interface has exit candidates, such a route sends <em>all</em>
               of a standalone server's own traffic through the peer. HA nodes ignore it.</span>
             <span v-else>They are ignored while this interface has exit candidates.</span>
-            Add them as candidates, enter their egress IP and save.
+            Add them as candidates and save.
             <div v-for="d in x.Detected" :key="d.PeerIdentifier" class="mt-1">
               {{ d.DisplayName || d.PeerIdentifier }}
               <button class="btn btn-sm btn-outline-dark ms-2" type="button" :disabled="busy"
@@ -241,17 +261,25 @@ onUnmounted(() => clearInterval(timer))
             <thead>
             <tr>
               <th scope="col">Peer</th>
+              <th scope="col">Slot</th>
               <th scope="col">Egress IP</th>
+              <th scope="col">Last poll</th>
               <th scope="col" class="text-end"></th>
             </tr>
             </thead>
             <tbody>
             <tr v-for="(c, i) in drafts[x.InterfaceIdentifier]" :key="c.PeerIdentifier">
-              <td>{{ c.DisplayName || c.PeerIdentifier }} <br><small class="text-muted text-break">{{ c.PeerIdentifier }}</small></td>
               <td>
-                <input v-model="c.EgressIp" class="form-control form-control-sm" :class="{'is-invalid': !isIP(c.EgressIp.trim())}"
-                       placeholder="public IP of the exit host" type="text" required
-                       @input="dirty[x.InterfaceIdentifier] = true">
+                {{ c.DisplayName || c.PeerIdentifier }}
+                <span v-if="c.IsDefault" class="badge bg-success ms-1">default</span>
+                <br><small class="text-muted text-break">{{ c.PeerIdentifier }}</small>
+                <div v-if="c.Problem" class="text-danger small">{{ c.Problem }}</div>
+              </td>
+              <td>{{ c.Slot || '' }}</td>
+              <td>{{ c.EgressIp }}</td>
+              <td>
+                <small>{{ when(c.LastPollAt) }}</small>
+                <span v-if="c.Slot" class="badge ms-1" :class="c.Healthy ? 'bg-success' : 'bg-secondary'">{{ c.Healthy ? 'alive' : 'silent' }}</span>
               </td>
               <td class="text-end">
                 <button class="btn btn-sm btn-outline-danger" :disabled="busy" @click="removeCandidate(x, i)" title="Remove candidate">
@@ -275,7 +303,7 @@ onUnmounted(() => clearInterval(timer))
               <button class="btn btn-sm btn-secondary" type="submit"><i class="fa-solid fa-plus"></i> Add</button>
             </div>
             <div class="col-auto">
-              <button class="btn btn-sm btn-primary" type="button" :disabled="busy || !dirty[x.InterfaceIdentifier] || !candidatesValid(x)"
+              <button class="btn btn-sm btn-primary" type="button" :disabled="busy || !dirty[x.InterfaceIdentifier]"
                       @click="saveCandidates(x)">Save candidates</button>
             </div>
           </form>
@@ -283,6 +311,53 @@ onUnmounted(() => clearInterval(timer))
       </div>
     </div>
   </div>
+
+  <h3 class="mt-4">Clients</h3>
+  <p class="text-muted small">
+    Peers with their own exit or running <code>wgp-client</code>. <strong>Default</strong> follows the interface's
+    default exit, <strong>none</strong> leaves through the server directly.
+  </p>
+  <div class="table-responsive">
+    <p v-if="clients.length === 0">No managed clients and no assigned exits yet.</p>
+    <table v-else class="table table-sm align-middle">
+      <thead>
+      <tr>
+        <th scope="col">Peer</th>
+        <th scope="col">Interface</th>
+        <th scope="col">Managed</th>
+        <th scope="col">Last poll</th>
+        <th scope="col">Exit</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr v-for="c in clients" :key="c.PeerIdentifier">
+        <td>{{ c.DisplayName || c.PeerIdentifier }}</td>
+        <td>{{ c.InterfaceIdentifier }}</td>
+        <td>{{ c.Managed ? (c.Version || 'yes') : 'no' }}</td>
+        <td><small>{{ when(c.LastPollAt) }}</small></td>
+        <td>
+          <select class="form-select form-select-sm" :value="c.Exit" :disabled="busy" @change="setClientExit(c, $event.target.value)">
+            <option value="">default</option>
+            <option value="none">none</option>
+            <option v-for="e in exitsOf(c.InterfaceIdentifier)" :key="e.PeerIdentifier" :value="e.PeerIdentifier">{{ e.DisplayName || e.PeerIdentifier }}</option>
+          </select>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+  </div>
+  <form class="row g-2 mb-3" @submit.prevent="addClient">
+    <div class="col-12 col-md-6">
+      <input v-model="clientPick" class="form-control form-control-sm" list="client-peers"
+             placeholder="assign an exit to another peer: search by name or key" type="text">
+      <datalist id="client-peers">
+        <option v-for="p in Object.values(peers).flat()" :key="p.Identifier" :value="p.Identifier">{{ p.DisplayName }}</option>
+      </datalist>
+    </div>
+    <div class="col-auto">
+      <button class="btn btn-sm btn-secondary" type="submit" :disabled="busy"><i class="fa-solid fa-plus"></i> Add</button>
+    </div>
+  </form>
 
   <h3 class="mt-4">Lists</h3>
   <p class="text-muted small">

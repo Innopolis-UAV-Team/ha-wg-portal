@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,8 +24,9 @@ func init() {
 }
 
 type fakePolicy struct {
-	specs []domain.PolicySpec
-	err   error
+	specs  []domain.PolicySpec
+	err    error
+	usable map[int]bool
 }
 
 func (f *fakePolicy) Apply(_ context.Context, s domain.PolicySpec) error {
@@ -31,6 +34,7 @@ func (f *fakePolicy) Apply(_ context.Context, s domain.PolicySpec) error {
 	return f.err
 }
 func (f *fakePolicy) Verify(context.Context, domain.PolicySpec) error { return nil }
+func (f *fakePolicy) UsableExitSlots(context.Context) map[int]bool    { return f.usable }
 func (f *fakePolicy) AddDnsEntry(domain.RoutingListKind, netip.Addr, uint32) error {
 	return nil
 }
@@ -80,11 +84,15 @@ func cidrs(s string) []domain.Cidr {
 	return c
 }
 
-func savePeer(t *testing.T, repo *adapters.SqlRepo, id, addr, extra string) {
+func savePeer(t *testing.T, repo *adapters.SqlRepo, id, addr, extra string, mod ...func(p *domain.Peer)) {
 	t.Helper()
 	p := &domain.Peer{Identifier: domain.PeerIdentifier(id), InterfaceIdentifier: "wg0", DisplayName: id,
 		ExtraAllowedIPsStr: extra}
 	p.Interface.Addresses = cidrs(addr)
+	p.Interface.KeyPair = domain.KeyPair{PrivateKey: "priv-" + id, PublicKey: id}
+	for _, fn := range mod {
+		fn(p)
+	}
 	require.NoError(t, repo.SavePeer(context.Background(), p.Identifier,
 		func(*domain.Peer) (*domain.Peer, error) { return p, nil }))
 }
@@ -95,18 +103,35 @@ func peerExtra(t *testing.T, repo *adapters.SqlRepo, id string) string {
 	return p.ExtraAllowedIPsStr
 }
 
+func saveUser(t *testing.T, repo *adapters.SqlRepo, id string, admin bool) {
+	t.Helper()
+	require.NoError(t, repo.SaveUser(context.Background(), domain.UserIdentifier(id),
+		func(*domain.User) (*domain.User, error) {
+			return &domain.User{Identifier: domain.UserIdentifier(id), IsAdmin: admin}, nil
+		}))
+}
+
+func lastSpec(policy *fakePolicy) domain.PolicyInterface {
+	return policy.specs[len(policy.specs)-1].Interfaces[0]
+}
+
 func TestExitSelectionAndApply(t *testing.T) {
-	m, repo, policy, saver := newTestManager(t)
+	m, repo, policy, _ := newTestManager(t)
 	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
 
 	require.NoError(t, repo.SaveInterface(ctx, "wg0", func(*domain.Interface) (*domain.Interface, error) {
 		return &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer, Backend: "local",
-			Addresses: cidrs("10.11.12.1/24")}, nil
+			Addresses: cidrs("10.11.12.1/24"), ListenPort: 51901, KeyPair: domain.KeyPair{PrivateKey: "srv"}}, nil
 	}))
+	saveUser(t, repo, "bob", false)
+	saveUser(t, repo, "root", true)
 	savePeer(t, repo, "client", "10.11.12.2/32", "")
-	savePeer(t, repo, "exit-a", "10.11.12.20/32", "")
-	savePeer(t, repo, "exit-b", "10.11.12.21/32", "192.168.50.0/24")
+	savePeer(t, repo, "exit-a", "10.11.12.20/32", "", func(p *domain.Peer) { p.UserIdentifier = "root" })
+	savePeer(t, repo, "exit-b", "10.11.12.21/32", "192.168.50.0/24", func(p *domain.Peer) { p.PresharedKey = "psk" })
 	savePeer(t, repo, "probe", "10.11.12.30/32", "")
+	savePeer(t, repo, "site", "10.11.12.50/32", "192.168.60.0/24")
+	savePeer(t, repo, "bobs", "10.11.12.40/32", "", func(p *domain.Peer) { p.UserIdentifier = "bob" })
+	savePeer(t, repo, "nokey", "10.11.12.41/32", "", func(p *domain.Peer) { p.Interface.PrivateKey = "" })
 	require.NoError(t, repo.SaveHaProbePeer(ctx, &domain.HaProbePeer{InterfaceIdentifier: "wg0",
 		PeerIdentifier: "probe", ExitPeerIdentifier: "client"}))
 
@@ -115,13 +140,31 @@ func TestExitSelectionAndApply(t *testing.T) {
 	require.Len(t, policy.specs, 1)
 	assert.False(t, policy.specs[0].Enabled())
 
-	_, err := m.SetExitCandidates(ctx, "wg0", []domain.ExitCandidate{{PeerIdentifier: "exit-a", EgressIp: "bad"}})
-	assert.True(t, errors.Is(err, domain.ErrInvalidData))
-	info, err := m.SetExitCandidates(ctx, "wg0", []domain.ExitCandidate{
-		{PeerIdentifier: "exit-a", EgressIp: "192.0.2.20"}, {PeerIdentifier: "exit-b", EgressIp: "192.0.2.21"}})
+	// admission: no exit owned by a non-admin, none without a stored private key
+	for _, bad := range []domain.PeerIdentifier{"bobs", "nokey"} {
+		_, err := m.SetExitCandidates(ctx, "wg0", []domain.ExitCandidate{{PeerIdentifier: bad}})
+		assert.True(t, errors.Is(err, domain.ErrInvalidData), bad)
+	}
+	info, err := m.SetExitCandidates(ctx, "wg0", []domain.ExitCandidate{{PeerIdentifier: "exit-a"},
+		{PeerIdentifier: "exit-b"}})
 	require.NoError(t, err)
-	assert.Len(t, info.Candidates, 2)
+	require.Len(t, info.Candidates, 2)
 	assert.Empty(t, info.ActivePeerIdentifier)
+	// slot 1 is reserved: its port 51901 is the interface's listen port
+	assert.Equal(t, []int{2, 3}, []int{info.Candidates[0].Slot, info.Candidates[1].Slot})
+
+	// later edits of a candidate: no key change, no non-admin owner; an admin owner is fine
+	exitA, err := repo.GetPeer(ctx, "exit-a")
+	require.NoError(t, err)
+	edited := *exitA
+	edited.UserIdentifier = "bob"
+	assert.True(t, errors.Is(m.ValidatePeer(ctx, &edited), domain.ErrInvalidData))
+	edited = *exitA
+	edited.Interface.PrivateKey = "other"
+	assert.True(t, errors.Is(m.ValidatePeer(ctx, &edited), domain.ErrInvalidData))
+	edited = *exitA
+	edited.UserIdentifier = ""
+	assert.NoError(t, m.ValidatePeer(ctx, &edited))
 
 	// only candidates may carry the default route on an exit-mode interface
 	err = m.ValidatePeer(ctx, &domain.Peer{Identifier: "client", InterfaceIdentifier: "wg0",
@@ -131,30 +174,56 @@ func TestExitSelectionAndApply(t *testing.T) {
 	info, err = m.SetActiveExit(ctx, "wg0", "exit-a")
 	require.NoError(t, err)
 	assert.Equal(t, domain.PeerIdentifier("exit-a"), info.ActivePeerIdentifier)
-	assert.Equal(t, "0.0.0.0/0", peerExtra(t, repo, "exit-a")) // no ::/0, wg0 has no IPv6
-
-	require.NoError(t, m.Apply(ctx))
-	spec := policy.specs[len(policy.specs)-1]
-	require.Len(t, spec.Interfaces, 1)
-	assert.Equal(t, domain.PolicyInterface{Name: "wg0", ExitMode: true, Exit: true,
-		ProbeSources: []netip.Addr{netip.MustParseAddr("10.11.12.30")}}, spec.Interfaces[0])
-
-	saver.updates = nil
-	_, err = m.SetActiveExit(ctx, "wg0", "exit-b")
-	require.NoError(t, err)
-	assert.Equal(t, []domain.PeerIdentifier{"exit-a", "exit-b"}, saver.updates) // loser first
-	assert.Equal(t, "", peerExtra(t, repo, "exit-a"))
-	assert.Equal(t, "192.168.50.0/24,0.0.0.0/0", peerExtra(t, repo, "exit-b"))
-
+	assert.True(t, info.Candidates[0].IsDefault)
+	assert.Equal(t, "", peerExtra(t, repo, "exit-a")) // a standalone server never writes the legacy marker
 	_, err = m.SetActiveExit(ctx, "wg0", "client")
 	assert.True(t, errors.Is(err, domain.ErrInvalidData))
 
-	// removing the active exit from the candidates clears the marker
-	info, err = m.SetExitCandidates(ctx, "wg0", []domain.ExitCandidate{{PeerIdentifier: "exit-a",
-		EgressIp: "192.0.2.20"}})
+	// no exit usable here: clients fail closed
+	require.NoError(t, m.Apply(ctx))
+	assert.Equal(t, domain.PolicyInterface{Name: "wg0", ExitMode: true,
+		ProbeSources: []netip.Addr{netip.MustParseAddr("10.11.12.30")}, Table: 0,
+		Addresses: []netip.Prefix{netip.MustParsePrefix("10.11.12.1/24")}, PrivateKey: "srv",
+		PeerNetworks: []netip.Prefix{netip.MustParsePrefix("192.168.60.0/24")}, // exit-b's network is excluded
+		Exits: []domain.PolicyExit{
+			{Slot: 2, PublicKey: "exit-a", TunnelIps: []netip.Addr{netip.MustParseAddr("10.11.12.20")}},
+			{Slot: 3, PublicKey: "exit-b", PresharedKey: "psk", TunnelIps: []netip.Addr{netip.MustParseAddr("10.11.12.21")}},
+		},
+		DefaultExit: domain.ExitTargetUnreachable}, lastSpec(policy))
+
+	// both usable, the client assigned to exit-b: a 5215 rule for it; a usability change alone re-applies
+	policy.usable = map[int]bool{2: true, 3: true}
+	require.NoError(t, m.SetClientExit(ctx, "client", "exit-b"))
+	assert.True(t, errors.Is(m.SetClientExit(ctx, "client", "probe"), domain.ErrInvalidData))
+	require.NoError(t, m.Apply(ctx))
+	assert.Equal(t, 2, lastSpec(policy).DefaultExit)
+	assert.Equal(t, []domain.PolicyClientExit{{Source: netip.MustParseAddr("10.11.12.2"), Exit: 3}},
+		lastSpec(policy).ClientExits)
+
+	// the default exit is down here: everyone goes to exit-b, so the client needs no own rule
+	policy.usable = map[int]bool{3: true}
+	require.NoError(t, m.Apply(ctx))
+	assert.Equal(t, 3, lastSpec(policy).DefaultExit)
+	assert.Empty(t, lastSpec(policy).ClientExits)
+
+	require.NoError(t, m.SetClientExit(ctx, "client", domain.ClientExitNone))
+	require.NoError(t, m.Apply(ctx))
+	assert.Equal(t, []domain.PolicyClientExit{{Source: netip.MustParseAddr("10.11.12.2"), Exit: domain.ExitTargetMain}},
+		lastSpec(policy).ClientExits)
+	clients, err := m.GetClients(ctx)
 	require.NoError(t, err)
-	assert.Empty(t, info.ActivePeerIdentifier)
-	assert.Equal(t, "192.168.50.0/24", peerExtra(t, repo, "exit-b"))
+	require.Len(t, clients, 1)
+	assert.Equal(t, "none", clients[0].Exit)
+
+	// removing a candidate keeps the others' slots, a new one gets the lowest free slot
+	info, err = m.SetExitCandidates(ctx, "wg0", []domain.ExitCandidate{{PeerIdentifier: "exit-b"}})
+	require.NoError(t, err)
+	assert.Equal(t, 3, info.Candidates[0].Slot)
+	assert.Empty(t, info.ActivePeerIdentifier) // the default was removed
+	info, err = m.SetExitCandidates(ctx, "wg0", []domain.ExitCandidate{{PeerIdentifier: "exit-b"},
+		{PeerIdentifier: "exit-a"}})
+	require.NoError(t, err)
+	assert.Equal(t, []int{3, 2}, []int{info.Candidates[0].Slot, info.Candidates[1].Slot})
 
 	// lists: invalid content is rejected, valid content reaches the spec; blackhole wins for domains
 	_, err = m.SaveList(ctx, "", ListRequest{Name: "x", Kind: domain.RoutingListBypass, Content: ptr("not valid!")})
@@ -168,8 +237,7 @@ func TestExitSelectionAndApply(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, m.Apply(ctx))
-	spec = policy.specs[len(policy.specs)-1]
-	assert.False(t, spec.Interfaces[0].Exit)
+	spec := policy.specs[len(policy.specs)-1]
 	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.58/32")}, spec.Block)
 	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.57/32")}, spec.Bypass)
 	kind, _ := m.matcher.Load().match("www.both.test.")
@@ -185,10 +253,92 @@ func TestExitSelectionAndApply(t *testing.T) {
 	stored, _ := repo.GetRoutingList(ctx, block.Id)
 	assert.Equal(t, "192.0.2.58\nboth.test\n", stored.Content)
 
-	// unchanged DB: nothing is re-applied
+	// unchanged DB and usability: nothing is re-applied; a usability change that moves a target is
+	_, err = m.SetActiveExit(ctx, "wg0", "exit-a")
+	require.NoError(t, err)
+	require.NoError(t, m.Apply(ctx))
+	assert.Equal(t, 3, lastSpec(policy).DefaultExit) // exit-a (slot 2) is not usable: fall back to exit-b
 	n := len(policy.specs)
 	require.NoError(t, m.Apply(ctx))
 	assert.Len(t, policy.specs, n)
+	policy.usable = map[int]bool{2: true}
+	require.NoError(t, m.Apply(ctx))
+	assert.Len(t, policy.specs, n+1)
+	assert.Equal(t, 2, lastSpec(policy).DefaultExit)
+}
+
+func TestEffectiveExit(t *testing.T) {
+	exits := []exitState{
+		{Id: "a", Slot: 1, Default: true, Usable: true},
+		{Id: "b", Slot: 2, Usable: true},
+		{Id: "c", Slot: 3, Usable: true},
+	}
+	down := func(ids ...string) []exitState {
+		out := slices.Clone(exits)
+		for i := range out {
+			out[i].Usable = !slices.Contains(ids, out[i].Id)
+		}
+		return out
+	}
+	load := map[string]int{"b": 5, "c": 2}
+	noDefault := slices.Clone(exits)
+	for i := range noDefault {
+		noDefault[i].Default = false
+	}
+	noDefault[1].Usable = false // b
+	cases := []struct {
+		name  string
+		own   string
+		exits []exitState
+		want  int
+	}{
+		{"default", "", exits, 1},
+		{"assigned", "b", exits, 2},
+		{"none", domain.ClientExitNone, down("a", "b", "c"), domain.ExitTargetMain},
+		{"assigned down: default", "b", down("b"), 1},
+		{"unknown exit: default", "gone", exits, 1},
+		{"default down: fewest clients", "", down("a"), 3},
+		{"assigned and default down: fewest clients", "c", down("a", "c"), 2},
+		{"all down: unreachable", "b", down("a", "b", "c"), domain.ExitTargetUnreachable},
+		{"no exits, no default: main", "", nil, domain.ExitTargetMain},
+		{"no default exit: main", "", noDefault, domain.ExitTargetMain},
+		{"no default exit, assigned down: fewest clients", "b", noDefault[:2], 1},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, effectiveExit(c.own, c.exits, load), c.name)
+	}
+}
+
+func TestPeerNetworks(t *testing.T) {
+	iface := &domain.Interface{Type: domain.InterfaceTypeServer, Addresses: cidrs("10.11.12.1/24,fd00::1/64")}
+	peers := []domain.Peer{
+		{Identifier: "client", Interface: domain.PeerInterfaceConfig{Addresses: cidrs("10.11.12.2/32,fd00::2/128")}},
+		{Identifier: "site", ExtraAllowedIPsStr: "192.168.60.0/24,0.0.0.0/0,::/0,10.11.12.128/25",
+			Interface: domain.PeerInterfaceConfig{Addresses: cidrs("10.99.0.2/32")}}, // an address outside the subnet
+		{Identifier: "site2", ExtraAllowedIPsStr: "192.168.60.0/24,fd01::/64"},
+		{Identifier: "exit", ExtraAllowedIPsStr: "192.168.50.0/24,0.0.0.0/0"},
+	}
+	got := peerNetworks(iface, peers, []domain.ExitCandidate{{PeerIdentifier: "exit"}})
+	var s []string
+	for _, p := range got {
+		s = append(s, p.String())
+	}
+	assert.Equal(t, []string{"10.99.0.2/32", "192.168.60.0/24", "fd01::/64"}, s)
+}
+
+func TestAllocateSlots(t *testing.T) {
+	used := reservedSlots([]domain.Interface{{ListenPort: 51820}, {ListenPort: 51902}})
+	assert.Equal(t, map[int]bool{2: true}, used)
+	c := []domain.ExitCandidate{{Slot: 0}, {Slot: 1}, {Slot: 0}}
+	require.NoError(t, allocateSlots(c, used))
+	assert.Equal(t, []int{3, 1, 4}, []int{c[0].Slot, c[1].Slot, c[2].Slot})
+
+	full := map[int]bool{}
+	for i := 1; i <= domain.MaxExitSlot; i++ {
+		full[i] = true
+	}
+	assert.True(t, errors.Is(allocateSlots([]domain.ExitCandidate{{}}, full), domain.ErrInvalidData))
+	assert.Equal(t, 0, domain.LowestFree(full, domain.MaxExitSlot))
 }
 
 // A peer that got 0.0.0.0/0 before exit nodes existed is reported as detected, and adopting it as a candidate
@@ -215,18 +365,67 @@ func TestDetectedExitAdoption(t *testing.T) {
 	require.NoError(t, m.Apply(ctx))
 	assert.Empty(t, bus.routeUpdates) // not in exit mode: nothing to re-sync
 
-	// adopted as a candidate: it is the active exit and no longer "detected"
+	// adopted as a candidate: no longer "detected", it carries no slot or default flag yet
 	require.NoError(t, repo.ReplaceExitCandidates(ctx, "wg0", []domain.ExitCandidate{{InterfaceIdentifier: "wg0",
-		PeerIdentifier: "legacy", EgressIp: "192.0.2.20"}})) // as replicated to an HA node, without the API
+		PeerIdentifier: "legacy"}})) // as replicated to an HA node, without the API
 	exits, err = m.GetExits(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, domain.PeerIdentifier("legacy"), exits[0].ActivePeerIdentifier)
+	assert.Empty(t, exits[0].ActivePeerIdentifier)
 	assert.Empty(t, exits[0].Detected)
 
 	require.NoError(t, m.Apply(ctx))
 	assert.Equal(t, []domain.InterfaceIdentifier{"wg0"}, bus.routeUpdates) // entered exit mode
 	require.NoError(t, m.Apply(ctx))
 	assert.Len(t, bus.routeUpdates, 1) // unchanged: no second re-sync
+}
+
+// The legacy marker makes a candidate the default exit; the coordinator strips it only once every node reports a
+// version, a standalone server at once.
+func TestExitMigration(t *testing.T) {
+	m, repo, policy, _ := newTestManager(t)
+	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
+	m.cfg.Ha.Role = config.HaRoleOrchestrator
+	require.NoError(t, repo.SaveInterface(ctx, "wg0", func(*domain.Interface) (*domain.Interface, error) {
+		return &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer, Backend: "local",
+			Addresses: cidrs("10.11.12.1/24")}, nil
+	}))
+	savePeer(t, repo, "exit-a", "10.11.12.20/32", "")
+	savePeer(t, repo, "legacy", "10.11.12.30/32", "10.9.0.0/24,0.0.0.0/0", func(p *domain.Peer) {
+		p.Interface.PrivateKey = "" // fails admission: flagged, but kept
+	})
+	require.NoError(t, repo.ReplaceExitCandidates(ctx, "wg0", []domain.ExitCandidate{
+		{InterfaceIdentifier: "wg0", PeerIdentifier: "exit-a", Slot: 1},
+		{InterfaceIdentifier: "wg0", PeerIdentifier: "legacy"}}))
+	require.NoError(t, repo.SaveHaNode(ctx, &domain.HaNode{NodeId: "old"}))
+
+	done, err := m.MigrateExits(ctx)
+	require.NoError(t, err)
+	assert.False(t, done)
+	exits, err := m.GetExits(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, domain.PeerIdentifier("legacy"), exits[0].ActivePeerIdentifier)
+	assert.Equal(t, 2, exits[0].Candidates[1].Slot)
+	assert.NotEmpty(t, exits[0].Candidates[1].Problem)
+	assert.Equal(t, "10.9.0.0/24,0.0.0.0/0", peerExtra(t, repo, "legacy")) // the old node still routes by it
+
+	// while an old node runs, a new default exit moves the marker too
+	_, err = m.SetActiveExit(ctx, "wg0", "exit-a")
+	require.NoError(t, err)
+	assert.Equal(t, "0.0.0.0/0", peerExtra(t, repo, "exit-a"))
+	assert.Equal(t, "10.9.0.0/24", peerExtra(t, repo, "legacy"))
+
+	require.NoError(t, repo.TouchHaNodeHeartbeat(ctx, "old", time.Now(), "v2"))
+	done, err = m.MigrateExits(ctx)
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Equal(t, "", peerExtra(t, repo, "exit-a"))
+	exits, err = m.GetExits(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, domain.PeerIdentifier("exit-a"), exits[0].ActivePeerIdentifier)
+
+	policy.usable = map[int]bool{1: true}
+	require.NoError(t, m.Apply(ctx))
+	assert.Equal(t, 1, lastSpec(policy).DefaultExit)
 }
 
 func TestExitCandidateLifecycle(t *testing.T) {
@@ -250,8 +449,7 @@ func TestExitCandidateLifecycle(t *testing.T) {
 	saveIface()
 	savePeer(t, repo, "exit-a", "10.11.12.20/32", "")
 	savePeer(t, repo, "legacy", "10.11.12.30/32", "0.0.0.0/0")
-	_, err := m.SetExitCandidates(ctx, "wg0",
-		[]domain.ExitCandidate{{PeerIdentifier: "exit-a", EgressIp: "192.0.2.20"}})
+	_, err := m.SetExitCandidates(ctx, "wg0", []domain.ExitCandidate{{PeerIdentifier: "exit-a"}})
 	require.NoError(t, err)
 
 	// a peer that had the default route before exit mode stays editable

@@ -2,7 +2,10 @@ package policyroute
 
 import (
 	"net"
+	"net/netip"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -25,14 +28,80 @@ func TestIsOurRule(t *testing.T) {
 		{"bypass", rule(domain.RulePrefBypass, unix.RT_TABLE_MAIN, "wg0", domain.PolicyBypassMark, nil), true},
 		{"probe", rule(domain.RulePrefProbe, unix.RT_TABLE_MAIN, "wg0", 0, src), true},
 		{"exit", rule(domain.RulePrefExit, domain.ExitRoutingTable(7), "wg0", 0, nil), true},
+		// no default exit: replaced by an exit table later, so it must be ours to remove (lab, 2026-12-12)
+		{"no default exit", rule(domain.RulePrefExit, unix.RT_TABLE_MAIN, "wg0", 0, nil), true},
 		{"foreign table at our pref", rule(domain.RulePrefProbe, 100, "", 0, src), false},
 		{"foreign rule without iif", rule(domain.RulePrefBypass, unix.RT_TABLE_MAIN, "", 0, nil), false},
 		{"foreign exit pref", rule(domain.RulePrefExit, 200, "eth0", 0, nil), false},
 		{"other pref", rule(5300, unix.RT_TABLE_MAIN, "wg0", domain.PolicyBypassMark, nil), false},
+		{"overlay", rule(domain.RulePrefOverlay, domain.OverlayRoutingTable, "", 0, nil), true},
+		{"foreign overlay pref", rule(domain.RulePrefOverlay, 100, "", 0, nil), false},
+		{"client exit", rule(domain.RulePrefClientExit, domain.UnreachableRoutingTable, "wg0", 0, src), true},
+		{"client none", rule(domain.RulePrefClientExit, unix.RT_TABLE_MAIN, "wg0", 0, src), true},
+		{"foreign client exit pref", rule(domain.RulePrefClientExit, 100, "wg0", 0, src), false},
 	}
 	for _, c := range cases {
 		if got := isOurRule(c.rule); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
+}
+
+func TestDesiredRulesAndAntiSpoof(t *testing.T) {
+	wg0 := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "wg0", Index: 5}}
+	wgx1 := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "wgx1", Index: 7}}
+	client := netip.MustParseAddr("10.11.12.5")
+	spec := domain.PolicySpec{Interfaces: []domain.PolicyInterface{{
+		Name:        "wg0",
+		Addresses:   []netip.Prefix{netip.MustParsePrefix("10.11.12.1/24")},
+		Exits:       []domain.PolicyExit{{Slot: 1, TunnelIps: []netip.Addr{netip.MustParseAddr("10.11.12.20")}}, {Slot: 2}},
+		DefaultExit: 1,
+		ClientExits: []domain.PolicyClientExit{{Source: client, Exit: 2}},
+	}}}
+	c := &Controller{}
+	type got struct {
+		pref, table int
+		iif, src    string
+	}
+	var rules []got
+	for _, r := range c.desiredRules(spec, map[string]netlink.Link{"wg0": wg0}, map[int]netlink.Link{1: wgx1}) {
+		if r.Family != netlink.FAMILY_V4 {
+			continue
+		}
+		g := got{pref: r.Priority, table: r.Table, iif: r.IifName}
+		if r.Src != nil {
+			g.src = r.Src.String()
+		}
+		rules = append(rules, g)
+		assert.True(t, isOurRule(r), "%+v", g)
+	}
+	assert.Equal(t, []got{
+		{domain.RulePrefOverlay, domain.OverlayRoutingTable, "", ""},
+		{domain.RulePrefBypass, unix.RT_TABLE_MAIN, "wg0", ""},
+		// wgx2 is missing, so its client fails closed
+		{domain.RulePrefClientExit, domain.UnreachableRoutingTable, "wg0", "10.11.12.5/32"},
+		{domain.RulePrefExit, domain.ExitRoutingTable(7), "wg0", ""},
+	}, rules)
+
+	assert.Equal(t, [][]string{
+		{"-i", "wgx1", "-s", "10.11.12.20/32", "-o", "wg0", "-j", "ACCEPT"},
+		{"-i", "wgx1", "-s", "10.11.12.0/24", "-j", "DROP"},
+		{"-i", "wgx2", "-s", "10.11.12.0/24", "-j", "DROP"},
+	}, antiSpoofRules(spec, families[0]))
+
+	// without exits: no overlay rule and no exit rules
+	spec.Interfaces[0].Exits = nil
+	for _, r := range c.desiredRules(spec, map[string]netlink.Link{"wg0": wg0}, nil) {
+		assert.Equal(t, domain.RulePrefBypass, r.Priority)
+	}
+}
+
+func TestRouteKey(t *testing.T) {
+	_, dst, _ := net.ParseCIDR("0.0.0.0/0")
+	a := netlink.Route{Table: 9, Dst: dst, LinkIndex: 3, Type: unix.RTN_UNICAST}
+	b := netlink.Route{Table: 9, LinkIndex: 3, Type: unix.RTN_UNICAST} // listed without Dst
+	assert.Equal(t, routeKey(a, netlink.FAMILY_V4), routeKey(b, netlink.FAMILY_V4))
+	u := netlink.Route{Table: 9, Dst: dst, Type: unix.RTN_UNREACHABLE}
+	lo := netlink.Route{Table: 9, LinkIndex: 1, Type: unix.RTN_UNREACHABLE} // IPv6 lists them on lo
+	assert.Equal(t, routeKey(u, netlink.FAMILY_V6), routeKey(lo, netlink.FAMILY_V6))
 }

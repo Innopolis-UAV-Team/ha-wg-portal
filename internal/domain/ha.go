@@ -13,6 +13,8 @@ type HaNode struct {
 	LastProbeOk      bool
 	LastProbeResult  string // observed egress IP or the probe error
 	ConsecutiveFails int
+	MeshIndex        *int   `gorm:"uniqueIndex"` // 1-63, allocated by the node on start; NULL until then
+	Version          string // wg-portal version, written with the heartbeat (empty: too old for exits over wgx)
 }
 
 // HaState is the single-row cluster state (Id is always 1).

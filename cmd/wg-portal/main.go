@@ -164,6 +164,9 @@ func main() {
 	if !cfg.Ha.IsOrchestrator() { // the orchestrator never touches the kernel, it only serves the API
 		go routingManager.Run(ctx, cfg.Ha.ReconcileInterval)
 	}
+	if !cfg.Ha.IsNode() { // nodes never write the shared DB; the coordinator migrates for them
+		go routingManager.RunExitMigration(ctx, time.Minute)
+	}
 
 	validatorManager := validator.New()
 

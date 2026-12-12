@@ -58,9 +58,12 @@ func TestClientApi(t *testing.T) {
 	saveClientPeer(t, repo, disabled, "10.11.12.3/32", func(p *domain.Peer) { p.Disabled = new(time.Now()) })
 	clientId, exitId := domain.PeerIdentifier(client.PublicKey), domain.PeerIdentifier(exit.PublicKey)
 	require.NoError(t, repo.ReplaceExitCandidates(ctx, "wg0",
-		[]domain.ExitCandidate{{InterfaceIdentifier: "wg0", PeerIdentifier: exitId}}))
+		[]domain.ExitCandidate{{InterfaceIdentifier: "wg0", PeerIdentifier: exitId, Slot: 3}}))
 	require.NoError(t, repo.SaveHaNode(ctx, &domain.HaNode{NodeId: "node-a", PublicIp: "203.0.113.10",
 		LastProbeOk: true}))
+	idx, err := repo.AllocateHaNodeMeshIndex(ctx, "node-a")
+	require.NoError(t, err)
+	assert.Equal(t, 1, idx)
 
 	// both sides derive the same key
 	k, err := m.ClientKey(ctx, clientId)
@@ -76,11 +79,12 @@ func TestClientApi(t *testing.T) {
 	// the admin's preferred jumper survives the client's writes
 	require.NoError(t, repo.UpsertClientState(ctx,
 		&domain.ClientState{PeerIdentifier: clientId, PreferredJumper: "node-a"}, "preferred_jumper"))
-	resp, err := m.ClientPoll(ctx, clientId, "1.2.3")
+	resp, err := m.ClientPoll(ctx, clientId, "1.2.3", "192.0.2.2")
 	require.NoError(t, err)
 	assert.Equal(t, &clientapi.PollResponse{
-		Mode:            clientapi.ModeClient,
-		Jumpers:         []clientapi.Jumper{{NodeId: "node-a", Ip: "203.0.113.10", Port: 51821, Healthy: true}},
+		Mode: clientapi.ModeClient,
+		Jumpers: []clientapi.Jumper{{NodeId: "node-a", MeshIndex: 1, Ip: "203.0.113.10", Port: 51821,
+			Healthy: true}},
 		Exits:           []clientapi.Exit{{PeerId: string(exitId), Name: "10.11.12.20/32", TunnelIp: "10.11.12.20"}},
 		PreferredJumper: "node-a",
 		Mtu:             1380,
@@ -107,14 +111,52 @@ func TestClientApi(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, cs.Managed) // set exit keeps the poll fields
 
-	resp, err = m.ClientPoll(ctx, exitId, "")
+	// the exit's poll records its source IP and makes it healthy
+	resp, err = m.ClientPoll(ctx, exitId, "", "198.51.100.20")
 	require.NoError(t, err)
 	assert.Equal(t, clientapi.ModeExit, resp.Mode)
 	assert.Equal(t, 1280, resp.Mtu) // the peer's own MTU wins
+	assert.Equal(t, 51903, resp.ExitPort)
+	assert.Equal(t, "10.11.12.20", resp.TunnelIp)
+	assert.True(t, resp.Exits[0].Healthy)
+	candidates, err := repo.GetExitCandidates(ctx, "wg0")
+	require.NoError(t, err)
+	assert.Equal(t, "198.51.100.20", candidates[0].EgressIp)
+	m.now = func() time.Time { return time.Now().Add(domain.ExitPollFresh + time.Second) }
+	resp, err = m.ClientPoll(ctx, clientId, "", "192.0.2.2")
+	require.NoError(t, err)
+	assert.False(t, resp.Exits[0].Healthy)
+	candidates, err = repo.GetExitCandidates(ctx, "wg0")
+	require.NoError(t, err)
+	assert.Equal(t, "198.51.100.20", candidates[0].EgressIp) // a client's poll changes no exit
 
 	// a standalone server is a cluster of one jumper
 	cfg.Ha.Role, cfg.Ha.NodeId = config.HaRoleStandalone, "solo"
-	resp, err = m.ClientPoll(ctx, clientId, "")
+	resp, err = m.ClientPoll(ctx, clientId, "", "")
 	require.NoError(t, err)
-	assert.Equal(t, []clientapi.Jumper{{NodeId: "solo", Ip: "198.51.100.1", Port: 51821, Healthy: true}}, resp.Jumpers)
+	assert.Equal(t, []clientapi.Jumper{{NodeId: "solo", MeshIndex: 1, Ip: "198.51.100.1", Port: 51821,
+		Healthy: true}}, resp.Jumpers)
+}
+
+// Mesh indexes: the lowest free one, kept once allocated.
+func TestAllocateMeshIndex(t *testing.T) {
+	_, repo, _ := newTestManager(t)
+	ctx := context.Background()
+	for _, id := range []string{"a", "b", "c"} {
+		require.NoError(t, repo.SaveHaNode(ctx, &domain.HaNode{NodeId: id}))
+	}
+	for _, want := range []struct {
+		id  string
+		idx int
+	}{{"a", 1}, {"b", 2}, {"a", 1}} {
+		idx, err := repo.AllocateHaNodeMeshIndex(ctx, want.id)
+		require.NoError(t, err)
+		assert.Equal(t, want.idx, idx, want.id)
+	}
+	require.NoError(t, repo.DeleteHaNode(ctx, "a"))
+	idx, err := repo.AllocateHaNodeMeshIndex(ctx, "c")
+	require.NoError(t, err)
+	assert.Equal(t, 1, idx) // a's index is free again
+	_, err = repo.AllocateHaNodeMeshIndex(ctx, "unknown")
+	assert.True(t, errors.Is(err, domain.ErrNotFound), err)
 }

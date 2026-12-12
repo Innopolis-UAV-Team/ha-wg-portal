@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/h44z/wg-portal/internal"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
 )
@@ -32,7 +33,8 @@ type Repo interface {
 	GetHaNodes(ctx context.Context) ([]domain.HaNode, error)
 	GetHaNode(ctx context.Context, id string) (*domain.HaNode, error)
 	SaveHaNode(ctx context.Context, node *domain.HaNode) error
-	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time) error
+	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version string) error
+	AllocateHaNodeMeshIndex(ctx context.Context, id string) (int, error)
 	UpdateHaNodeProbe(ctx context.Context, id string, ok bool, result string, at time.Time) error
 	DeleteHaNode(ctx context.Context, id string) error
 	GetHaJoinTokens(ctx context.Context) ([]domain.HaJoinToken, error)
@@ -48,6 +50,7 @@ type Repo interface {
 	GetInterface(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Interface, error)
 	GetPeer(ctx context.Context, id domain.PeerIdentifier) (*domain.Peer, error)
 	GetExitCandidates(ctx context.Context, id domain.InterfaceIdentifier) ([]domain.ExitCandidate, error)
+	UpdateExitCandidatePoll(ctx context.Context, id domain.PeerIdentifier, egressIp string, at time.Time) error
 	GetClientState(ctx context.Context, id domain.PeerIdentifier) (*domain.ClientState, error)
 	UpsertClientState(ctx context.Context, s *domain.ClientState, columns ...string) error
 	SaveAuditEntry(ctx context.Context, entry *domain.AuditEntry) error
@@ -58,7 +61,7 @@ type PeerCreator interface {
 	CreatePeer(ctx context.Context, peer *domain.Peer) (*domain.Peer, error)
 }
 
-// ExitResolver returns the active exit candidate of an interface, nil if none is active.
+// ExitResolver returns the default exit of an interface, nil if it has none.
 type ExitResolver interface {
 	ActiveExit(ctx context.Context, id domain.InterfaceIdentifier) (*domain.ExitCandidate, error)
 }
@@ -80,6 +83,7 @@ type Manager struct {
 	now   func() time.Time
 
 	active    atomic.Bool // node role: this node is the active one
+	meshIndex int         // node role: allocated on the first heartbeat that reaches the DB
 	promoteMu sync.Mutex
 }
 
@@ -129,8 +133,17 @@ func (m *Manager) every(ctx context.Context, interval time.Duration, fn func(ctx
 // region node
 
 func (m *Manager) heartbeat(ctx context.Context) {
-	if err := m.repo.TouchHaNodeHeartbeat(ctx, m.cfg.Ha.NodeId, m.now()); err != nil {
+	if err := m.repo.TouchHaNodeHeartbeat(ctx, m.cfg.Ha.NodeId, m.now(), internal.Version); err != nil {
 		slog.Warn("ha: heartbeat failed", "node", m.cfg.Ha.NodeId, "error", err)
+	}
+	if m.meshIndex == 0 { // nodes that joined before mesh indexes existed get one here too
+		idx, err := m.repo.AllocateHaNodeMeshIndex(ctx, m.cfg.Ha.NodeId)
+		if err != nil {
+			slog.Warn("ha: mesh index allocation failed", "node", m.cfg.Ha.NodeId, "error", err)
+		} else {
+			m.meshIndex = idx
+			slog.Info("ha: mesh index", "node", m.cfg.Ha.NodeId, "meshIndex", idx)
+		}
 	}
 	m.refreshMembers(ctx)
 	state, err := m.repo.GetHaState(ctx)
@@ -254,7 +267,7 @@ func (m *Manager) probeAndFailover(ctx context.Context) {
 	}
 }
 
-// checkExit probes through the active node with the exit probe peer, expecting the active exit's EgressIp.
+// checkExit probes through the active node with the exit probe peer, expecting the default exit's EgressIp.
 // It is informational only and never triggers a failover. shortcut: only the first server interface with
 // probe peers is checked, like the node probe; check every interface when multi-interface HA is needed.
 func (m *Manager) checkExit(ctx context.Context, state domain.HaState, nodes []domain.HaNode) {

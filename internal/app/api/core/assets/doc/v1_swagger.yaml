@@ -3,6 +3,7 @@ definitions:
   clientapi.Exit:
     properties:
       Healthy:
+        description: the exit polled within 3 poll intervals
         type: boolean
       Name:
         type: string
@@ -17,6 +18,9 @@ definitions:
         type: boolean
       Ip:
         type: string
+      MeshIndex:
+        description: '1-63, names the exit''s wgpj<MeshIndex>; 0: not allocated yet'
+        type: integer
       NodeId:
         type: string
       Port:
@@ -37,6 +41,10 @@ definitions:
         items:
           type: string
         type: array
+      ExitPort:
+        description: 'exit mode: the jumpers'' wgx port (51900 + slot), 0 until a
+          slot is allocated'
+        type: integer
       Exits:
         items:
           $ref: '#/definitions/clientapi.Exit'
@@ -61,6 +69,9 @@ definitions:
         items:
           type: string
         type: array
+      TunnelIp:
+        description: 'exit mode: the exit''s own tunnel address'
+        type: string
     type: object
   clientapi.SetExitRequest:
     properties:
@@ -95,6 +106,9 @@ definitions:
       LastProbeResult:
         description: observed egress IP or the probe error
         type: string
+      MeshIndex:
+        description: 1-63, allocated by the node on start; NULL until then
+        type: integer
       NodeId:
         type: string
       Priority:
@@ -102,6 +116,10 @@ definitions:
       PublicIp:
         type: string
       RegisteredAt:
+        type: string
+      Version:
+        description: 'wg-portal version, written with the heartbeat (empty: too old
+          for exits over wgx)'
         type: string
     type: object
   domain.HaState:

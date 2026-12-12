@@ -1579,6 +1579,61 @@
                 }
             }
         },
+        "/routing/clients": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Routing"
+                ],
+                "summary": "Get the managed clients and the peers with an exit set by the admin.",
+                "operationId": "routing_handleClientsGet",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/model.RoutingClient"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/routing/clients/{peer}/exit": {
+            "put": {
+                "tags": [
+                    "Routing"
+                ],
+                "summary": "Set the exit of a peer: \"\" (interface default), \"none\" or an exit peer id.",
+                "operationId": "routing_handleClientExitPut",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "The peer identifier (base64 url encoded)",
+                        "name": "peer",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "The exit",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.RoutingClientExitRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No content"
+                    }
+                }
+            }
+        },
         "/routing/exits": {
             "get": {
                 "produces": [
@@ -1610,7 +1665,7 @@
                 "tags": [
                     "Routing"
                 ],
-                "summary": "Select the active exit node of an interface (empty PeerIdentifier: none).",
+                "summary": "Select the default exit of an interface (empty PeerIdentifier: none).",
                 "operationId": "routing_handleActivePut",
                 "parameters": [
                     {
@@ -1648,7 +1703,7 @@
                 "tags": [
                     "Routing"
                 ],
-                "summary": "Replace the exit candidates of an interface; removing the active exit deactivates it.",
+                "summary": "Replace the exit candidates of an interface; new ones get a slot, kept ones keep theirs.",
                 "operationId": "routing_handleCandidatesPut",
                 "parameters": [
                     {
@@ -3204,7 +3259,43 @@
             "type": "object",
             "properties": {
                 "PeerIdentifier": {
-                    "description": "empty: no exit",
+                    "description": "the default exit, empty: none",
+                    "type": "string"
+                }
+            }
+        },
+        "model.RoutingClient": {
+            "type": "object",
+            "properties": {
+                "DisplayName": {
+                    "type": "string"
+                },
+                "Exit": {
+                    "description": "\"\" = interface default, \"none\", or an exit peer id",
+                    "type": "string"
+                },
+                "InterfaceIdentifier": {
+                    "type": "string"
+                },
+                "LastPollAt": {
+                    "type": "string"
+                },
+                "Managed": {
+                    "type": "boolean"
+                },
+                "PeerIdentifier": {
+                    "type": "string"
+                },
+                "Version": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.RoutingClientExitRequest": {
+            "type": "object",
+            "properties": {
+                "Exit": {
+                    "description": "\"\" = interface default, \"none\", or an exit peer id",
                     "type": "string"
                 }
             }
@@ -3216,19 +3307,33 @@
                     "type": "string"
                 },
                 "EgressIp": {
+                    "description": "reported by the exit's poll",
+                    "type": "string"
+                },
+                "Healthy": {
+                    "type": "boolean"
+                },
+                "IsDefault": {
+                    "type": "boolean"
+                },
+                "LastPollAt": {
                     "type": "string"
                 },
                 "PeerIdentifier": {
                     "type": "string"
+                },
+                "Problem": {
+                    "description": "the admission check fails",
+                    "type": "string"
+                },
+                "Slot": {
+                    "type": "integer"
                 }
             }
         },
         "model.RoutingExitCandidateRequest": {
             "type": "object",
             "properties": {
-                "EgressIp": {
-                    "type": "string"
-                },
                 "PeerIdentifier": {
                     "type": "string"
                 }
@@ -3238,7 +3343,7 @@
             "type": "object",
             "properties": {
                 "ActivePeerIdentifier": {
-                    "description": "empty: no exit active",
+                    "description": "the default exit, empty: none",
                     "type": "string"
                 },
                 "Candidates": {
@@ -3248,7 +3353,7 @@
                     }
                 },
                 "Detected": {
-                    "description": "Detected: peers with 0.0.0.0/0 or ::/0 that are no candidates (EgressIp empty)",
+                    "description": "Detected: peers with 0.0.0.0/0 or ::/0 that are no candidates",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/model.RoutingExitCandidate"

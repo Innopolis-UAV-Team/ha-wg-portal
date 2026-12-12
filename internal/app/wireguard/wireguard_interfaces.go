@@ -138,6 +138,11 @@ func (m Manager) ImportNewInterfaces(ctx context.Context, filter ...domain.Inter
 				continue // skip interfaces that already exist
 			}
 
+			if name := string(physicalInterface.Identifier); strings.HasPrefix(name, "wgx") ||
+				strings.HasPrefix(name, "wgm") {
+				continue // exit and mesh links of the routing policy (adapters/policyroute)
+			}
+
 			if len(filter) > 0 && !slices.Contains(filter, physicalInterface.Identifier) {
 				slog.Info("ignoring interface due to filter restrictions",
 					"interface", physicalInterface.Identifier, "filter", wgBackend.Config.IgnoredInterfaces,

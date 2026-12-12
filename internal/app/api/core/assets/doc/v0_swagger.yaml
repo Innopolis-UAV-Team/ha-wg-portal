@@ -482,7 +482,31 @@ definitions:
   model.RoutingActiveExitRequest:
     properties:
       PeerIdentifier:
-        description: 'empty: no exit'
+        description: 'the default exit, empty: none'
+        type: string
+    type: object
+  model.RoutingClient:
+    properties:
+      DisplayName:
+        type: string
+      Exit:
+        description: '"" = interface default, "none", or an exit peer id'
+        type: string
+      InterfaceIdentifier:
+        type: string
+      LastPollAt:
+        type: string
+      Managed:
+        type: boolean
+      PeerIdentifier:
+        type: string
+      Version:
+        type: string
+    type: object
+  model.RoutingClientExitRequest:
+    properties:
+      Exit:
+        description: '"" = interface default, "none", or an exit peer id'
         type: string
     type: object
   model.RoutingExitCandidate:
@@ -490,29 +514,38 @@ definitions:
       DisplayName:
         type: string
       EgressIp:
+        description: reported by the exit's poll
+        type: string
+      Healthy:
+        type: boolean
+      IsDefault:
+        type: boolean
+      LastPollAt:
         type: string
       PeerIdentifier:
         type: string
+      Problem:
+        description: the admission check fails
+        type: string
+      Slot:
+        type: integer
     type: object
   model.RoutingExitCandidateRequest:
     properties:
-      EgressIp:
-        type: string
       PeerIdentifier:
         type: string
     type: object
   model.RoutingExitInterface:
     properties:
       ActivePeerIdentifier:
-        description: 'empty: no exit active'
+        description: 'the default exit, empty: none'
         type: string
       Candidates:
         items:
           $ref: '#/definitions/model.RoutingExitCandidate'
         type: array
       Detected:
-        description: 'Detected: peers with 0.0.0.0/0 or ::/0 that are no candidates
-          (EgressIp empty)'
+        description: 'Detected: peers with 0.0.0.0/0 or ::/0 that are no candidates'
         items:
           $ref: '#/definitions/model.RoutingExitCandidate'
         type: array
@@ -1714,6 +1747,43 @@ paths:
       summary: Get peer stats for the given interface.
       tags:
       - Peer
+  /routing/clients:
+    get:
+      operationId: routing_handleClientsGet
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/model.RoutingClient'
+            type: array
+      summary: Get the managed clients and the peers with an exit set by the admin.
+      tags:
+      - Routing
+  /routing/clients/{peer}/exit:
+    put:
+      operationId: routing_handleClientExitPut
+      parameters:
+      - description: The peer identifier (base64 url encoded)
+        in: path
+        name: peer
+        required: true
+        type: string
+      - description: The exit
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/model.RoutingClientExitRequest'
+      responses:
+        "204":
+          description: No content
+      summary: 'Set the exit of a peer: "" (interface default), "none" or an exit
+        peer id.'
+      tags:
+      - Routing
   /routing/exits:
     get:
       operationId: routing_handleExitsGet
@@ -1751,8 +1821,7 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/model.RoutingExitInterface'
-      summary: 'Select the active exit node of an interface (empty PeerIdentifier:
-        none).'
+      summary: 'Select the default exit of an interface (empty PeerIdentifier: none).'
       tags:
       - Routing
   /routing/exits/{iface}/candidates:
@@ -1779,8 +1848,8 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/model.RoutingExitInterface'
-      summary: Replace the exit candidates of an interface; removing the active exit
-        deactivates it.
+      summary: Replace the exit candidates of an interface; new ones get a slot, kept
+        ones keep theirs.
       tags:
       - Routing
   /routing/lists:

@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"errors"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -34,6 +35,13 @@ func (r *SqlRepo) GetExitCandidates(ctx context.Context, id domain.InterfaceIden
 func (r *SqlRepo) RenameExitCandidatePeer(ctx context.Context, oldId, newId domain.PeerIdentifier) error {
 	return r.db.WithContext(ctx).Model(&domain.ExitCandidate{}).Where("peer_identifier = ?", oldId).
 		Update("peer_identifier", newId).Error
+}
+
+// UpdateExitCandidatePoll records the poll of an exit: its source IP and the time.
+func (r *SqlRepo) UpdateExitCandidatePoll(ctx context.Context, id domain.PeerIdentifier, egressIp string,
+	at time.Time) error {
+	return r.db.WithContext(ctx).Model(&domain.ExitCandidate{}).Where("peer_identifier = ?", id).
+		Updates(map[string]any{"egress_ip": egressIp, "last_poll_at": at}).Error
 }
 
 // ReplaceExitCandidates replaces all exit candidates of an interface in one transaction.
@@ -111,6 +119,13 @@ func (r *SqlRepo) GetClientState(ctx context.Context, id domain.PeerIdentifier) 
 	s := domain.ClientState{PeerIdentifier: id}
 	err := r.db.WithContext(ctx).Where("peer_identifier = ?", id).Limit(1).Find(&s).Error
 	return &s, err
+}
+
+// GetClientStates returns the client states of all peers.
+func (r *SqlRepo) GetClientStates(ctx context.Context) ([]domain.ClientState, error) {
+	var states []domain.ClientState
+	err := r.db.WithContext(ctx).Order("peer_identifier").Find(&states).Error
+	return states, err
 }
 
 // UpsertClientState inserts the state, or updates only the given columns of an existing one, so the client

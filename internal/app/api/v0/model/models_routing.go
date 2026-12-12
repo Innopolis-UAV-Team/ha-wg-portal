@@ -9,26 +9,44 @@ import (
 )
 
 type RoutingExitCandidate struct {
-	PeerIdentifier string `json:"PeerIdentifier"`
-	DisplayName    string `json:"DisplayName"`
-	EgressIp       string `json:"EgressIp"`
+	PeerIdentifier string     `json:"PeerIdentifier"`
+	DisplayName    string     `json:"DisplayName"`
+	Slot           int        `json:"Slot"`
+	IsDefault      bool       `json:"IsDefault"`
+	EgressIp       string     `json:"EgressIp"` // reported by the exit's poll
+	LastPollAt     *time.Time `json:"LastPollAt"`
+	Healthy        bool       `json:"Healthy"`
+	Problem        string     `json:"Problem"` // the admission check fails
 }
 
 type RoutingExitInterface struct {
 	InterfaceIdentifier  string                 `json:"InterfaceIdentifier"`
-	ActivePeerIdentifier string                 `json:"ActivePeerIdentifier"` // empty: no exit active
+	ActivePeerIdentifier string                 `json:"ActivePeerIdentifier"` // the default exit, empty: none
 	Candidates           []RoutingExitCandidate `json:"Candidates"`
-	// Detected: peers with 0.0.0.0/0 or ::/0 that are no candidates (EgressIp empty)
+	// Detected: peers with 0.0.0.0/0 or ::/0 that are no candidates
 	Detected []RoutingExitCandidate `json:"Detected"`
 }
 
 type RoutingExitCandidateRequest struct {
 	PeerIdentifier string `json:"PeerIdentifier"`
-	EgressIp       string `json:"EgressIp"`
 }
 
 type RoutingActiveExitRequest struct {
-	PeerIdentifier string `json:"PeerIdentifier"` // empty: no exit
+	PeerIdentifier string `json:"PeerIdentifier"` // the default exit, empty: none
+}
+
+type RoutingClient struct {
+	PeerIdentifier      string     `json:"PeerIdentifier"`
+	DisplayName         string     `json:"DisplayName"`
+	InterfaceIdentifier string     `json:"InterfaceIdentifier"`
+	Exit                string     `json:"Exit"` // "" = interface default, "none", or an exit peer id
+	Managed             bool       `json:"Managed"`
+	LastPollAt          *time.Time `json:"LastPollAt"`
+	Version             string     `json:"Version"`
+}
+
+type RoutingClientExitRequest struct {
+	Exit string `json:"Exit"` // "" = interface default, "none", or an exit peer id
 }
 
 type RoutingList struct {
@@ -63,12 +81,19 @@ func NewRoutingExitInterface(e routing.ExitInfo) RoutingExitInterface {
 	}
 	for i, c := range e.Candidates {
 		out.Candidates[i] = RoutingExitCandidate{PeerIdentifier: string(c.PeerIdentifier), DisplayName: c.DisplayName,
-			EgressIp: c.EgressIp}
+			Slot: c.Slot, IsDefault: c.IsDefault, EgressIp: c.EgressIp, LastPollAt: c.LastPollAt, Healthy: c.Healthy,
+			Problem: c.Problem}
 	}
 	for i, c := range e.Detected {
 		out.Detected[i] = RoutingExitCandidate{PeerIdentifier: string(c.PeerIdentifier), DisplayName: c.DisplayName}
 	}
 	return out
+}
+
+func NewRoutingClient(c routing.ClientInfo) RoutingClient {
+	return RoutingClient{PeerIdentifier: string(c.PeerIdentifier), DisplayName: c.DisplayName,
+		InterfaceIdentifier: string(c.InterfaceIdentifier), Exit: c.Exit, Managed: c.Managed,
+		LastPollAt: c.LastPollAt, Version: c.Version}
 }
 
 func NewRoutingList(l domain.RoutingList) RoutingList {

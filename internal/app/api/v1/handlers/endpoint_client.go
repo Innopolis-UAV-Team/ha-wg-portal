@@ -21,7 +21,8 @@ import (
 
 type ClientService interface {
 	ClientKey(ctx context.Context, id domain.PeerIdentifier) ([]byte, error)
-	ClientPoll(ctx context.Context, id domain.PeerIdentifier, version string) (*clientapi.PollResponse, error)
+	ClientPoll(ctx context.Context, id domain.PeerIdentifier, version, clientIp string) (*clientapi.PollResponse,
+		error)
 	ClientSetExit(ctx context.Context, id domain.PeerIdentifier, exit string) (*clientapi.PollResponse, error)
 }
 
@@ -75,12 +76,13 @@ func (e ClientEndpoint) handleIpGet() http.HandlerFunc {
 // @Success 200 {object} clientapi.PollResponse
 // @Failure 401 {object} models.Error
 // @Router /client/poll [post]
-func (e ClientEndpoint) handlePollPost(ctx context.Context, peer domain.PeerIdentifier, body []byte) (any, error) {
+func (e ClientEndpoint) handlePollPost(ctx context.Context, peer domain.PeerIdentifier, r *http.Request,
+	body []byte) (any, error) {
 	var req clientapi.PollRequest
 	if err := decodeClientBody(body, &req); err != nil {
 		return nil, err
 	}
-	return e.clients.ClientPoll(ctx, peer, req.Version)
+	return e.clients.ClientPoll(ctx, peer, req.Version, request.ClientIp(r, e.cfg.Web.TrustedProxies...))
 }
 
 // handleExitPut assigns the client's exit.
@@ -95,7 +97,8 @@ func (e ClientEndpoint) handlePollPost(ctx context.Context, peer domain.PeerIden
 // @Failure 400 {object} models.Error
 // @Failure 401 {object} models.Error
 // @Router /client/exit [put]
-func (e ClientEndpoint) handleExitPut(ctx context.Context, peer domain.PeerIdentifier, body []byte) (any, error) {
+func (e ClientEndpoint) handleExitPut(ctx context.Context, peer domain.PeerIdentifier, _ *http.Request,
+	body []byte) (any, error) {
 	var req clientapi.SetExitRequest
 	if err := decodeClientBody(body, &req); err != nil {
 		return nil, err
@@ -115,7 +118,7 @@ func decodeClientBody(body []byte, target any) error {
 
 // withClientAuth verifies the signed request and signs the response, bound to the request signature.
 func (e ClientEndpoint) withClientAuth(
-	fn func(ctx context.Context, peer domain.PeerIdentifier, body []byte) (any, error),
+	fn func(ctx context.Context, peer domain.PeerIdentifier, r *http.Request, body []byte) (any, error),
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -157,7 +160,7 @@ func (e ClientEndpoint) withClientAuth(
 			return
 		}
 
-		result, err := fn(ctx, peer, body)
+		result, err := fn(ctx, peer, r, body)
 		if err != nil {
 			code, msg := ParseServiceError(err)
 			e.respondSigned(w, k, auth.Sig, code, msg)

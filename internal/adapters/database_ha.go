@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -57,11 +58,11 @@ func (r *SqlRepo) SaveHaNode(ctx context.Context, node *domain.HaNode) error {
 	return r.db.WithContext(ctx).Save(node).Error
 }
 
-// TouchHaNodeHeartbeat only updates the heartbeat column, so it never overwrites probe results
+// TouchHaNodeHeartbeat only updates the heartbeat and version columns, so it never overwrites probe results
 // written concurrently by the orchestrator on another Galera member.
-func (r *SqlRepo) TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time) error {
+func (r *SqlRepo) TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version string) error {
 	res := r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).
-		Update("last_heartbeat", at)
+		Updates(map[string]any{"last_heartbeat": at, "version": version})
 	if res.Error != nil {
 		return res.Error
 	}
@@ -69,6 +70,40 @@ func (r *SqlRepo) TouchHaNodeHeartbeat(ctx context.Context, id string, at time.T
 		return domain.ErrNotFound
 	}
 	return nil
+}
+
+// AllocateHaNodeMeshIndex gives the node the lowest free mesh index if it has none yet. The unique index makes
+// a parallel allocation of the same index fail, which is retried with fresh data.
+func (r *SqlRepo) AllocateHaNodeMeshIndex(ctx context.Context, id string) (int, error) {
+	var err error
+	for range 5 {
+		var nodes []domain.HaNode
+		if err = r.db.WithContext(ctx).Find(&nodes).Error; err != nil {
+			continue
+		}
+		used := map[int]bool{}
+		for _, n := range nodes {
+			if n.NodeId == id && n.MeshIndex != nil {
+				return *n.MeshIndex, nil
+			}
+			if n.MeshIndex != nil {
+				used[*n.MeshIndex] = true
+			}
+		}
+		idx := domain.LowestFree(used, domain.MaxExitSlot)
+		if idx == 0 {
+			return 0, fmt.Errorf("%w: all %d mesh indexes are in use", domain.ErrInvalidData, domain.MaxExitSlot)
+		}
+		res := r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ? AND mesh_index IS NULL", id).
+			Update("mesh_index", idx)
+		if err = res.Error; err == nil && res.RowsAffected == 0 {
+			return 0, domain.ErrNotFound
+		}
+		if err == nil {
+			return idx, nil
+		}
+	}
+	return 0, fmt.Errorf("allocate mesh index of %s: %w", id, err)
 }
 
 func (r *SqlRepo) UpdateHaNodeProbe(ctx context.Context, id string, ok bool, result string, at time.Time) error {

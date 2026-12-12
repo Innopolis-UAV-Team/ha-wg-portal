@@ -30,13 +30,12 @@ users ─udp─> vpn.example.com ──> NODE A (active)        NODE B (standby)
     - Place the orchestrator in the same network region as your users, so a node that is blacklisted for them
       also fails the probe.
     - The node must NAT the tunnel traffic (for example a `PostUp` masquerade rule).
-    - The probe peer never uses an [exit node](routing-policy.md): an exit host only has a tunnel to the
-      active node, so probes through standbys would never pass and failover would deadlock.
-- **Exit check.** When an exit node is active, the orchestrator also probes through the *active* node with a
-  second probe peer (`ha-probe-exit ...`) that is routed like a normal client, and compares the egress IP with
-  the active exit candidate's egress IP. The result is shown on the *High Availability* page
-  (`ExitCheck` in `GET /ha/status`). It is informational only and never triggers a failover. Only the first
-  server interface is checked.
+    - The probe peer never uses an [exit](routing-policy.md), so a node is judged by its own reachability only.
+- **Exit check.** When a default exit is set, the orchestrator also probes through the *active* node with a
+  second probe peer (`ha-probe-exit ...`) that is routed like a normal client (through `wgx<slot>` of the
+  effective default exit), and compares the egress IP with the egress IP the default exit reported in its last
+  poll. The result is shown on the *High Availability* page (`ExitCheck` in `GET /ha/status`). It is
+  informational only and never triggers a failover. Only the first server interface is checked.
 - **Failover.**
     - When the active node fails `fail_threshold` probes in a row, the orchestrator promotes the healthy
       standby with the highest priority and rewrites the reg.ru A record.
@@ -49,7 +48,8 @@ users ─udp─> vpn.example.com ──> NODE A (active)        NODE B (standby)
 ## Requirements
 
 - MariaDB 10.6+ (the compose files use 11.4) on every party. wg-portal must use `database.type: mysql`.
-- The WireGuard listen ports of all server interfaces open on the nodes, for users and the health probes.
+- The WireGuard listen ports of all server interfaces open on the nodes, for users and the health probes, and the
+  UDP ranges `51901-51963` (exits) and `51701-51763` (mesh, later phases), which the node compose publishes.
 - Galera ports open between all parties: `4567/tcp+udp`, `4568/tcp` and `4444/tcp`. The traffic is
   authenticated and encrypted with certificates from the cluster CA.
 - A low TTL (30–60s) on the VPN record. The zone must be hosted on reg.ru DNS servers, and API access must be
@@ -137,7 +137,9 @@ Nodes do not use host networking either. A small `net` service owns the network 
 `wg-portal` share, so the WireGuard interfaces, routes and firewall rules live there and survive restarts and
 upgrades of both services. What this means:
 
-- **Ports.** `net` publishes the Galera ports and the WireGuard ports in `WG_PORTS` (`.env`, default `51820`).
+- **Ports.** `net` publishes the Galera ports, the WireGuard ports in `WG_PORTS` (`.env`, default `51820`) and the
+  fixed ranges `51901-51963/udp` (exits, `51900 + slot`) and `51701-51763/udp` (mesh, `51700 + mesh index`).
+  The ranges are fixed, so adding exits never recreates `net`.
   List every listen port of the cluster's server interfaces as one range, for example `WG_PORTS=51820-51829`.
   A node without the port of an interface fails its health probes. Changing `WG_PORTS` recreates the
   containers, so the node's tunnels drop for a moment: change standbys first. Ports that Docker publishes
@@ -146,6 +148,12 @@ upgrades of both services. What this means:
   `docker restart`: the other containers would keep running in its old, unreachable namespace.
 - **Inspecting.** `wg show`, `ip rule` and `iptables` on the host do not show the node's state. Run them in the
   container, for example `docker compose -f docker-compose.ha-node.yml exec wg-portal wg show`.
+- **rp_filter.** `net` sets `net.ipv4.conf.all.rp_filter=2` (loose): replies from exits arrive on `wgx` with
+  internet source addresses. `/proc/sys` is read-only inside the container, so it is set there.
+- **Client isolation.** To keep clients apart, write the rule as `-s <subnet> -d <subnet> -j DROP` (for example
+  `iptables -I FORWARD -s 10.11.12.0/24 -d 10.11.12.0/24 -j DROP` in `PostUp`), not as `-i wg0 -o wg0`: in later
+  phases, clients on other nodes arrive through the mesh interfaces. wg-portal itself only accepts `wg0 <-> wgx+`,
+  never `wg0 -> wg0`.
 - **Egress.** Tunnel traffic leaves with the host's address, like before. Peers are not reachable from the
   host's other networks, because these networks have no route into the container. IPv6 egress needs
   `enable_ipv6` on the compose network.
@@ -242,10 +250,26 @@ that database's own tools.
 | Task | How |
 |------|-----|
 | Promote a node | UI → High Availability → Promote, or `POST /api/v1/ha/promote/{nodeId}` |
-| Route clients through an exit node | UI → Routing, see [Exit nodes and routing policy](routing-policy.md). The former *exit node IP* setting was removed; each exit candidate has its own egress IP. |
+| Route clients through an exit | UI → Routing, see [Exit nodes and routing policy](routing-policy.md). Exits run `wgp-client`; their egress IP is the source address of their poll. |
 | Remove a standby | UI → Remove (promote another node before removing the active one) |
 | Upgrade | One party at a time: orchestrator first, then the nodes. Never restart all parties at once. |
 | Full cluster restart | Standard Galera procedure: start the member with the most recent state first, with `safe_to_bootstrap: 1` in `grastate.dat` |
+
+### Upgrading to exits over `wgx`
+
+Exits connect to every node through `wgx<slot>` and run `wgp-client` instead of wg-quick. Upgrade in this order:
+
+1. **Orchestrator.** It gives every exit candidate a slot and makes the candidate carrying the old `0.0.0.0/0`
+   marker the default exit. The marker stays while any node still runs the old version.
+2. **`wgp-client` on each exit host**, alongside its old wg-quick `wg0` (see
+   [Setting up an exit host](routing-policy.md#setting-up-an-exit-host)). Replies of `wg0` flows have connection
+   mark 0 and keep using the main table route into `wg0`.
+3. **The nodes, one at a time.** Each reports its version with the heartbeat. Once every node reports one, the
+   orchestrator strips the old marker.
+4. **Remove wg-quick from the exits** (`systemctl disable --now wg-quick@wg0`).
+
+A standalone server strips the marker at once. Changing the PostUp masquerade rule is not needed: `WGP-NAT`
+exempts traffic into `wgx` from it.
 
 ### Replacing the orchestrator
 

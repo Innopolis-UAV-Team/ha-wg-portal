@@ -1,0 +1,17 @@
+# wgp-client as a service (exit mode on Linux, see docs/design/jumpers.md).
+# Install: copy the wgp-client binary to /usr/local/bin and the peer's managed config (downloaded from wg-portal,
+# with the "# wgp-coordinator" lines) to /etc/wgp-client/wgp.conf (mode 600), this file to /etc/systemd/system,
+# then: systemctl enable --now wgp-client
+[Unit]
+Description=wg-portal managed client (wgp-client)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/wgp-client run --config /etc/wgp-client/wgp.conf
+Restart=always
+RestartSec=5
+StateDirectory=wgp-client
+
+[Install]
+WantedBy=multi-user.target

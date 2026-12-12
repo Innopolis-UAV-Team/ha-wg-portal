@@ -12,8 +12,33 @@ import (
 type ExitCandidate struct {
 	InterfaceIdentifier InterfaceIdentifier `gorm:"primaryKey"`
 	PeerIdentifier      PeerIdentifier      `gorm:"primaryKey"`
-	EgressIp            string              // public IP the exit host egresses with, checked by the HA exit check
+	Slot                int                 // 1-63, unique across all interfaces: jumpers run wgx<Slot>
+	IsDefault           bool                // the interface's default exit
+	EgressIp            string              // source IP of the exit's last poll, checked by the HA exit check
+	LastPollAt          *time.Time          // the exit's last poll, its global liveness
 	CreatedAt           time.Time
+}
+
+// Healthy reports whether the exit polled within 3 poll intervals.
+func (c ExitCandidate) Healthy(now time.Time) bool {
+	return c.LastPollAt != nil && now.Sub(*c.LastPollAt) <= ExitPollFresh
+}
+
+const (
+	MaxExitSlot        = 63    // also the highest HaNode.MeshIndex
+	ExitPortBase       = 51900 // wgx<slot> listens on ExitPortBase + slot
+	ExitPollFresh      = 90 * time.Second
+	ExitHandshakeFresh = 180 * time.Second // a wgx handshake younger than this makes the exit usable on a jumper
+)
+
+// LowestFree returns the lowest number in 1..max that is not used, 0 if all are.
+func LowestFree(used map[int]bool, max int) int {
+	for i := 1; i <= max; i++ {
+		if !used[i] {
+			return i
+		}
+	}
+	return 0
 }
 
 // ClientState holds the coordinator client API state of a peer, see docs/design/jumpers.md.
@@ -66,9 +91,22 @@ const (
 
 	PolicyBypassMark = 0x10000000 // fwmark bit set on bypassed traffic
 
-	RulePrefBypass = 5200 // iif X fwmark bypass lookup main
-	RulePrefProbe  = 5210 // iif X from <HA probe peer> lookup main
-	RulePrefExit   = 5220 // iif X lookup <exit table>
+	// OverlayRoutingTable holds the VPN-internal routes (no ifindex is 0), UnreachableRoutingTable only
+	// "unreachable default" (ifindex 1 is lo, never a wgx), see docs/design/jumpers.md.
+	OverlayRoutingTable     = ExitRoutingTableBase + 0
+	UnreachableRoutingTable = ExitRoutingTableBase + 1
+
+	RulePrefOverlay    = 5100 // lookup overlay
+	RulePrefBypass     = 5200 // iif X fwmark bypass lookup main
+	RulePrefProbe      = 5210 // iif X from <HA probe peer> lookup main
+	RulePrefClientExit = 5215 // iif X from <client> lookup <exit table>, main or unreachable
+	RulePrefExit       = 5220 // iif X lookup <exit table of the effective default exit>
+)
+
+// Exit targets of PolicyInterface.DefaultExit and PolicyClientExit.Exit; positive values are slots.
+const (
+	ExitTargetUnreachable = 0  // fail closed
+	ExitTargetMain        = -1 // the client's exit is "none"
 )
 
 func ExitRoutingTable(linkIndex int) int { return ExitRoutingTableBase + linkIndex }
@@ -88,13 +126,40 @@ type PolicySpec struct {
 
 func (s PolicySpec) Enabled() bool { return len(s.Interfaces) > 0 }
 
+func (s PolicySpec) HasExits() bool {
+	for _, pi := range s.Interfaces {
+		if len(pi.Exits) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 type PolicyInterface struct {
 	Name         string
-	ExitMode     bool         // the interface has exit candidates, so the route manager strips default routes
-	Exit         bool         // an exit is active: route everything not bypassed into the exit table
-	V6           bool         // the interface has IPv6, so the exit table gets ::/0 too
-	ProbeSources []netip.Addr // HA node probe peer addresses, they never use the exit
-	Table        int          // the interface's own routing table (route manager), must not collide
+	ExitMode     bool           // the interface has exit candidates, so the route manager strips default routes
+	V6           bool           // the interface has IPv6, so exit tables get ::/0 too
+	ProbeSources []netip.Addr   // HA node probe peer addresses, they never use the exit
+	Table        int            // the interface's own routing table (route manager), must not collide
+	Addresses    []netip.Prefix // the interface addresses: overlay subnets, the first of a family is the src
+	PeerNetworks []netip.Prefix // non-default allowed IPs of non-exit peers outside Addresses: overlay dev Name
+	PrivateKey   string         // of the interface, shared by its wgx interfaces
+	Exits        []PolicyExit   // a wgx interface each, only exits with a slot
+	DefaultExit  int            // rule 5220 target (slot or ExitTarget*), only with exits
+	ClientExits  []PolicyClientExit
+}
+
+type PolicyExit struct {
+	Slot         int
+	PublicKey    string
+	PresharedKey string
+	TunnelIps    []netip.Addr // overlay routes dev wgx<Slot>
+}
+
+// PolicyClientExit is a rule 5215: a client whose own exit differs from the 5220 target.
+type PolicyClientExit struct {
+	Source netip.Addr
+	Exit   int // slot or ExitTarget*
 }
 
 // HasDefaultRoute reports whether a comma separated CIDR list contains 0.0.0.0/0 or ::/0.

@@ -34,6 +34,8 @@ type WireguardDatabaseRepo interface {
 	GetInterface(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Interface, error)
 	// GetHaState returns the cluster state, which holds the coordinator key.
 	GetHaState(ctx context.Context) (*domain.HaState, error)
+	// GetExitCandidates returns the exit candidates of the interface.
+	GetExitCandidates(ctx context.Context, id domain.InterfaceIdentifier) ([]domain.ExitCandidate, error)
 }
 
 type FileSystemRepo interface {
@@ -194,7 +196,7 @@ func (m Manager) GetPeerConfig(ctx context.Context, id domain.PeerIdentifier, st
 		return nil, fmt.Errorf("failed to fetch peer %s: %w", id, err)
 	}
 
-	if err := domain.ValidateUserAccessRights(ctx, peer.UserIdentifier); err != nil {
+	if err := m.validatePeerConfigAccess(ctx, peer); err != nil {
 		return nil, err
 	}
 
@@ -211,6 +213,27 @@ func (m Manager) GetPeerConfig(ctx context.Context, id domain.PeerIdentifier, st
 	return m.tplHandler.GetPeerConfig(peer, style, managed)
 }
 
+// validatePeerConfigAccess allows the owner and admins; the configs of exits only admins (the exit key would
+// let anyone pose as the exit).
+func (m Manager) validatePeerConfigAccess(ctx context.Context, peer *domain.Peer) error {
+	if err := domain.ValidateUserAccessRights(ctx, peer.UserIdentifier); err != nil {
+		return err
+	}
+	if domain.GetUserInfo(ctx).IsAdmin {
+		return nil
+	}
+	candidates, err := m.wg.GetExitCandidates(ctx, peer.InterfaceIdentifier)
+	if err != nil {
+		return err
+	}
+	for _, c := range candidates {
+		if c.PeerIdentifier == peer.Identifier {
+			return fmt.Errorf("%w: only admins may download the config of an exit", domain.ErrNoPermission)
+		}
+	}
+	return nil
+}
+
 // GetPeerConfigQrCode returns a QR code image containing the configuration for the given peer.
 func (m Manager) GetPeerConfigQrCode(ctx context.Context, id domain.PeerIdentifier, style string) (io.Reader, error) {
 	peer, err := m.wg.GetPeer(ctx, id)
@@ -218,7 +241,7 @@ func (m Manager) GetPeerConfigQrCode(ctx context.Context, id domain.PeerIdentifi
 		return nil, fmt.Errorf("failed to fetch peer %s: %w", id, err)
 	}
 
-	if err := domain.ValidateUserAccessRights(ctx, peer.UserIdentifier); err != nil {
+	if err := m.validatePeerConfigAccess(ctx, peer); err != nil {
 		return nil, err
 	}
 

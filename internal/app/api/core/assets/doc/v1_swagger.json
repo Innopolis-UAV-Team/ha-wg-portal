@@ -1772,6 +1772,7 @@
             "type": "object",
             "properties": {
                 "Healthy": {
+                    "description": "the exit polled within 3 poll intervals",
                     "type": "boolean"
                 },
                 "Name": {
@@ -1793,6 +1794,10 @@
                 },
                 "Ip": {
                     "type": "string"
+                },
+                "MeshIndex": {
+                    "description": "1-63, names the exit's wgpj\u003cMeshIndex\u003e; 0: not allocated yet",
+                    "type": "integer"
                 },
                 "NodeId": {
                     "type": "string"
@@ -1823,6 +1828,10 @@
                     "items": {
                         "type": "string"
                     }
+                },
+                "ExitPort": {
+                    "description": "exit mode: the jumpers' wgx port (51900 + slot), 0 until a slot is allocated",
+                    "type": "integer"
                 },
                 "Exits": {
                     "type": "array",
@@ -1857,6 +1866,10 @@
                     "items": {
                         "type": "string"
                     }
+                },
+                "TunnelIp": {
+                    "description": "exit mode: the exit's own tunnel address",
+                    "type": "string"
                 }
             }
         },
@@ -1909,6 +1922,10 @@
                     "description": "observed egress IP or the probe error",
                     "type": "string"
                 },
+                "MeshIndex": {
+                    "description": "1-63, allocated by the node on start; NULL until then",
+                    "type": "integer"
+                },
                 "NodeId": {
                     "type": "string"
                 },
@@ -1919,6 +1936,10 @@
                     "type": "string"
                 },
                 "RegisteredAt": {
+                    "type": "string"
+                },
+                "Version": {
+                    "description": "wg-portal version, written with the heartbeat (empty: too old for exits over wgx)",
                     "type": "string"
                 }
             }

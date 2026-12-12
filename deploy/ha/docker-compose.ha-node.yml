@@ -29,6 +29,9 @@ services:
     restart: unless-stopped
     ports: # Docker-published ports bypass ufw: restrict them in DOCKER-USER if needed
       - "${WG_PORTS:-51820}:${WG_PORTS:-51820}/udp" # WireGuard, from users and the orchestrator's health probes
+      # fixed ranges, so adding exits or nodes never recreates this service (that would tear the tunnels down)
+      - "51701-51763:51701-51763/udp" # mesh between nodes: 51700 + mesh index
+      - "51901-51963:51901-51963/udp" # exits (wgx): 51900 + slot
       - "4567:4567/tcp" # Galera, reachable from all members
       - "4567:4567/udp"
       - "4568:4568/tcp"
@@ -36,6 +39,8 @@ services:
     sysctls:
       net.ipv4.ip_forward: 1
       net.ipv4.conf.all.src_valid_mark: 1
+      net.ipv4.conf.all.rp_filter: 2 # loose: replies from exits carry internet sources
+      net.ipv4.conf.default.rp_filter: 2
       net.ipv6.conf.all.disable_ipv6: 0 # interfaces may have IPv6 addresses even if the Docker network has none
       net.ipv6.conf.all.forwarding: 1
 

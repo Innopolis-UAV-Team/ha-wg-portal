@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/h44z/wg-portal/internal/wgpclient"
@@ -18,6 +20,7 @@ var version = "dev"
 const usage = `usage: wgp-client <command> --config <managed config>
 
 commands:
+  run                          the service: poll every 30 s and apply the answer (exit mode on Linux)
   poll                         ask the coordinator for the current configuration and print it
   exit-set <exit|none|default> choose the exit (an exit peer id, "none" for split tunnel, or the default)
 `
@@ -50,6 +53,11 @@ func run(cmd, configPath string, args []string) error {
 	_ = f.Close()
 	if err != nil {
 		return err
+	}
+	if cmd == "run" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return wgpclient.Run(ctx, cfg, version)
 	}
 	coordinator, err := wgpclient.NewCoordinator(cfg)
 	if err != nil {

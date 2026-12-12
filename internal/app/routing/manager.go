@@ -37,6 +37,10 @@ type Repo interface {
 	GetRoutingSettings(ctx context.Context) (*domain.RoutingSettings, error)
 	SaveRoutingSettings(ctx context.Context, s *domain.RoutingSettings) error
 	GetHaProbePeers(ctx context.Context) ([]domain.HaProbePeer, error)
+	GetHaNodes(ctx context.Context) ([]domain.HaNode, error)
+	GetClientStates(ctx context.Context) ([]domain.ClientState, error)
+	UpsertClientState(ctx context.Context, s *domain.ClientState, columns ...string) error
+	GetUser(ctx context.Context, id domain.UserIdentifier) (*domain.User, error)
 	SaveAuditEntry(ctx context.Context, entry *domain.AuditEntry) error
 }
 
@@ -56,6 +60,8 @@ type PolicyController interface {
 	Apply(ctx context.Context, spec domain.PolicySpec) error
 	// Verify cheaply checks that an applied spec is still in place (our jumps first, exit routes present).
 	Verify(ctx context.Context, spec domain.PolicySpec) error
+	// UsableExitSlots returns the slots of the exits with a fresh handshake on this host's wgx interfaces.
+	UsableExitSlots(ctx context.Context) map[int]bool
 }
 
 // endregion dependencies
@@ -135,8 +141,8 @@ func (m *Manager) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// Apply reads lists, settings, candidates, the active markers and probe peers and applies them. Nothing is
-// done if the DB did not change and the kernel still matches.
+// Apply reads lists, settings, candidates, client states, probe peers and the usable exits and applies them.
+// Nothing is done if neither they nor the usable exits changed and the kernel still matches.
 func (m *Manager) Apply(ctx context.Context) error {
 	if err := m.loadLists(ctx); err != nil {
 		return err
@@ -282,6 +288,17 @@ func (m *Manager) buildSpec(ctx context.Context) (
 	if err != nil {
 		return domain.PolicySpec{}, nil, nil, fmt.Errorf("load probe peers: %w", err)
 	}
+	stateList, err := m.repo.GetClientStates(ctx)
+	if err != nil {
+		return domain.PolicySpec{}, nil, nil, fmt.Errorf("load client states: %w", err)
+	}
+	states := map[domain.PeerIdentifier]string{} // peer -> its own exit
+	load := map[string]int{}                     // exit -> assigned clients
+	for _, s := range stateList {
+		states[s.PeerIdentifier] = s.Exit
+		load[s.Exit]++
+	}
+	usable := m.policy.UsableExitSlots(ctx)
 
 	var spec domain.PolicySpec
 	var dnsAddrs []netip.Addr
@@ -324,15 +341,20 @@ func (m *Manager) buildSpec(ctx context.Context) (
 		}
 
 		pi := domain.PolicyInterface{
-			Name:     string(iface.Identifier),
-			ExitMode: len(candidates) > 0,
-			Exit:     activeExit(candidates, peers) != nil,
-			V6:       interfaceHasV6(&iface),
-			Table:    iface.GetRoutingTable(),
+			Name:       string(iface.Identifier),
+			ExitMode:   len(candidates) > 0,
+			V6:         interfaceHasV6(&iface),
+			Table:      iface.GetRoutingTable(),
+			PrivateKey: iface.PrivateKey,
 		}
 		if pi.Table <= 0 {
 			pi.Table = int(iface.FirewallMark) // the route manager uses the fwmark as table number
 		}
+		for _, a := range iface.Addresses {
+			pi.Addresses = append(pi.Addresses, a.Prefix())
+		}
+		pi.PeerNetworks = peerNetworks(&iface, peers, candidates)
+		addExits(&pi, candidates, peers, states, load, usable)
 		for _, probe := range probes {
 			if probe.InterfaceIdentifier != iface.Identifier {
 				continue

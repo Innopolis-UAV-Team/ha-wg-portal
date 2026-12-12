@@ -1,0 +1,15 @@
+//go:build !linux
+
+package wgpclient
+
+import (
+	"errors"
+
+	"github.com/h44z/wg-portal/internal/clientapi"
+)
+
+func applyExit(*Config, *clientapi.PollResponse) error {
+	return errors.New("exit mode runs on Linux only")
+}
+
+func removeExit() error { return nil }

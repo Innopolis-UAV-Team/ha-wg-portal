@@ -111,7 +111,7 @@ the remote `/32`s.
 
 | pref | rule | purpose |
 |------|------|---------|
-| 5100 | `lookup <overlay>` | every server interface subnet `dev <that interface>`; the `/32` of clients located on other jumpers `dev wgm<n>`; exit tunnel IPs `dev wgx<slot>`. Routes carry `src` = the interface's first address of the same family |
+| 5100 | `lookup <overlay>` | every server interface subnet `dev <that interface>`; the non-default allowed IPs of its non-exit peers (`GetAllowedIPs`, e.g. site-to-site networks) `dev <that interface>`; the `/32` of clients located on other jumpers `dev wgm<n>`; exit tunnel IPs `dev wgx<slot>`. Routes carry `src` = the interface's first address of the same family |
 | 5200 | `iif wg0 fwmark bypass lookup main` | bypass lists (unchanged) |
 | 5210 | `iif wg0 from <probe peer> lookup main` | the node probe never uses an exit (unchanged) |
 | 5215 | `iif wg0 from <client> lookup <exit table of slot>` or `lookup main` | per-client exit, or `none` |
@@ -168,7 +168,8 @@ the remote `/32`s.
   3. else the usable exit with the fewest assigned clients;
   4. else **unreachable**: the client's 5215 rule points to an exit table that holds `unreachable default`. It fails
      closed, so traffic never silently leaves from the jumper's IP. Only a client whose own `Exit` is `none` uses
-     `lookup main`. With no exit configured at all, there are no 5215/5220 rules, as today.
+     `lookup main`, and so does every client without its own exit while the interface has **no default exit**: no
+     exit chosen means the jumper's own uplink, as before exits existed (lab-verified 2026-12-12).
 
   This covers plain clients on a dead exit with nothing to revert later. It also works for managed clients, which
   additionally pick a new exit themselves.
@@ -209,7 +210,7 @@ the remote `/32`s.
     internet. Replies go to the jumper the client's **latest** packet came through, so a flow follows its client to
     a new jumper, and UDP flows that keep their 5-tuple don't stay stuck on a dead jumper. The exit needs no
     knowledge of client locations.
-- `MASQUERADE -o <default interface>`, `ip_forward=1`, `rp_filter=2`, MSS clamping, and
+- `-s <each VPN subnet> ! -o wgpj+ -j MASQUERADE` (a multi-homed exit NATs every uplink), `ip_forward=1`, `rp_filter=2`, MSS clamping, and
   `FORWARD -i wgpj+ -j ACCEPT` / `-o wgpj+ -j ACCEPT` (ufw defaults FORWARD to DROP).
 - **Liveness:** the exit's poll goes directly out of its uplink. The coordinator records the poll's source IP as the
   exit's egress IP and the poll time as liveness. There's no separate self-check and no third-party URL.
@@ -334,6 +335,20 @@ jumper and the mesh carries client↔client traffic.
    - `wgp-client` in exit mode (Linux).
 
    DNS failover still runs.
+
+   Implemented (phase 2), where it differs from the text above:
+   - Anti-spoofing is two rules per exit, because iptables cannot combine `-s subnet ! -s ip` without an extra match
+     module: `-i wgx<slot> -s <tunnel IP>/32 -o X -j ACCEPT` per server interface X, then
+     `-i wgx<slot> -s <VPN subnet> -j DROP`.
+   - MSS clamping is the mangle chain `WGP-MSS` (jumped first from `FORWARD`): `-o wg+` SYN, clamp to PMTU.
+   - `Slot` has no DB unique index (old rows are all 0); the coordinator allocates it, skipping slots whose port is an
+     interface listen port. `HaNode.MeshIndex` is a nullable `*int` under a unique index.
+   - A jumper with candidates that have no slot yet (before the coordinator's migration) builds no `wgx` for them.
+   - While any node reports no `Version`, `PUT /routing/exits/{iface}/active` moves the legacy marker as well.
+   - The migration runs on the coordinator and on standalone servers every minute until done
+     (`routing.Manager.RunExitMigration`). Candidates failing admission are kept and flagged (`Problem`).
+   - `wgp-client` exit mode uses pref 5750 for its fwmark rules and the chains `WGPC-PRE`, `WGPC-OUT`, `WGPC-MSS`,
+     `WGPC-FWD`, `WGPC-NAT`; it removes them, the rules and `wgpj*` when it stops.
 3. **Mesh and location:** mesh keys, `wgm` interfaces, the location loop as the only session writer, location
    routes.
 4. **All jumpers active:** remove DNS failover and promotion; `HaNode.Endpoint` and `Draining`; statistics by

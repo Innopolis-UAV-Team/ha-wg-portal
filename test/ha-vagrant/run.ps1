@@ -232,6 +232,23 @@ $callerIp = (Vssh client-linux 'curl -s --max-time 5 http://192.168.77.10:8888/a
 if ($callerIp -ne '192.168.77.100') { Fail "client/ip answered '$callerIp', expected 192.168.77.100" }
 Ok 'client/ip returns the caller IP'
 
+Log 'EXITS: wgp-client (the shipped unit) replaces wg-quick on exit-a and exit-b'
+$exitTunnelIp = @{}
+foreach ($vm in 'exit-a', 'exit-b') {
+    $conf = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($exitId[$vm]))" -Headers $auth
+    $exitTunnelIp[$vm] = [regex]::Match($conf, '(?m)^Address = ([0-9.]+)').Groups[1].Value
+    [IO.File]::WriteAllText("$here\.cache\$vm.wgp.conf", $conf)
+    Vscp $vm @("$here\.cache\wgp-client", "$here\.cache\$vm.wgp.conf", "$repo\deploy\ha\clients\wgp-client.service") /tmp/
+    $out = Vssh $vm ("sudo systemctl disable --now wg-quick@wg0 wg-reresolve@wg0.timer >/dev/null 2>&1; " +
+        "sudo install -m 755 /tmp/wgp-client /usr/local/bin/wgp-client && sudo install -D -m 600 /tmp/$vm.wgp.conf /etc/wgp-client/wgp.conf && " +
+        "sudo install -m 644 /tmp/wgp-client.service /etc/systemd/system/ && sudo systemctl daemon-reload && " +
+        "sudo systemctl enable wgp-client >/dev/null 2>&1 && sudo systemctl restart wgp-client && echo deployed")
+    if ($out -notmatch 'deployed') { Fail "wgp-client deploy on $vm failed: $out" }
+}
+Ok "wgp-client running on the exits (tunnel IPs $($exitTunnelIp['exit-a']), $($exitTunnelIp['exit-b']))"
+# exit-set from the linux client's managed config (copied by the client API check)
+function Client-Exit($exit) { Vssh client-linux "/tmp/wgp-client exit-set --config /tmp/managed.conf $exit >/dev/null && echo set" }
+
 Log 'orchestrator MariaDB restart (like a host reboot: no ha-init): rejoins the cluster through the port mapping'
 $galera = 'sudo docker exec wg-portal-mariadb-1 mariadb -uroot -plab-root-password -N -e "show status like ''wsrep_cluster_size''" 2>/dev/null | cut -f2'
 Vssh orchestrator 'sudo docker restart wg-portal-mariadb-1' | Out-Null
@@ -306,24 +323,46 @@ if (-not $SkipHa) {
 
 Log 'ROUTING: exit nodes, bypass and blackhole lists (linux client; the lab nodes reconcile every 5s)'
 # every node is hot, so a client still on node-b keeps a fresh handshake there: restart it only then.
-# The exits carry no test state yet, a restart re-resolves them to the active node.
+# The exits run wgp-client with a tunnel to every node, they need no re-resolve.
 if ((Egress-Linux) -ne '192.168.77.11') { Vssh client-linux 'sudo systemctl restart wg-quick@wg0' | Out-Null }
-foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl restart wg-quick@wg0' | Out-Null }
 # policy.test through the node's DNS forwarder; a tunnel restart drops this link setting
 $policyDns = 'sudo resolvectl dns wg0 10.11.12.1; sudo resolvectl domain wg0 ''~policy.test'''
 Vssh client-linux $policyDns | Out-Null
 Wait-For 90 'no exit: linux client egress via node-a' { (Egress-Linux) -eq '192.168.77.11' }
 
+# no EgressIp any more: each exit's poll reports it
 V0 PUT '/routing/exits/wg0/candidates' @(
-    @{ PeerIdentifier = $exitId['exit-a']; EgressIp = '192.168.77.20' }
-    @{ PeerIdentifier = $exitId['exit-b']; EgressIp = '192.168.77.21' }) | Out-Null
+    @{ PeerIdentifier = $exitId['exit-a'] }
+    @{ PeerIdentifier = $exitId['exit-b'] }) | Out-Null
 Set-Exit 'exit-a'
-Wait-For 90 'exit-a active: egress 192.168.77.20' { (Egress-Linux) -eq '192.168.77.20' }
+# the exits switch to exit mode at their next poll (30s), then handshake on wgx<slot>
+Wait-For 150 'exit-a default: egress 192.168.77.20' { (Egress-Linux) -eq '192.168.77.20' }
+Wait-For 60 'both exits report their egress IP' {
+    $c = (V0 GET '/routing/exits')[0].Candidates
+    (($c | ForEach-Object { $_.EgressIp } | Sort-Object) -join ',') -eq '192.168.77.20,192.168.77.21' }
+$kernel = Vssh node-a 'sudo nsenter -n -t $(sudo docker inspect -f {{.State.Pid}} wg-portal-net-1) sh -c "ip -o link show type wireguard | grep -c wgx; ip rule | grep -c ^5100:"'
+if ((($kernel -split "`n") -join ',') -ne '2,1') { Fail "node-a: expected 2 wgx interfaces and rule 5100, got $kernel" }
+Ok 'node-a: wgx1, wgx2 and the overlay rule 5100'
+foreach ($vm in 'exit-a', 'exit-b') {
+    Wait-For 60 "linux client pings $vm's tunnel IP (overlay -> wgx -> connmark reply)" {
+        (Vssh client-linux "ping -c1 -W2 $($exitTunnelIp[$vm]) >/dev/null && echo up") -eq 'up' }
+}
 Wait-For 60 'exit check ok, expecting 192.168.77.20' { $c = ExitCheck; $c.Ok -eq $true -and $c.ExpectedIp -eq '192.168.77.20' }
 Assert-NoFailover 'the node probes skip the exit'
 
 Set-Exit 'exit-b'
-Wait-For 90 'exit-b active: egress 192.168.77.21' { (Egress-Linux) -eq '192.168.77.21' }
+Wait-For 90 'exit-b default: egress 192.168.77.21' { (Egress-Linux) -eq '192.168.77.21' }
+
+Log 'CLIENT EXIT: the linux client picks its own exit (rule 5215) with wgp-client exit-set'
+Set-Exit 'exit-a'
+Wait-For 90 'exit-a default again' { (Egress-Linux) -eq '192.168.77.20' }
+if ((Client-Exit $exitId['exit-b']) -ne 'set') { Fail 'exit-set exit-b failed' }
+Wait-For 60 'own exit exit-b: egress 192.168.77.21' { (Egress-Linux) -eq '192.168.77.21' }
+if ((Client-Exit 'none') -ne 'set') { Fail 'exit-set none failed' }
+Wait-For 60 'own exit none: egress via node-a' { (Egress-Linux) -eq '192.168.77.11' }
+if ((Client-Exit 'default') -ne 'set') { Fail 'exit-set default failed' }
+Wait-For 60 'back to the default: egress 192.168.77.20' { (Egress-Linux) -eq '192.168.77.20' }
+
 Set-Exit ''
 Wait-For 90 'no exit: egress via node-a again' { (Egress-Linux) -eq '192.168.77.11' }
 
@@ -349,13 +388,19 @@ V0 PUT "/routing/lists/$blockId" $block | Out-Null
 Wait-For 120 'blackhole list disabled: blocked.policy.test via exit-a' {
     (Egress-Linux 'http://blocked.policy.test:8080/') -eq '192.168.77.20' }
 
-Log 'exit-a goes down: the exit check fails, the nodes stay healthy (no failover)'
-# systemctl rather than plain wg-quick down, so a later restart of the unit works
-Vssh exit-a 'sudo systemctl stop wg-quick@wg0' | Out-Null
+Log 'exit-a goes down: the default falls back to exit-b, the exit check fails, no failover'
+Vssh exit-a 'sudo systemctl stop wgp-client' | Out-Null
+# usable = a wgx handshake younger than 180s
+Wait-For 300 'fallback: egress via exit-b' { (Egress-Linux) -eq '192.168.77.21' }
 Wait-For 60 'exit check not ok' { (ExitCheck).Ok -eq $false }
 Assert-NoFailover 'exit-a down'
-Vssh exit-a 'sudo systemctl start wg-quick@wg0' | Out-Null
-Wait-For 60 'exit-a up: exit check ok' { (ExitCheck).Ok -eq $true }
+
+Log 'both exits down: plain clients fail closed'
+Vssh exit-b 'sudo systemctl stop wgp-client' | Out-Null
+Wait-For 300 'no usable exit: traffic rejected, not leaking via node-a' { Rejected-Linux 'http://192.168.77.50:8080/' }
+foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start wgp-client' | Out-Null }
+Wait-For 120 'exits back: egress via exit-a' { (Egress-Linux) -eq '192.168.77.20' }
+Wait-For 60 'exit check ok' { (ExitCheck).Ok -eq $true }
 
 Log 'ROUTING FAILOVER: node-a blacklisted while exit-a is active (no deadlock)'
 Vssh node-a 'sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -j DROP' | Out-Null
@@ -363,7 +408,7 @@ $start = Get-Date
 Wait-For 120 'node-b promoted' { (Active) -eq 'node-b' }
 $promoted = ((Get-Date) - $start).TotalSeconds
 Wait-For 60 'vpn.lab.test -> 192.168.77.12' { (Dns) -eq '192.168.77.12' }
-# needs both the client and exit-a to re-resolve to node-b (their timers, no help from the script)
+# only the client re-resolves (its timer, no help from the script): exit-a has a tunnel to node-b already
 Wait-For 300 'linux client egress via node-b and exit-a' { (Egress-Linux) -eq '192.168.77.20' }
 Ok ("node-b promoted after {0:N0}s, client egress through exit-a again {1:N0}s after blacklisting" -f `
         $promoted, ((Get-Date) - $start).TotalSeconds)
@@ -374,7 +419,7 @@ Vssh node-a $unblock | Out-Null
 Invoke-RestMethod -Method Post "$api/ha/promote/node-a" -Headers $auth | Out-Null
 Wait-For 30 'vpn.lab.test -> 192.168.77.11' { (Dns) -eq '192.168.77.11' }
 # flush first: resolved may still cache node-b (TTL 10s), and a standby still accepts handshakes
-foreach ($vm in 'client-linux', 'exit-a', 'exit-b') { Vssh $vm 'sudo resolvectl flush-caches; sudo systemctl restart wg-quick@wg0' | Out-Null }
+Vssh client-linux 'sudo resolvectl flush-caches; sudo systemctl restart wg-quick@wg0' | Out-Null
 Vssh client-linux $policyDns | Out-Null
 Wait-For 90 'linux client egress through exit-a' { (Egress-Linux) -eq '192.168.77.20' }
 
@@ -395,7 +440,7 @@ $legacyApplied = 'sudo nsenter -n -t $(sudo docker inspect -f {{.State.Pid}} wg-
 Wait-For 90 'node-a: legacy peer applied, without a wg-quick style default route' {
     (Vssh node-a $legacyApplied) -eq '1' -and (Vssh node-a $wgQuickDefault) -eq '0' }
 if ((Vssh node-a $galera) -ne '3') { Fail 'node-a left the Galera cluster after the default route peer appeared' }
-V0 PUT '/routing/exits/wg0/candidates' @(@{ PeerIdentifier = $legacyId; EgressIp = '192.0.2.99' }) | Out-Null
+V0 PUT '/routing/exits/wg0/candidates' @(@{ PeerIdentifier = $legacyId }) | Out-Null
 Wait-For 30 'adopted: active exit, no longer detected' {
     $x = (V0 GET '/routing/exits')[0]; $x.ActivePeerIdentifier -eq $legacyId -and @($x.Detected).Count -eq 0 }
 # as the active exit it is routed through the exit table only, still no wg-quick style route

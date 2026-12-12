@@ -1,9 +1,9 @@
 WireGuard Portal can send the internet traffic of its peers through an **exit node** and route selected
 destinations differently:
 
-- **Exit node.** A peer of the server interface (for example a VPS in another country) through which all client
-  traffic leaves. You choose a short list of **exit candidates** once (hot standbys) and then switch the
-  **active** exit, or none, with one click.
+- **Exits.** Peers of the server interface (for example VPSs in other countries) through which client traffic
+  leaves. You choose the **exit candidates** once, pick one as the **default exit**, and can assign single
+  clients to another exit, or to none.
 - **Bypass lists.** Destinations that leave directly through the VPN server instead of the exit.
 - **Blackhole lists.** Destinations that are rejected. Blackhole always wins over bypass.
 
@@ -11,101 +11,114 @@ Lists contain IPs, CIDRs and domain names. Domains are matched by a built-in DNS
 
 The policy is applied by every wg-portal that runs WireGuard in the kernel: a standalone instance with the
 `local` backend, or the nodes of an [HA cluster](high-availability.md). The HA orchestrator only stores the
-settings; they replicate to the nodes with the database. Switching is manual only.
+settings; they replicate to the nodes with the database. A jumper (a node, or a standalone server) moves clients
+off an exit it has lost by itself, see *Effective exit*. The design is in
+[docs/design/jumpers.md](https://github.com/h44z/wg-portal/blob/master/docs/design/jumpers.md).
 
 ## How it works
 
-An exit node is a peer whose server-side *extra allowed IPs* contain `0.0.0.0/0` (and `::/0`). That route is
-the marker for the active exit: selecting an exit moves it from all peers of the interface to the chosen
-candidate. An interface with at least one candidate is in **exit mode**:
+Each exit runs `wgp-client` (see below) and keeps one tunnel to every jumper. For each exit candidate, every
+jumper creates its own WireGuard interface `wgx<slot>`:
 
-- wg-portal does **not** install the default route wg-quick style (that would send the server's own traffic,
-  database replication and SSH replies through the exit). Only traffic that arrives from the tunnel uses the
-  exit.
-- A peer that is not a candidate cannot be saved with `0.0.0.0/0` or `::/0` in its extra allowed IPs.
+- the server interface's private key and MTU, listen port `51900 + slot`;
+- one peer, the exit, with allowed IPs `0.0.0.0/0` (and `::/0` with IPv6) and no endpoint: the exit connects.
 
-On a standalone server, interfaces without candidates behave as before. In that case a peer carrying `0.0.0.0/0`
-gets the wg-quick style default route, which takes **all** of the server's own traffic.
+The **slot** (1–63) is allocated when the candidate is added and never changes. The exit peer also stays a normal
+peer of `wg0`, so nothing changes for peer management.
 
-HA nodes never install that route, with or without candidates. It would also take the Galera replication
-traffic: the nodes would drop out of the cluster and could no longer read the database to undo it. On an HA
-cluster, route clients through a peer by making it an exit candidate.
+An interface with at least one candidate is in **exit mode**: wg-portal does not install a default route wg-quick
+style (that would send the server's own traffic, database replication and SSH replies through the exit), and a
+peer that is not a candidate cannot be saved with `0.0.0.0/0` or `::/0` in its extra allowed IPs. On a standalone
+server, interfaces without candidates behave as before; HA nodes never install that route.
 
 **Detected default routes.** A peer that carries `0.0.0.0/0` or `::/0` but is not a candidate (typically
-configured before exit nodes existed) is listed as *detected* on the routing page, and in `Detected` of
-`GET /routing/exits`. Nodes also log a warning. To adopt it, use *Add as candidate*, enter its egress IP and save.
-The interface then enters exit mode, and the peer is the active exit, because it already has the marker. A
-standalone server re-syncs its routes when an interface enters or leaves exit mode, so it drops the system-wide
-route within one apply interval, even though the peer itself did not change.
+configured before exit nodes existed) is listed as *detected* on the routing page and in `Detected` of
+`GET /routing/exits`. Use *Add as candidate* and save to adopt it.
 
 A packet from a peer (`iif wg0`) passes:
 
 ```
-filter FORWARD   -> chain WGP-FWD:  dst in wgp-block{4,6} or wgp-block-dns{4,6}   -> REJECT
+filter FORWARD    -> chain WGP-FWD:  anti-spoofing of the wgx interfaces, then
+                                     dst in wgp-block{4,6} or wgp-block-dns{4,6} -> REJECT,
+                                     then ACCEPT -i wg0 -o wgx+ and -i wgx+ -o wg0
 mangle PREROUTING -> chain WGP-MARK: dst in wgp-bypass{4,6} or wgp-bypass-dns{4,6} -> MARK 0x10000000
 ip rules:
+  pref 5100                                        lookup 0x57000000 (overlay: VPN-internal traffic)
   pref 5200  iif wg0 fwmark 0x10000000/0x10000000 lookup main     (bypass)
-  pref 5210  iif wg0 from <HA probe peer>          lookup main     (HA health probe skips the exit)
-  pref 5220  iif wg0                               lookup <exit>   (only while an exit is active)
-table <exit> = 0x57000000 + interface index:  default dev wg0
+  pref 5210  iif wg0 from <HA probe peer>          lookup main     (HA health probe skips the exits)
+  pref 5215  iif wg0 from <client>                 lookup <exit>   (a client with its own exit, or main for "none")
+  pref 5220  iif wg0                               lookup <exit>   (everyone else: the effective default exit)
+table 0x57000000 (overlay)  = <interface subnets> dev wg0, <networks behind peers> dev wg0,
+                              <exit tunnel IP>/32 dev wgx<slot>
+table 0x57000001            = unreachable default (fail closed)
+table <exit> = 0x57000000 + ifindex of wgx<slot>: default dev wgx<slot>
+nat POSTROUTING   -> chain WGP-NAT:  -o wgx+ ACCEPT (traffic into exits is never masqueraded)
+mangle FORWARD    -> chain WGP-MSS:  TCP MSS clamped to the path MTU on wg+
 ```
 
-WireGuard then hands the packet to the exit peer, because it owns `0.0.0.0/0`. Traffic to other peers still
-matches their more specific allowed IPs. Without an active exit there is no rule 5220: traffic leaves through
-the server as usual, and only the blackhole lists apply.
+Traffic between peers, to networks behind peers (their extra allowed IPs, except default routes and except
+exit peers) and to exit tunnel IPs is decided at 5100 and never reaches an exit. An exit can only send
+from its own tunnel IP: other VPN source addresses from `wgx<slot>` are dropped.
+
+**Effective exit.** Each jumper decides from its own kernel which exits are **usable**: the handshake on
+`wgx<slot>` is younger than 180 s. A client's traffic leaves through
+
+1. its assigned exit, if usable;
+2. else the default exit, if usable;
+3. else the usable exit with the fewest assigned clients;
+4. else nowhere: it is rejected (fail closed), so it never leaves silently from the jumper's own address.
+
+A client assigned `none` leaves through the jumper directly. Without any candidate there are no 5215/5220 rules,
+as before. Rule 5215 exists only for clients whose own exit leads elsewhere than rule 5220.
 
 Rejected TCP connections get a reset, everything else an ICMP *administratively prohibited*, so clients fail
 fast instead of timing out. Traffic to the server itself (for example its DNS forwarder) is never rejected.
 
-When there are no candidates and no enabled lists, wg-portal removes all chains, sets, rules and exit routes.
+When there are no candidates and no enabled lists, wg-portal removes all chains, sets, rules, exit interfaces and
+routes.
 
 ## Setting up an exit host
 
-The exit host is a normal WireGuard client of the server interface.
+An exit is an Ubuntu host running `wgp-client` in exit mode.
 
-1. **Create a peer** for it in the UI. Its *allowed IPs* (the client side) must be the VPN subnet only, for
-   example `10.11.12.0/24`, never `0.0.0.0/0`: the exit host must not route its own traffic into the tunnel.
-2. **Install the config** with `wg-quick` and add forwarding and NAT to it. Replace `eth0` with the uplink:
+1. **Create a peer** for it in the UI, owned by no user or by an admin, with keys generated by wg-portal. Peers
+   owned by other users and peers without a stored private key are refused as candidates, and only admins can
+   download an exit's config.
+2. **Add it as a candidate** on the *Routing* page (below). This allocates its slot.
+3. **Install `wgp-client`** on the exit host: copy the binary to `/usr/local/bin`, the downloaded config (it has the
+   `# wgp-coordinator` lines) to `/etc/wgp-client/wgp.conf` (mode 600), and
+   `deploy/ha/clients/wgp-client.service` to `/etc/systemd/system`, then
+   `systemctl enable --now wgp-client`.
 
-    ```
-    [Interface]
-    ...
-    PostUp   = sysctl -w net.ipv4.ip_forward=1
-    PostUp   = iptables -A FORWARD -i %i -j ACCEPT; iptables -A FORWARD -o %i -j ACCEPT
-    PostUp   = iptables -t nat -A POSTROUTING -s 10.11.12.0/24 -o eth0 -j MASQUERADE
-    PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -j ACCEPT
-    PostDown = iptables -t nat -D POSTROUTING -s 10.11.12.0/24 -o eth0 -j MASQUERADE
-
-    [Peer]
-    ...
-    AllowedIPs = 10.11.12.0/24
-    PersistentKeepalive = 25
-    ```
-
-    `PersistentKeepalive` lets the server reach the exit host behind NAT before the exit host sends anything.
-    For IPv6 exits, enable `net.ipv6.conf.all.forwarding` and add the `ip6tables` equivalents.
-3. **HA clusters:** the exit host connects to the VPN DNS name like any client, so it must re-resolve it after
-   a failover. Install the re-resolve timer from `deploy/ha/clients` (see
-   [Clients](high-availability.md#3-clients)). Until it re-resolves, clients have no internet through the exit.
+`wgp-client` polls the coordinator every 30 s and caches the last answer in `/var/lib/wgp-client/state.json`, so it
+starts without the coordinator too. As an exit, it creates `wgpj<n>` per jumper (the tunnel address as `/32`,
+endpoint `<jumper IP>:51900+slot`, allowed IPs = the VPN subnets, keepalive 25 s), masquerades the VPN subnets out of every
+non-tunnel interface (`-s <subnet> ! -o wgpj+`), and sends replies back to the jumper the client's latest packet came through (connection mark `n`,
+`ip rule fwmark n/0xff lookup 0x5750+n`). Its rules live in the chains `WGPC-PRE`, `WGPC-OUT`, `WGPC-MSS`,
+`WGPC-FWD` and `WGPC-NAT`; it removes everything when it stops. The exit's poll also reports its **egress IP** (the
+poll's source address) and its liveness, shown on the routing page.
 
 !!! tip
-    On the VPN server, restrict its own masquerade rule to the uplink as well
-    (`-t nat -A POSTROUTING -s 10.11.12.0/24 -o eth0 -j MASQUERADE`). Otherwise traffic towards the exit is
-    masqueraded to the server's tunnel address and the exit host sees every client as the server.
+    On the VPN server, restrict its own masquerade rule to the uplink
+    (`-t nat -A POSTROUTING -s 10.11.12.0/24 -o eth0 -j MASQUERADE`). `WGP-NAT` keeps exit traffic un-NATed
+    anyway.
 
 ## Choosing the exit
 
 In the UI, open **Routing** (admin menu):
 
-1. Under *Exit nodes*, add the exit peers of the interface as **candidates** and enter each one's public
-   **egress IP** (the address the internet sees). HA uses it for the exit check.
-2. Select the **active** exit, or **None**. Removing the active exit from the candidates deactivates it.
+1. Under *Exit nodes*, add the exit peers of the interface as **candidates** and save. The table shows each one's
+   slot, reported egress IP and last poll. Candidates that fail the admission checks (added before they existed)
+   are flagged.
+2. Select the **default exit**, or **None**. Removing the default exit from the candidates clears it.
+3. Under *Clients*, assign a client its own exit: *default*, *none* or an exit. Managed clients
+   (`wgp-client exit-set`) set it themselves.
 
-The change is saved like a normal peer change: a standalone instance applies it at once, HA nodes within
-`ha.reconcile_interval`. Each selection writes an audit entry.
+Changes apply within the jumpers' `ha.reconcile_interval` (at once on a standalone server). Each selection writes
+an audit entry.
 
-Traffic from the clients to private networks behind the server (for example its LAN) also goes to the exit
-while one is active. Add such networks to a bypass list.
+Traffic from the clients to private networks behind the server (for example its LAN) also goes to the exit. Add
+such networks to a bypass list.
 
 ## Lists
 
@@ -173,11 +186,14 @@ The server's own queries reach the Pi-hole through the tunnel route; they never 
 On the VPN server (or HA node):
 
 ```
-ip rule                                  # prefs 5200, 5210, 5220
-ip route show table $((0x57000000 + $(cat /sys/class/net/wg0/ifindex)))
+ip rule                                  # prefs 5100, 5200, 5210, 5215, 5220
+ip route show table $((0x57000000))      # overlay
+ip route show table $((0x57000000 + $(cat /sys/class/net/wgx1/ifindex)))
+wg show wgx1                             # the exit's handshake decides whether it is usable
 ipset list -t                            # wgp-block4, wgp-block-dns4, wgp-bypass4, ... and their sizes
 iptables -S WGP-FWD
 iptables -t mangle -S WGP-MARK           # and the ip6tables equivalents
+iptables -t nat -S WGP-NAT; iptables -t mangle -S WGP-MSS
 ```
 
 With `advanced.log_level: debug`, wg-portal logs every applied command, rule and route; failed commands are
@@ -188,8 +204,11 @@ Requirements and notes:
 - The `iptables` binaries of the container and the host must use the same backend (both nft, the default on
   current distributions), and the kernel needs `ip_set`, `xt_set` and `xt_MARK`, which Debian and Ubuntu
   kernels ship.
-- Our chains are jumped from position 1 of `FORWARD` and `PREROUTING`. wg-portal moves the jumps back to the
-  top when a `PostUp` hook inserts rules before them.
-- The exit table number is `0x57000000 + interface index`, far above wg-portal's own tables
-  (`advanced.route_table_offset + interface index`). A collision is reported as an error.
+- Our chains are jumped from position 1 of `FORWARD`, `PREROUTING` and (with exits) nat `POSTROUTING` and mangle
+  `FORWARD`. wg-portal moves the jumps back to the top when a `PostUp` hook inserts rules before them.
+- Exit table numbers are `0x57000000 + interface index` of `wgx<slot>`, far above wg-portal's own tables
+  (`advanced.route_table_offset + interface index`). A collision is reported as an error. `0x57000000` and
+  `0x57000001` are the overlay and the unreachable table.
+- Exits need the UDP ports `51900 + slot` on the jumpers; HA node compose files publish `51901-51963`. On a
+  standalone server, open them in its firewall. A slot whose port equals an interface listen port is skipped.
 - Very large lists are limited by the database's `max_allowed_packet` (16 MB by default on MariaDB).

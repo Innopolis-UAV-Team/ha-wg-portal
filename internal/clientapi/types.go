@@ -8,17 +8,18 @@ const (
 )
 
 type Jumper struct {
-	NodeId  string
-	Ip      string
-	Port    int // the port clients connect to
-	Healthy bool
+	NodeId    string
+	MeshIndex int // 1-63, names the exit's wgpj<MeshIndex>; 0: not allocated yet
+	Ip        string
+	Port      int // the port clients connect to
+	Healthy   bool
 }
 
 type Exit struct {
 	PeerId   string
 	Name     string
 	TunnelIp string
-	Healthy  bool
+	Healthy  bool // the exit polled within 3 poll intervals
 }
 
 // PollRequest is the body of POST /api/v1/client/poll.
@@ -31,7 +32,7 @@ type SetExitRequest struct {
 	Exit string // "" = interface default, ExitNone, or an exit peer id
 }
 
-// PollResponse answers the poll and a set exit. MeshIndex, Draining and ExitPort follow in phases 2 and 3.
+// PollResponse answers the poll and a set exit. Draining follows in phase 4.
 type PollResponse struct {
 	Mode            string // ModeExit if the peer is an exit candidate, else ModeClient
 	Jumpers         []Jumper
@@ -42,4 +43,6 @@ type PollResponse struct {
 	JumperIp        string // first address of the server interface
 	CoordinatorIps  []string
 	Subnets         []string // the server interface's networks
+	ExitPort        int      // exit mode: the jumpers' wgx port (51900 + slot), 0 until a slot is allocated
+	TunnelIp        string   // exit mode: the exit's own tunnel address
 }

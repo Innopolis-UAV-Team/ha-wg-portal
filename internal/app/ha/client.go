@@ -50,8 +50,9 @@ func (m *Manager) ClientKey(ctx context.Context, id domain.PeerIdentifier) ([]by
 	return clientapi.DeriveKey(state.CoordinatorPrivateKey, peer.Interface.KeyPair.PublicKey)
 }
 
-// ClientPoll marks the peer managed, records the poll and returns the client configuration.
-func (m *Manager) ClientPoll(ctx context.Context, id domain.PeerIdentifier, version string) (
+// ClientPoll marks the peer managed, records the poll and returns the client configuration. The poll of an exit
+// also records its source IP as the exit's egress IP and the time as its liveness.
+func (m *Manager) ClientPoll(ctx context.Context, id domain.PeerIdentifier, version, clientIp string) (
 	*clientapi.PollResponse,
 	error,
 ) {
@@ -64,6 +65,9 @@ func (m *Manager) ClientPoll(ctx context.Context, id domain.PeerIdentifier, vers
 		&domain.ClientState{PeerIdentifier: id, Managed: true, LastPollAt: &now, Version: version},
 		"managed", "last_poll_at", "version")
 	if err != nil {
+		return nil, err
+	}
+	if err := m.repo.UpdateExitCandidatePoll(ctx, id, clientIp, now); err != nil { // a no-op for clients
 		return nil, err
 	}
 	return m.clientPollResponse(ctx, peer)
@@ -134,28 +138,34 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 			return nil, err
 		}
 		for _, n := range nodes {
-			resp.Jumpers = append(resp.Jumpers, clientapi.Jumper{NodeId: n.NodeId, Ip: n.PublicIp, Port: port,
-				Healthy: n.LastProbeOk})
+			j := clientapi.Jumper{NodeId: n.NodeId, Ip: n.PublicIp, Port: port, Healthy: n.LastProbeOk}
+			if n.MeshIndex != nil {
+				j.MeshIndex = *n.MeshIndex
+			}
+			resp.Jumpers = append(resp.Jumpers, j)
 		}
 	} else {
-		resp.Jumpers = append(resp.Jumpers, clientapi.Jumper{NodeId: m.cfg.Ha.NodeId, Ip: m.cfg.Ha.PublicIp,
-			Port: port, Healthy: true})
+		resp.Jumpers = append(resp.Jumpers, clientapi.Jumper{NodeId: m.cfg.Ha.NodeId, MeshIndex: 1,
+			Ip: m.cfg.Ha.PublicIp, Port: port, Healthy: true})
 	}
 
+	now := m.now()
 	for _, c := range candidates {
-		if c.PeerIdentifier == peer.Identifier {
-			resp.Mode = clientapi.ModeExit
-		}
 		exitPeer, err := m.repo.GetPeer(ctx, c.PeerIdentifier)
 		if err != nil {
 			return nil, err
 		}
-		e := clientapi.Exit{PeerId: string(c.PeerIdentifier), Name: exitPeer.DisplayName,
-			Healthy: false} // phase 2: exit health from the wgx handshakes
+		e := clientapi.Exit{PeerId: string(c.PeerIdentifier), Name: exitPeer.DisplayName, Healthy: c.Healthy(now)}
 		if len(exitPeer.Interface.Addresses) > 0 {
 			e.TunnelIp = exitPeer.Interface.Addresses[0].Addr
 		}
 		resp.Exits = append(resp.Exits, e)
+		if c.PeerIdentifier == peer.Identifier {
+			resp.Mode, resp.TunnelIp = clientapi.ModeExit, e.TunnelIp
+			if c.Slot > 0 {
+				resp.ExitPort = domain.ExitPortBase + c.Slot
+			}
+		}
 	}
 	return resp, nil
 }

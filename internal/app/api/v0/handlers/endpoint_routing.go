@@ -19,6 +19,8 @@ type RoutingService interface {
 		*routing.ExitInfo, error)
 	SetActiveExit(ctx context.Context, id domain.InterfaceIdentifier, peer domain.PeerIdentifier) (
 		*routing.ExitInfo, error)
+	GetClients(ctx context.Context) ([]routing.ClientInfo, error)
+	SetClientExit(ctx context.Context, id domain.PeerIdentifier, exit string) error
 	GetLists(ctx context.Context) ([]domain.RoutingList, error)
 	GetList(ctx context.Context, id string) (*domain.RoutingList, error)
 	SaveList(ctx context.Context, id string, req routing.ListRequest) (*domain.RoutingList, error)
@@ -48,6 +50,8 @@ func (e RoutingEndpoint) RegisterRoutes(g *routegroup.Bundle) {
 	apiGroup.HandleFunc("GET /exits", e.handleExitsGet())
 	apiGroup.HandleFunc("PUT /exits/{iface}/candidates", e.handleCandidatesPut())
 	apiGroup.HandleFunc("PUT /exits/{iface}/active", e.handleActivePut())
+	apiGroup.HandleFunc("GET /clients", e.handleClientsGet())
+	apiGroup.HandleFunc("PUT /clients/{peer}/exit", e.handleClientExitPut())
 	apiGroup.HandleFunc("GET /lists", e.handleListsGet())
 	apiGroup.HandleFunc("GET /lists/{id}", e.handleListGet())
 	apiGroup.HandleFunc("POST /lists", e.handleListSave(false))
@@ -88,7 +92,7 @@ func (e RoutingEndpoint) handleExitsGet() http.HandlerFunc {
 //
 // @ID routing_handleCandidatesPut
 // @Tags Routing
-// @Summary Replace the exit candidates of an interface; removing the active exit deactivates it.
+// @Summary Replace the exit candidates of an interface; new ones get a slot, kept ones keep theirs.
 // @Param iface path string true "The interface identifier"
 // @Param request body []model.RoutingExitCandidateRequest true "The candidates"
 // @Produce json
@@ -103,8 +107,7 @@ func (e RoutingEndpoint) handleCandidatesPut() http.HandlerFunc {
 		}
 		candidates := make([]domain.ExitCandidate, len(req))
 		for i, c := range req {
-			candidates[i] = domain.ExitCandidate{PeerIdentifier: domain.PeerIdentifier(c.PeerIdentifier),
-				EgressIp: c.EgressIp}
+			candidates[i] = domain.ExitCandidate{PeerIdentifier: domain.PeerIdentifier(c.PeerIdentifier)}
 		}
 		info, err := e.routing.SetExitCandidates(r.Context(), domain.InterfaceIdentifier(request.Path(r, "iface")),
 			candidates)
@@ -116,11 +119,11 @@ func (e RoutingEndpoint) handleCandidatesPut() http.HandlerFunc {
 	}
 }
 
-// handleActivePut selects the active exit of an interface.
+// handleActivePut selects the default exit of an interface.
 //
 // @ID routing_handleActivePut
 // @Tags Routing
-// @Summary Select the active exit node of an interface (empty PeerIdentifier: none).
+// @Summary Select the default exit of an interface (empty PeerIdentifier: none).
 // @Param iface path string true "The interface identifier"
 // @Param request body model.RoutingActiveExitRequest true "The exit candidate"
 // @Produce json
@@ -140,6 +143,54 @@ func (e RoutingEndpoint) handleActivePut() http.HandlerFunc {
 			return
 		}
 		respond.JSON(w, http.StatusOK, model.NewRoutingExitInterface(*info))
+	}
+}
+
+// handleClientsGet returns the peers with a client state.
+//
+// @ID routing_handleClientsGet
+// @Tags Routing
+// @Summary Get the managed clients and the peers with an exit set by the admin.
+// @Produce json
+// @Success 200 {object} []model.RoutingClient
+// @Router /routing/clients [get]
+func (e RoutingEndpoint) handleClientsGet() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		clients, err := e.routing.GetClients(r.Context())
+		if err != nil {
+			haError(w, err)
+			return
+		}
+		out := make([]model.RoutingClient, len(clients))
+		for i, c := range clients {
+			out[i] = model.NewRoutingClient(c)
+		}
+		respond.JSON(w, http.StatusOK, out)
+	}
+}
+
+// handleClientExitPut assigns the exit of a peer.
+//
+// @ID routing_handleClientExitPut
+// @Tags Routing
+// @Summary Set the exit of a peer: "" (interface default), "none" or an exit peer id.
+// @Param peer path string true "The peer identifier (base64 url encoded)"
+// @Param request body model.RoutingClientExitRequest true "The exit"
+// @Success 204 "No content"
+// @Router /routing/clients/{peer}/exit [put]
+func (e RoutingEndpoint) handleClientExitPut() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req model.RoutingClientExitRequest
+		if err := request.BodyJson(r, &req); err != nil {
+			badRequest(w, err)
+			return
+		}
+		peer := domain.PeerIdentifier(domain.Base64UrlDecode(request.Path(r, "peer")))
+		if err := e.routing.SetClientExit(r.Context(), peer, req.Exit); err != nil {
+			haError(w, err)
+			return
+		}
+		respond.Status(w, http.StatusNoContent)
 	}
 }
 

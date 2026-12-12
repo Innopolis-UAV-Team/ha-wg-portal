@@ -30,7 +30,7 @@ func (s *stubClientService) ClientKey(_ context.Context, id domain.PeerIdentifie
 	return s.key, nil
 }
 
-func (s *stubClientService) ClientPoll(_ context.Context, _ domain.PeerIdentifier, version string) (
+func (s *stubClientService) ClientPoll(_ context.Context, _ domain.PeerIdentifier, version, _ string) (
 	*clientapi.PollResponse,
 	error,
 ) {
