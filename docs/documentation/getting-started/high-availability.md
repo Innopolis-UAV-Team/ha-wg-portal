@@ -205,7 +205,7 @@ through the mesh.
 
 `wgp-client` runs the tunnel itself and picks the node. It needs the peer's **managed config**: the normal
 config download, which carries the `# wgp-coordinator*` lines (see *Client API*). Ubuntu with systemd-resolved;
-Windows comes later.
+for Windows see *Managed client (Windows)* below.
 
 Install, as root:
 
@@ -263,6 +263,49 @@ Logs: `journalctl -u wgp-client`. The lines to look for:
 | `poll failed, keeping the last known configuration` | the coordinator is down; everything else keeps working |
 
 Inspect with `wg show wgp0`, `ip route show dev wgp0` and `resolvectl status wgp0`.
+
+### Managed client (Windows)
+
+The same client on Windows 10/11, as the Windows service `wgp-client`. It uses
+[WireGuard for Windows](https://www.wireguard.com/install/) for the tunnel, so install that first. There is no exit
+mode on Windows.
+
+Install, in an administrator PowerShell (`wgp-client.exe` is built with `GOOS=windows go build ./cmd/wgp-client`):
+
+```
+New-Item -ItemType Directory -Force "$env:ProgramFiles\wgp-client", "$env:ProgramData\wgp-client" | Out-Null
+Copy-Item wgp-client.exe "$env:ProgramFiles\wgp-client\"
+Copy-Item <downloaded config> "$env:ProgramData\wgp-client\wgp.conf"
+& "$env:ProgramFiles\wgp-client\wgp-client.exe" install --config "$env:ProgramData\wgp-client\wgp.conf"
+```
+
+`install` makes `%ProgramData%\wgp-client` readable by SYSTEM and Administrators only (the config holds the private
+key), creates the service (automatic start, restarted 10 s after a failure) and starts it. Remove a WireGuard for
+Windows tunnel with the same peer's config first: both would use the same key.
+
+What it does differently from Linux:
+
+- **Tunnel.** It writes `%ProgramData%\wgp-client\wgp0.conf` (the config with the computed allowed IPs and the
+  chosen node) and runs it as the WireGuard tunnel service `WireGuardTunnel$wgp0`, which sets the addresses, the
+  routes and the DNS servers. A node switch is done in place with a new session on a new local port. A change of
+  the allowed IPs or the MTU (exit lost or back, `exit-set none`, a new LAN) restarts the tunnel: a short blip. A
+  `0.0.0.0/0` (or `::/0`) is written as its two halves, so WireGuard's kill switch stays off and the poll to the
+  coordinator and the LAN stay direct.
+- **State cache** `%ProgramData%\wgp-client\state.json`.
+- **Auto-heal** reinstalls the tunnel service; a removed or stopped `wgp0` tunnel comes back within 5 s.
+- Stopping the service removes the tunnel.
+
+Commands (administrator PowerShell, `cd "$env:ProgramFiles\wgp-client"`):
+
+- `.\wgp-client.exe exit-set --config "$env:ProgramData\wgp-client\wgp.conf" <exit name|none|default>`
+- `.\wgp-client.exe uninstall`: stops the service (removing the tunnel) and deletes it. `%ProgramData%\wgp-client`
+  stays; delete it to remove the config, the cache and the log.
+- `Restart-Service wgp-client`, `Get-Service wgp-client`.
+
+Logs: `%ProgramData%\wgp-client\wgp-client.log` (`Get-Content -Wait`), with the same lines as on Linux (table
+above); a log above 10 MB moves to `wgp-client.log.old` at the next service start. The tunnel service's own log:
+`& "$env:ProgramFiles\WireGuard\wireguard.exe" /dumplog`. Inspect with `wg.exe show wgp0`,
+`Get-NetRoute -InterfaceAlias wgp0` and `Get-DnsClientServerAddress -InterfaceAlias wgp0`.
 
 ### Client API
 

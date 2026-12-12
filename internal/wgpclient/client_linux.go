@@ -10,14 +10,11 @@ import (
 	"net/netip"
 	"os/exec"
 	"reflect"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/wgctrl"
-	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // Client mode on Linux: wgp0 by netlink + wgctrl, the allowed IPs as routes in the main table, DNS by resolvectl.
@@ -86,42 +83,6 @@ func (t *linuxTunnel) apply(s tunnelSpec, newSession bool) error {
 	return nil
 }
 
-// deviceConfig is the wgp0 configuration. With newSession the peer is replaced, which drops its keys, and the
-// listen port moves to a new random one, so neither a stale packet nor a handshake of the previous jumper reaches
-// us: all jumpers share the key, and either would roam the endpoint back to the previous jumper.
-func deviceConfig(cfg *Config, s tunnelSpec, newSession bool) (wgtypes.Config, error) {
-	key, err := wgtypes.ParseKey(cfg.PrivateKey)
-	if err != nil {
-		return wgtypes.Config{}, fmt.Errorf("private key: %w", err)
-	}
-	pub, err := wgtypes.ParseKey(cfg.PeerPublicKey)
-	if err != nil {
-		return wgtypes.Config{}, fmt.Errorf("jumper public key: %w", err)
-	}
-	psk := wgtypes.Key{}
-	if cfg.PeerPresharedKey != "" {
-		if psk, err = wgtypes.ParseKey(cfg.PeerPresharedKey); err != nil {
-			return wgtypes.Config{}, fmt.Errorf("preshared key: %w", err)
-		}
-	}
-	ka := keepalive
-	if n, err := strconv.Atoi(cfg.PeerKeepalive); err == nil && n > 0 {
-		ka = time.Duration(n) * time.Second
-	}
-	allowed := make([]net.IPNet, 0, len(s.AllowedIps))
-	for _, p := range s.AllowedIps {
-		allowed = append(allowed, net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())})
-	}
-	c := wgtypes.Config{PrivateKey: &key, Peers: []wgtypes.PeerConfig{{PublicKey: pub, PresharedKey: &psk,
-		Endpoint: net.UDPAddrFromAddrPort(s.Endpoint), PersistentKeepaliveInterval: &ka, ReplaceAllowedIPs: true,
-		AllowedIPs: allowed}}}
-	if newSession {
-		port := 0 // the kernel binds a new random port
-		c.ReplacePeers, c.ListenPort = true, &port
-	}
-	return c, nil
-}
-
 // setRoutes keeps exactly the allowed IPs as routes dev wgp0 in the main table.
 func setRoutes(link netlink.Link, allowed []netip.Prefix) error {
 	keep := map[string]bool{}
@@ -172,24 +133,7 @@ func setDns(dns []string) {
 	}
 }
 
-func (t *linuxTunnel) endpoint() (netip.AddrPort, error) {
-	wg, err := wgctrl.New()
-	if err != nil {
-		return netip.AddrPort{}, err
-	}
-	defer wg.Close()
-	dev, err := wg.Device(tunnelName)
-	if err != nil {
-		return netip.AddrPort{}, err
-	}
-	for _, p := range dev.Peers {
-		if p.Endpoint != nil {
-			ap := p.Endpoint.AddrPort()
-			return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
-		}
-	}
-	return netip.AddrPort{}, nil
-}
+func (t *linuxTunnel) endpoint() (netip.AddrPort, error) { return deviceEndpoint() }
 
 func (t *linuxTunnel) localPrefixes() []netip.Prefix {
 	addrs, err := netlink.AddrList(nil, netlink.FAMILY_ALL)

@@ -318,7 +318,7 @@ One Go binary in this repo, using the existing dependencies (wgctrl, netlink, `p
   - The client writes `wgp0.conf` and installs it with `wireguard.exe /installtunnelservice`; it switches endpoints
     with `wg.exe set`.
   - Changes to allowed IPs or MTU reinstall the tunnel, which causes a short blip.
-  - It runs as a scheduled task as SYSTEM, like the current re-resolve task.
+  - It runs as a scheduled task as SYSTEM, like the current re-resolve task (phase 6: a Windows service instead).
   - No exit mode on Windows.
 
 ## Phases (each verified in the Hyper-V lab before the next)
@@ -449,6 +449,32 @@ jumper and the mesh carries client↔client traffic.
      sleep (changes of the host's networks do update the allowed IPs within 5 s), the admin UI for
      `PreferredJumper`.
 6. **Windows managed client.**
+
+   Implemented (phase 6), where it differs from the text above:
+   - **Backend: WireGuard for Windows' tunnel service, as specified** (`wireguard.exe /installtunnelservice` with a
+     generated `wgp0.conf`, WireGuardNT underneath). It is already what the lab and users install, and it brings
+     routes (from the allowed IPs), addresses, MTU and DNS with it, so the client adds no dependency and no route or
+     DNS code. Rejected: wireguard-go + wintun (ship `wintun.dll`, and write routes and DNS with winipcfg from the
+     wireguard-windows module, a new dependency) and driving WireGuardNT directly through
+     `golang.zx2c4.com/wireguard/windows/driver` (new dependency, plus the same route and DNS code).
+   - **Jumper switch in place through the driver, not `wg.exe set`:** wgctrl talks to WireGuardNT on Windows, so the
+     switch is the same `deviceConfig` call as on Linux (`ReplacePeers`, the peer and its keys are gone, and
+     `ListenPort: 0`, a new random port). Routes and DNS stay. Changes of the allowed IPs or the MTU reinstall the
+     tunnel service (the service applies them only at its start); a reinstall is a new adapter, so a new session
+     too. A missing adapter (auto-heal, a stopped tunnel service) is reinstalled within 5 s.
+   - **A Windows service, not a scheduled task:** `wgp-client install --config <file>` creates the service
+     `wgp-client` (automatic start, restart after 10 s on failure, `golang.org/x/sys/windows/svc`, already a
+     dependency) and starts it; `wgp-client uninstall` stops it, which removes `wgp0`, and deletes it. A stopped
+     scheduled task is killed without cleanup; a service stops cleanly. In a console, `run` runs in the
+     foreground.
+   - `%ProgramData%\wgp-client` (state, `wgp0.conf`, log) gets a protected ACL: SYSTEM and Administrators only,
+     because `wgp0.conf` holds the private key. The log is `wgp-client.log` there (one `.old` kept, rotated at
+     service start above 10 MB), the tunnel service's own log is `wireguard.exe /dumplog`.
+   - A `/0` in the allowed IPs is written as its two `/1` halves: WireGuard for Windows turns its kill switch on
+     for a single peer with a `/0`, which would block the direct poll to the coordinator and the LAN.
+   - The host's own networks are the addresses of the interfaces that are up (`net.Interfaces`, without `wgp0`).
+   - No exit mode on Windows (user decision): an exit host's poll answer only logs an error.
+   - Not done, as on Linux: the overrides, `status`, recreate on network change or wake from sleep.
 
 **Upgrade runbook:**
 1. Coordinator.

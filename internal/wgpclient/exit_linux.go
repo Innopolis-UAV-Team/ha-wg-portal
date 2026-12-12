@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -33,7 +32,6 @@ const (
 	markRulePref     = 5750
 	markTableBase    = 0x5750
 	maxMeshIndex     = 63
-	keepalive        = 25 * time.Second
 )
 
 type ipFamily struct {

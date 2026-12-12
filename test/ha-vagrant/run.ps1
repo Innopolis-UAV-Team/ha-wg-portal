@@ -112,11 +112,13 @@ if ($Rebuild -or -not (Test-Path "$here\.cache\wg-portal.tar.gz")) {
     wsl -e bash -lc "docker build -q -t wg-portal:ha-lab '$wslRepo' && docker save wg-portal:ha-lab | gzip > '$wslRepo/test/ha-vagrant/.cache/wg-portal.tar.gz'"
     if ($LASTEXITCODE) { Fail 'image build failed' }
 }
-if ($Rebuild -or -not (Test-Path "$here\.cache\fakes") -or -not (Test-Path "$here\.cache\wgp-client")) {
+if ($Rebuild -or -not (Test-Path "$here\.cache\fakes") -or -not (Test-Path "$here\.cache\wgp-client") -or
+    -not (Test-Path "$here\.cache\wgp-client.exe")) {
     $env:GOOS = 'linux'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
     go build -o "$here\.cache\fakes" "$repo\test\ha-lab\fakes\main.go"
     $fakesRc = $LASTEXITCODE
-    Push-Location $repo; go build -o "$here\.cache\wgp-client" ./cmd/wgp-client; $clientRc = $LASTEXITCODE; Pop-Location
+    Push-Location $repo; go build -o "$here\.cache\wgp-client" ./cmd/wgp-client; $clientRc = $LASTEXITCODE
+    $env:GOOS = 'windows'; go build -o "$here\.cache\wgp-client.exe" ./cmd/wgp-client; $clientRc += $LASTEXITCODE; Pop-Location
     Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
     if ($fakesRc -or $clientRc) { Fail 'fakes or wgp-client build failed' }
 }
@@ -299,7 +301,8 @@ Log 'ALL JUMPERS ACTIVE: both nodes serve, no promotion; the linux client uses t
 # a repeated run starts from a clean state: no block, client-linux on vpn.lab.test
 # raw PREROUTING: Docker DNATs the published port to the node's container, so INPUT never sees the traffic
 $unblock = 'while sudo iptables -t raw -D PREROUTING -p udp --dport 51820 -j DROP 2>/dev/null; do :; done'
-Vssh node-a $unblock | Out-Null
+# an aborted run may have left either node blocked (the managed scenarios block whichever jumper the client uses)
+foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblock | Out-Null }
 if ((Vssh client-linux 'grep ^Endpoint /etc/wireguard/wg0.conf') -notmatch 'vpn\.lab\.test') { Move-Linux 'vpn.lab.test' }
 Wait-For 120 'every node healthy' { -not @((Invoke-RestMethod "$api/ha/status" -Headers $auth).Nodes | Where-Object { -not $_.LastProbeOk }) }
 Wait-For 60 'linux client egress via node-a (real NAT)' { (Egress-Linux) -eq '192.168.77.11' }
@@ -560,12 +563,14 @@ Ok 'new session (new listen port)'
 if ((Log-L3 $since) -notmatch "FAILOVER jumper $j1") { Fail "no 'FAILOVER jumper $j1' log line" }
 Ok 'logged: FAILOVER'
 Wait-For 30 "full tunnel through exit-a via $j2" { (Egress-L3) -eq '192.168.77.20' }
-Wait-For 30 'client-linux3 -> client-linux2 (mesh)' { Ping-From client-linux3 $ip2 }
 Vssh $j1 $unblock | Out-Null
 Start-Sleep -Seconds 30
 if ((Jumper-L3) -ne $j2) { Fail "flapped back to $j1 after the unblock" }
 if ((Log-L3 $since) -match 'roamed') { Fail 'the endpoint roamed back to the old jumper' }
 Ok "stays on $j2 after the unblock, no roaming"
+# the plain client on the other jumper (client-linux on node-a, client-linux2 on node-b), so across the mesh
+$peerIp = if ($j1 -eq 'node-a') { $ip1 } else { $ip2 }
+Wait-For 60 "client-linux3 on $j2 -> the plain client on $j1 (mesh)" { Ping-From client-linux3 $peerIp }
 
 Log 'COORDINATOR DOWN: the managed client keeps its configuration, also across a service restart'
 $orch = 'cd /opt/wg-portal && sudo docker compose -f docker-compose.ha-orchestrator.yml -f orchestrator.override.yml'
@@ -597,6 +602,83 @@ Vssh client-linux3 'sudo ip link del wgp0' | Out-Null
 Wait-For 60 'wgp0 recreated, full tunnel again' { (Egress-L3) -in $exitIps }
 # quiet for the next run: the routing reset and exit choices start from plain clients only
 Vssh client-linux3 'sudo systemctl stop wgp-client' | Out-Null
+
+if ($clients -contains 'win') {
+    Log 'WINDOWS MANAGED CLIENT: wgp-client service on client-win replaces the plain "lab" tunnel (full tunnel)'
+    $winId = foreach ($p in (Invoke-RestMethod "$api/peer/by-interface/wg0" -Headers $auth)) {
+        if ($p.DisplayName -eq 'client-win-managed') { $p.Identifier } }
+    if (-not $winId) {
+        $new = Invoke-RestMethod "$api/peer/prepare/wg0" -Headers $auth
+        $new.DisplayName = 'client-win-managed'
+        $new.AllowedIPs = @{ Value = @('0.0.0.0/0'); Overridable = $false }
+        $winId = (Invoke-RestMethod -Method Post "$api/peer/new" -Headers $auth -ContentType 'application/json' `
+                -Body (ConvertTo-Json -InputObject $new -Depth 10)).Identifier
+    }
+    $confW = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($winId))" -Headers $auth
+    if ($confW -notmatch '# wgp-coordinator = ') { Fail 'client-win-managed config has no # wgp-coordinator lines' }
+    [IO.File]::WriteAllText("$here\.cache\client-win-managed.conf", $confW)
+    foreach ($f in @(@("$here\.cache\wgp-client.exe", 'C:\Windows\Temp\wgp-client.exe'),
+            @("$here\.cache\client-win-managed.conf", 'C:\Windows\Temp\wgp.conf'),
+            @("$here\win-managed.ps1", 'C:\Windows\Temp\win-managed.ps1'))) {
+        & $vagrant upload $f[0] $f[1] client-win | Out-Null
+        if ($LASTEXITCODE) { Fail "upload of $($f[0]) to client-win failed" }
+    }
+    function Win-Mode($mode) { Vwin "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\win-managed.ps1 -Mode $mode" }
+    $out = Win-Mode managed
+    if ($out -notmatch 'done managed') { Fail "wgp-client install on client-win failed: $out" }
+    $wgw = '& "$env:ProgramFiles\WireGuard\wg.exe"'
+    $winLog = '"$env:ProgramData\wgp-client\wgp-client.log"'
+    function Egress-WinM { (Vwin 'curl.exe -s --max-time 3 http://198.18.0.50:8080/').Trim() }
+    function Jumper-Win {
+        if ((Vwin "$wgw show wgp0 endpoints") -match '192\.168\.77\.(11|12):') { @{ '11' = 'node-a'; '12' = 'node-b' }[$Matches[1]] }
+    }
+    function Port-Win { (Vwin "$wgw show wgp0 listen-port").Trim() }
+    function Lines-Win { [int](Vwin "@(Get-Content $winLog).Count") }
+    function Log-Win($skip) { Vwin "Get-Content $winLog | Select-Object -Skip $skip" }
+    Wait-For 120 'windows managed client up on a jumper' { Jumper-Win }
+    Wait-For 60 'exit-set default' {
+        (Vwin '& "$env:ProgramData\wgp-client\wgp-client.exe" exit-set --config "$env:ProgramData\wgp-client\wgp.conf" default; "rc=$LASTEXITCODE"') -match 'rc=0' }
+    Wait-For 180 'windows: full tunnel through exit-a' { (Egress-WinM) -eq '192.168.77.20' }
+
+    Log 'WINDOWS MANAGED FAILOVER: new session in place (no tunnel reinstall), no flap back'
+    $j1 = Jumper-Win; $j2 = Other $j1; $port = Port-Win; $n0 = Lines-Win
+    Vssh $j1 'sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -j DROP' | Out-Null
+    $start = Get-Date
+    Wait-For 90 "windows switched to $j2" { (Jumper-Win) -eq $j2 }
+    Ok ("windows failover {0:N0}s after blocking $j1" -f ((Get-Date) - $start).TotalSeconds)
+    if ((Port-Win) -eq $port) { Fail 'same listen port after the switch: WireGuardNT kept the old session' }
+    Ok 'new session (new listen port)'
+    $log = Log-Win $n0
+    if ($log -notmatch "FAILOVER jumper $j1") { Fail "no 'FAILOVER jumper $j1' in the windows log" }
+    if ($log -match 'installed the tunnel service') { Fail 'the switch reinstalled the tunnel instead of switching in place' }
+    Ok 'logged: FAILOVER, switched in place'
+    Wait-For 60 "windows: full tunnel through exit-a via $j2" { (Egress-WinM) -eq '192.168.77.20' }
+    Vssh $j1 $unblock | Out-Null
+    Start-Sleep -Seconds 30
+    if ((Jumper-Win) -ne $j2) { Fail "windows flapped back to $j1" }
+    Ok "windows stays on $j2 after the unblock"
+
+    Log 'WINDOWS NO USABLE EXIT: split tunnel (egress from the client itself), then back'
+    $n0 = Lines-Win
+    foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl stop wgp-client' | Out-Null }
+    Wait-For 300 'windows split tunnel: egress from client-win itself' { (Egress-WinM) -eq '192.168.77.101' }
+    if ((Log-Win $n0) -notmatch 'NO EXIT') { Fail 'no "NO EXIT" in the windows log' }
+    Ok 'logged: NO EXIT'
+    foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start wgp-client' | Out-Null }
+    Wait-For 180 'windows: full tunnel again through an exit' { (Egress-WinM) -in $exitIps }
+
+    Log 'WINDOWS AUTO-HEAL: the wgp0 tunnel service removed under the running client'
+    Vwin '& "$env:ProgramFiles\WireGuard\wireguard.exe" /uninstalltunnelservice wgp0' | Out-Null
+    Wait-For 90 'windows: wgp0 reinstalled, full tunnel again' { (Egress-WinM) -in $exitIps }
+
+    Log 'WINDOWS: back to the plain "lab" tunnel for the next run'
+    $out = Win-Mode plain
+    if ($out -notmatch 'done plain') { Fail "restoring the plain tunnel on client-win failed: $out" }
+    if (Vwin 'Get-Service wgp-client, ''WireGuardTunnel$wgp0'' -ErrorAction SilentlyContinue') { Fail 'wgp-client uninstall left a service behind' }
+    Ok 'wgp-client uninstalled: no wgp-client or wgp0 service left'
+    # exit-a is still the interface default here, so the plain client leaves through it
+    Wait-For 120 'windows plain client works again (egress through exit-a)' { (Egress-Win) -eq '192.168.77.20' }
+}
 
 Log 'DETECTED DEFAULT ROUTE: a peer with 0.0.0.0/0 from before exit nodes (ignored by HA nodes), then adopted'
 Set-Exit ''

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	probing "github.com/prometheus-community/pro-bing"
+	"golang.zx2c4.com/wireguard/wgctrl"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/h44z/wg-portal/internal/clientapi"
 )
@@ -31,6 +33,7 @@ const (
 	healMin        = 5 * time.Second
 	healMax        = 5 * time.Minute
 	defaultMtu     = 1420
+	keepalive      = 25 * time.Second
 )
 
 // tunnelSpec is what the tunnel interface is configured from.
@@ -458,4 +461,61 @@ func without(p, x netip.Prefix) []netip.Prefix {
 	b[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
 	upper, _ := netip.AddrFromSlice(b)
 	return append(without(netip.PrefixFrom(p.Addr(), p.Bits()+1), x), without(netip.PrefixFrom(upper, p.Bits()+1), x)...)
+}
+
+// deviceConfig is the wgp0 configuration. With newSession the peer is replaced, which drops its keys, and the
+// listen port moves to a new random one, so neither a stale packet nor a handshake of the previous jumper reaches
+// us: all jumpers share the key, and either would roam the endpoint back to the previous jumper.
+func deviceConfig(cfg *Config, s tunnelSpec, newSession bool) (wgtypes.Config, error) {
+	key, err := wgtypes.ParseKey(cfg.PrivateKey)
+	if err != nil {
+		return wgtypes.Config{}, fmt.Errorf("private key: %w", err)
+	}
+	pub, err := wgtypes.ParseKey(cfg.PeerPublicKey)
+	if err != nil {
+		return wgtypes.Config{}, fmt.Errorf("jumper public key: %w", err)
+	}
+	psk := wgtypes.Key{}
+	if cfg.PeerPresharedKey != "" {
+		if psk, err = wgtypes.ParseKey(cfg.PeerPresharedKey); err != nil {
+			return wgtypes.Config{}, fmt.Errorf("preshared key: %w", err)
+		}
+	}
+	ka := keepalive
+	if n, err := strconv.Atoi(cfg.PeerKeepalive); err == nil && n > 0 {
+		ka = time.Duration(n) * time.Second
+	}
+	allowed := make([]net.IPNet, 0, len(s.AllowedIps))
+	for _, p := range s.AllowedIps {
+		allowed = append(allowed, net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())})
+	}
+	c := wgtypes.Config{PrivateKey: &key, Peers: []wgtypes.PeerConfig{{PublicKey: pub, PresharedKey: &psk,
+		Endpoint: net.UDPAddrFromAddrPort(s.Endpoint), PersistentKeepaliveInterval: &ka, ReplaceAllowedIPs: true,
+		AllowedIPs: allowed}}}
+	if newSession {
+		port := 0 // the kernel binds a new random port
+		c.ReplacePeers, c.ListenPort = true, &port
+	}
+	return c, nil
+}
+
+// deviceEndpoint is the peer endpoint of wgp0 as WireGuard uses it now (wgctrl: netlink on Linux, the WireGuardNT
+// driver on Windows).
+func deviceEndpoint() (netip.AddrPort, error) {
+	wg, err := wgctrl.New()
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	defer wg.Close()
+	dev, err := wg.Device(tunnelName)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	for _, p := range dev.Peers {
+		if p.Endpoint != nil {
+			ap := p.Endpoint.AddrPort()
+			return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
+		}
+	}
+	return netip.AddrPort{}, nil
 }

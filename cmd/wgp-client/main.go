@@ -7,8 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/h44z/wg-portal/internal/clientapi"
@@ -21,7 +19,9 @@ var version = "dev"
 const usage = `usage: wgp-client <command> --config <managed config>
 
 commands:
-  run                          the service (Linux): the tunnel wgp0 with jumper failover, or exit mode
+  run                          the service: the tunnel wgp0 with jumper failover, or exit mode (Linux only)
+  install                      Windows: install and start the service "wgp-client" (run as administrator)
+  uninstall                    Windows: stop the service, remove wgp0 and the service (no --config)
   poll                         ask the coordinator for the current configuration and print it
   exit-set <exit|none|default> choose the exit (its name or peer id, "none" for split tunnel, or the default);
                                the service picks it up at its next poll (30 s)
@@ -44,22 +44,26 @@ func main() {
 }
 
 func run(cmd, configPath string, args []string) error {
-	if configPath == "" {
-		return fmt.Errorf("--config is required\n%s", usage)
+	switch cmd {
+	case "run": // the config is read inside, so a service logs its errors
+		return runService(func(ctx context.Context) error {
+			cfg, err := readConfig(configPath)
+			if err != nil {
+				return err
+			}
+			return wgpclient.Run(ctx, cfg, version)
+		})
+	case "install":
+		if _, err := readConfig(configPath); err != nil {
+			return err
+		}
+		return installService(configPath)
+	case "uninstall":
+		return uninstallService()
 	}
-	f, err := os.Open(configPath)
+	cfg, err := readConfig(configPath)
 	if err != nil {
 		return err
-	}
-	cfg, err := wgpclient.ParseConfig(f)
-	_ = f.Close()
-	if err != nil {
-		return err
-	}
-	if cmd == "run" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return wgpclient.Run(ctx, cfg, version)
 	}
 	coordinator, err := wgpclient.NewCoordinator(cfg)
 	if err != nil {
@@ -100,4 +104,16 @@ func run(cmd, configPath string, args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(resp)
+}
+
+func readConfig(path string) (*wgpclient.Config, error) {
+	if path == "" {
+		return nil, fmt.Errorf("--config is required\n%s", usage)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return wgpclient.ParseConfig(f)
 }

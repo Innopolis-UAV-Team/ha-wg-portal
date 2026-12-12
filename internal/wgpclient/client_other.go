@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package wgpclient
 
@@ -7,10 +7,10 @@ import (
 	"net/netip"
 )
 
-// shortcut: client mode runs on Linux only; the Windows tunnel (wireguard.exe tunnel service) is phase 6.
+// Client mode runs on Linux (client_linux.go) and Windows (client_windows.go) only.
 type noTunnel struct{}
 
-var errNoClientMode = errors.New("client mode runs on Linux only for now")
+var errNoClientMode = errors.New("client mode runs on Linux and Windows only")
 
 func newTunnel(*Config) tunnel { return noTunnel{} }
 
