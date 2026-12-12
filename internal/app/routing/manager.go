@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -38,6 +39,8 @@ type Repo interface {
 	SaveRoutingSettings(ctx context.Context, s *domain.RoutingSettings) error
 	GetHaProbePeers(ctx context.Context) ([]domain.HaProbePeer, error)
 	GetHaNodes(ctx context.Context) ([]domain.HaNode, error)
+	GetHaPeerSessions(ctx context.Context, nodeId string) ([]domain.HaPeerSession, error)
+	SyncHaPeerSessions(ctx context.Context, nodeId string, sessions []domain.HaPeerSession) error
 	GetClientStates(ctx context.Context) ([]domain.ClientState, error)
 	UpsertClientState(ctx context.Context, s *domain.ClientState, columns ...string) error
 	GetUser(ctx context.Context, id domain.UserIdentifier) (*domain.User, error)
@@ -62,6 +65,8 @@ type PolicyController interface {
 	Verify(ctx context.Context, spec domain.PolicySpec) error
 	// UsableExitSlots returns the slots of the exits with a fresh handshake on this host's wgx interfaces.
 	UsableExitSlots(ctx context.Context) map[int]bool
+	// KernelSessions returns the peers with a handshake of the given interfaces and of all wgx interfaces.
+	KernelSessions(ctx context.Context, interfaces []string) ([]domain.HaPeerSession, error)
 }
 
 // endregion dependencies
@@ -88,6 +93,11 @@ type Manager struct {
 	lastSpec        domain.PolicySpec
 	exitModes       map[domain.InterfaceIdentifier]bool // as of the last apply
 	warnedDetected  map[domain.PeerIdentifier]bool
+
+	meshKey      string // HA node: private key of the wgm links
+	locMu        sync.Mutex
+	locations    map[domain.PeerIdentifier]string // peers located on another node -> its node id
+	locationsKey string
 }
 
 func NewManager(cfg *config.Config, bus EventBus, repo Repo, peers PeerUpdater, policy PolicyController) *Manager {
@@ -111,6 +121,9 @@ func (m *Manager) handlePeerIdentifierUpdated(oldId, newId domain.PeerIdentifier
 	}
 	m.Kick()
 }
+
+// SetMeshKey sets the private key of this HA node's wgm links (<ha.data_dir>/mesh.key).
+func (m *Manager) SetMeshKey(key string) { m.meshKey = key }
 
 // Kick triggers an immediate apply in Run (a no-op on the orchestrator, where Run does not execute).
 func (m *Manager) Kick() {
@@ -158,7 +171,8 @@ func (m *Manager) Apply(ctx context.Context) error {
 	m.resyncRoutesOnExitModeChange(ctx, exitModes)
 
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s|%+v", m.listsKey, spec.Interfaces)
+	_, _ = fmt.Fprintf(h, "%s|%+v|%v|%d|%s|%+v", m.listsKey, spec.Interfaces, spec.Mesh, spec.MeshIndex, spec.MeshKey,
+		spec.MeshLinks)
 	var fingerprint [32]byte
 	copy(fingerprint[:], h.Sum(nil))
 	verifyErr := errors.New("changed")
@@ -299,11 +313,17 @@ func (m *Manager) buildSpec(ctx context.Context) (
 		load[s.Exit]++
 	}
 	usable := m.policy.UsableExitSlots(ctx)
+	spec, meshIndexes, err := m.meshSpec(ctx)
+	if err != nil {
+		return domain.PolicySpec{}, nil, nil, err
+	}
+	m.locMu.Lock()
+	locations := m.locations
+	m.locMu.Unlock()
 
-	var spec domain.PolicySpec
 	var dnsAddrs []netip.Addr
 	exitModes := map[domain.InterfaceIdentifier]bool{}
-	enabled := len(m.static[0])+len(m.static[1])+len(m.domains[0])+len(m.domains[1]) > 0
+	enabled := spec.Mesh || len(m.static[0])+len(m.static[1])+len(m.domains[0])+len(m.domains[1]) > 0
 	for _, iface := range interfaces {
 		if iface.Type != domain.InterfaceTypeServer || iface.IsDisabled() ||
 			(iface.Backend != "" && iface.Backend != config.LocalBackendName) {
@@ -354,6 +374,7 @@ func (m *Manager) buildSpec(ctx context.Context) (
 			pi.Addresses = append(pi.Addresses, a.Prefix())
 		}
 		pi.PeerNetworks = peerNetworks(&iface, peers, candidates)
+		pi.MeshRoutes = meshRoutes(&iface, peers, locations, meshIndexes)
 		addExits(&pi, candidates, peers, states, load, usable)
 		for _, probe := range probes {
 			if probe.InterfaceIdentifier != iface.Identifier {
@@ -372,7 +393,7 @@ func (m *Manager) buildSpec(ctx context.Context) (
 		}
 		spec.Interfaces = append(spec.Interfaces, pi)
 	}
-	if !enabled { // feature off: no candidates and no lists
+	if !enabled { // feature off: no candidates, no lists and no other jumper
 		return domain.PolicySpec{}, dnsAddrs, exitModes, nil
 	}
 	spec.Block, spec.Bypass = m.static[0], m.static[1]

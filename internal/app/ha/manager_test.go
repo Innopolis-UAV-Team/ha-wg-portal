@@ -319,3 +319,29 @@ func TestGetStatus_ConnectedPeers(t *testing.T) {
 		t.Fatalf("sessions of the removed node must be deleted, got %v", left)
 	}
 }
+
+func TestNodeMeshKey(t *testing.T) {
+	m, repo, cfg := newTestManager(t)
+	cfg.Ha.Role, cfg.Ha.NodeId, cfg.Ha.HeartbeatInterval = config.HaRoleNode, "a", time.Hour
+	ctx, cancel := context.WithCancel(domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo()))
+	defer cancel()
+	if err := repo.SaveHaNode(ctx, &domain.HaNode{NodeId: "a", PublicIp: "203.0.113.1"}); err != nil {
+		t.Fatal(err)
+	}
+	m.StartBackgroundJobs(ctx)
+	cancel()
+	info, err := os.Stat(meshKeyFile(cfg.Ha.DataDir))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mesh.key must exist with mode 600: %v %v", info, err)
+	}
+	again, err := ensureMeshKey(cfg.Ha.DataDir) // the next start reuses it
+	if err != nil || again.String() != m.MeshPrivateKey() {
+		t.Fatalf("mesh key changed: %v", err)
+	}
+
+	m.heartbeat(context.Background())
+	node, err := repo.GetHaNode(context.Background(), "a")
+	if err != nil || node.MeshPublicKey != again.PublicKey().String() {
+		t.Fatalf("heartbeat must publish the mesh public key: %+v %v", node, err)
+	}
+}

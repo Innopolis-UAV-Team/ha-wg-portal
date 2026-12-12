@@ -27,6 +27,7 @@ func (c ExitCandidate) Healthy(now time.Time) bool {
 const (
 	MaxExitSlot        = 63    // also the highest HaNode.MeshIndex
 	ExitPortBase       = 51900 // wgx<slot> listens on ExitPortBase + slot
+	MeshPortBase       = 51700 // on node i, wgm<j> listens on MeshPortBase + j and sends to MeshPortBase + i
 	ExitPollFresh      = 90 * time.Second
 	ExitHandshakeFresh = 180 * time.Second // a wgx handshake younger than this makes the exit usable on a jumper
 )
@@ -122,9 +123,18 @@ type PolicySpec struct {
 	Bypass     []netip.Prefix // static bypass entries
 	// FlushDns lists the kinds whose DNS learned entries must be dropped (domains were removed).
 	FlushDns []RoutingListKind
+	// Mesh: more than one jumper has a MeshIndex, so the overlay, rule 5100, wgm and FORWARD/NAT apply without
+	// exits too.
+	Mesh      bool
+	MeshIndex int    // of this jumper, 0: none yet (no wgm links)
+	MeshKey   string // private key of this jumper's wgm links (<ha.data_dir>/mesh.key)
+	MeshLinks []PolicyMeshLink
 }
 
 func (s PolicySpec) Enabled() bool { return len(s.Interfaces) > 0 }
+
+// HasOverlay reports whether the overlay table, rule 5100 and the FORWARD/NAT/MSS chains apply.
+func (s PolicySpec) HasOverlay() bool { return s.Mesh || s.HasExits() }
 
 func (s PolicySpec) HasExits() bool {
 	for _, pi := range s.Interfaces {
@@ -147,6 +157,21 @@ type PolicyInterface struct {
 	Exits        []PolicyExit   // a wgx interface each, only exits with a slot
 	DefaultExit  int            // rule 5220 target (slot or ExitTarget*), only with exits
 	ClientExits  []PolicyClientExit
+	// MeshRoutes: addresses and networks of peers located on another jumper, overlay dev wgm<Mesh>. They replace
+	// the PeerNetworks route of the same prefix.
+	MeshRoutes []PolicyMeshRoute
+}
+
+// PolicyMeshLink is the wgm<Index> interface to another jumper.
+type PolicyMeshLink struct {
+	Index     int    // the other jumper's MeshIndex
+	PublicKey string // its MeshPublicKey
+	Ip        string // its PublicIp
+}
+
+type PolicyMeshRoute struct {
+	Dst  netip.Prefix
+	Mesh int // MeshIndex of the jumper the peer is located on
 }
 
 type PolicyExit struct {

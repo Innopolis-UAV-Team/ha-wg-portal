@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"gopkg.in/yaml.v3"
 
 	"github.com/h44z/wg-portal/internal/config"
@@ -32,6 +34,36 @@ func caCertFile(dir string) string { return filepath.Join(dir, "ca.pem") }
 func caKeyFile(dir string) string  { return filepath.Join(dir, "ca-key.pem") }
 func membersFile(dir string) string {
 	return filepath.Join(dir, "members")
+}
+func meshKeyFile(dir string) string { return filepath.Join(dir, "mesh.key") }
+
+// ensureMeshKey returns the node's mesh private key, creating mesh.key (mode 600) if it is missing.
+func ensureMeshKey(dir string) (wgtypes.Key, error) {
+	raw, err := os.ReadFile(meshKeyFile(dir))
+	if err == nil {
+		return wgtypes.ParseKey(strings.TrimSpace(string(raw)))
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return wgtypes.Key{}, err
+	}
+	key, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		return wgtypes.Key{}, err
+	}
+	f, err := os.OpenFile(meshKeyFile(dir), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // never overwrite a key
+	if err != nil {
+		return wgtypes.Key{}, err
+	}
+	_, err = f.WriteString(key.String() + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(meshKeyFile(dir)) // a partial key would fail every later start
+		return wgtypes.Key{}, err
+	}
+	slog.Info("ha: created mesh key", "file", meshKeyFile(dir))
+	return key, nil
 }
 
 // Init prepares this party before MariaDB starts ("wg-portal -ha-init"):

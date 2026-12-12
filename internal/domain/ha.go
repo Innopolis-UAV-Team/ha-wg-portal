@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // HaNode is one WireGuard node of the HA cluster. Rows are replicated to every party.
 type HaNode struct {
@@ -15,6 +18,7 @@ type HaNode struct {
 	ConsecutiveFails int
 	MeshIndex        *int   `gorm:"uniqueIndex"` // 1-63, allocated by the node on start; NULL until then
 	Version          string // wg-portal version, written with the heartbeat (empty: too old for exits over wgx)
+	MeshPublicKey    string // of <ha.data_dir>/mesh.key, written with the heartbeat: the peer key of its wgm links
 }
 
 // HaState is the single-row cluster state (Id is always 1).
@@ -63,8 +67,8 @@ func (s HaState) ExpectedEgressIp(node HaNode) string {
 	return node.PublicIp
 }
 
-// HaPeerSession is a connected peer as seen by the kernel of one HA node (active or standby). Each node
-// replaces its own rows every statistics tick, so stale rows mean the node stopped reporting.
+// HaPeerSession is a connected peer as seen by the kernel of one HA node. The location loop of each node upserts
+// its own rows every LocationInterval and deletes the rest, so stale rows mean the node stopped reporting.
 type HaPeerSession struct {
 	NodeId           string         `gorm:"primaryKey"`
 	PeerIdentifier   PeerIdentifier `gorm:"primaryKey"`
@@ -75,9 +79,36 @@ type HaPeerSession struct {
 	UpdatedAt        time.Time
 }
 
-// Fresh reports whether the node refreshed the row within 3 collection intervals; rows of dead nodes are not.
-func (s HaPeerSession) Fresh(collectionInterval time.Duration) bool {
-	return time.Since(s.UpdatedAt) <= 3*collectionInterval
+// LocationInterval is the tick of the location loop, the only HaPeerSession writer (docs/design/jumpers.md).
+const LocationInterval = 5 * time.Second
+
+// Fresh reports whether the node refreshed the row within 3 location ticks; rows of dead nodes are not.
+func (s HaPeerSession) Fresh() bool {
+	return time.Since(s.UpdatedAt) <= 3*LocationInterval
+}
+
+// PeerLocations returns the node each peer is located on: the one with the freshest handshake. sessions are the
+// fresh rows of all nodes, local this node's own kernel view. Considering local too means a peer whose kernel
+// handshake here is newer than the freshest one in the DB counts as local, before the DB catches up. Probe and
+// exit peers are never located.
+func PeerLocations(sessions, local []HaPeerSession, probePeers, exitPeers map[PeerIdentifier]bool) map[PeerIdentifier]string {
+	best := map[PeerIdentifier]HaPeerSession{}
+	for _, s := range append(slices.Clone(sessions), local...) {
+		if s.LastHandshake == nil || s.LastHandshake.IsZero() || probePeers[s.PeerIdentifier] ||
+			exitPeers[s.PeerIdentifier] {
+			continue
+		}
+		b, ok := best[s.PeerIdentifier]
+		if !ok || s.LastHandshake.After(*b.LastHandshake) ||
+			(s.LastHandshake.Equal(*b.LastHandshake) && s.NodeId < b.NodeId) {
+			best[s.PeerIdentifier] = s
+		}
+	}
+	locations := make(map[PeerIdentifier]string, len(best))
+	for id, s := range best {
+		locations[id] = s.NodeId
+	}
+	return locations
 }
 
 // PeerStatus converts the session, IsConnected follows the handshake.

@@ -1,14 +1,18 @@
 package policyroute
 
 import (
+	"fmt"
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/h44z/wg-portal/internal/domain"
 )
@@ -104,4 +108,83 @@ func TestRouteKey(t *testing.T) {
 	u := netlink.Route{Table: 9, Dst: dst, Type: unix.RTN_UNREACHABLE}
 	lo := netlink.Route{Table: 9, LinkIndex: 1, Type: unix.RTN_UNREACHABLE} // IPv6 lists them on lo
 	assert.Equal(t, routeKey(u, netlink.FAMILY_V6), routeKey(lo, netlink.FAMILY_V6))
+}
+
+func TestMeshConfig(t *testing.T) {
+	key, _ := wgtypes.GeneratePrivateKey()
+	other, _ := wgtypes.GeneratePrivateKey()
+	stale, _ := wgtypes.GeneratePrivateKey()
+	link := domain.PolicyMeshLink{Index: 2, PublicKey: other.PublicKey().String(), Ip: "192.168.77.12"}
+
+	// node 1: wgm2 listens on 51702 and sends to node 2's wgm1 on 51701
+	cfg, err := meshConfig(key, 1, link, []wgtypes.Peer{{PublicKey: stale.PublicKey()}, {PublicKey: other.PublicKey()}})
+	require.NoError(t, err)
+	assert.Equal(t, 51702, *cfg.ListenPort)
+	assert.False(t, cfg.ReplacePeers, "the peer is updated in place, so its session survives")
+	require.Len(t, cfg.Peers, 2)
+	assert.Equal(t, wgtypes.PeerConfig{PublicKey: stale.PublicKey(), Remove: true}, cfg.Peers[0])
+	p := cfg.Peers[1]
+	assert.Equal(t, other.PublicKey(), p.PublicKey)
+	assert.Equal(t, "192.168.77.12:51701", p.Endpoint.String())
+	assert.Equal(t, 25*time.Second, *p.PersistentKeepaliveInterval)
+	assert.True(t, p.ReplaceAllowedIPs)
+	require.Len(t, p.AllowedIPs, 2)
+	assert.Equal(t, []string{"0.0.0.0/0", "::/0"}, []string{p.AllowedIPs[0].String(), p.AllowedIPs[1].String()})
+
+	_, err = meshConfig(key, 1, domain.PolicyMeshLink{Index: 2, PublicKey: link.PublicKey, Ip: "nope"}, nil)
+	assert.Error(t, err)
+}
+
+func TestOverlayGateAndMeshRoutes(t *testing.T) {
+	wg0 := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "wg0", Index: 5}}
+	wgm2 := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "wgm2", Index: 9}}
+	links := map[string]netlink.Link{"wg0": wg0}
+	spec := domain.PolicySpec{Interfaces: []domain.PolicyInterface{{
+		Name:         "wg0",
+		Addresses:    []netip.Prefix{netip.MustParsePrefix("10.11.12.1/24")},
+		PeerNetworks: []netip.Prefix{netip.MustParsePrefix("192.168.60.0/24"), netip.MustParsePrefix("192.168.70.0/24")},
+		MeshRoutes: []domain.PolicyMeshRoute{
+			{Dst: netip.MustParsePrefix("10.11.12.3/32"), Mesh: 2},
+			{Dst: netip.MustParsePrefix("192.168.60.0/24"), Mesh: 2}, // the network behind the remote peer
+			{Dst: netip.MustParsePrefix("10.11.12.9/32"), Mesh: 3},   // wgm3 does not exist (yet)
+		},
+	}}}
+	overlay := func(meshLinks map[int]netlink.Link) []string {
+		var out []string
+		for _, r := range desiredRoutes(spec, links, nil, meshLinks) {
+			assert.Equal(t, domain.OverlayRoutingTable, r.Table)
+			out = append(out, fmt.Sprintf("%s dev %d src %s", r.Dst, r.LinkIndex, r.Src))
+		}
+		return out
+	}
+	rules := func() (prefs []int) {
+		for _, r := range (&Controller{}).desiredRules(spec, links, nil) {
+			if r.Family == netlink.FAMILY_V4 {
+				prefs = append(prefs, r.Priority)
+			}
+		}
+		return prefs
+	}
+
+	// gate: neither exits nor more than one jumper, so no overlay
+	assert.False(t, spec.HasOverlay())
+	assert.Empty(t, overlay(map[int]netlink.Link{2: wgm2}))
+	assert.Equal(t, []int{domain.RulePrefBypass}, rules())
+
+	spec.Mesh = true
+	assert.True(t, spec.HasOverlay())
+	assert.Equal(t, []int{domain.RulePrefOverlay, domain.RulePrefBypass}, rules())
+	assert.Equal(t, []string{
+		"10.11.12.3/32 dev 9 src 10.11.12.1",
+		"192.168.60.0/24 dev 9 src 10.11.12.1", // replaces the dev wg0 route
+		"10.11.12.0/24 dev 5 src 10.11.12.1",
+		"192.168.70.0/24 dev 5 src 10.11.12.1",
+	}, overlay(map[int]netlink.Link{2: wgm2}))
+
+	// without wgm2 the subnet route covers its peer, and its network stays on wg0
+	assert.Equal(t, []string{
+		"10.11.12.0/24 dev 5 src 10.11.12.1",
+		"192.168.60.0/24 dev 5 src 10.11.12.1",
+		"192.168.70.0/24 dev 5 src 10.11.12.1",
+	}, overlay(nil))
 }

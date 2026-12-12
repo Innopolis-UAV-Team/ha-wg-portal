@@ -29,6 +29,8 @@ services:
       ha-init:
         condition: service_completed_successfully
     # 3306 listens inside the compose network only (not published), so wg-portal can reach it
+    # position recovery after an unclean stop: see docker-compose.ha-node.yml
+    entrypoint: ["sh", "-c", "pos=$$([ -f /var/lib/mysql/grastate.dat ] && galera_recovery \"$$@\"); exec docker-entrypoint.sh mariadbd \"$$@\" $$pos", "--"]
     command: ["--defaults-extra-file=/etc/mysql/ha/galera.cnf", "--bind-address=0.0.0.0"]
     environment:
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}

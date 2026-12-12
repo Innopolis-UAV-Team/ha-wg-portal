@@ -39,7 +39,7 @@ function Wait-For($timeoutSec, $what, [scriptblock]$check) {
 }
 # plain ssh to the lab IP: fast, and BatchMode/ConnectTimeout make a broken check fail instead of hang
 $labIp = @{ 'infra' = '192.168.77.50'; 'orchestrator' = '192.168.77.10'; 'node-a' = '192.168.77.11'
-    'node-b' = '192.168.77.12'; 'client-linux' = '192.168.77.100'; 'exit-a' = '192.168.77.20'; 'exit-b' = '192.168.77.21' }
+    'node-b' = '192.168.77.12'; 'client-linux' = '192.168.77.100'; 'client-linux2' = '192.168.77.102'; 'exit-a' = '192.168.77.20'; 'exit-b' = '192.168.77.21' }
 $sshOpts = '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL',
     '-o', 'LogLevel=ERROR'
 function Vssh($vm, $cmd) {
@@ -133,7 +133,7 @@ foreach ($box in $boxes) {
 $existed = [bool](& { try { Get-VM -Name wg-ha-lab-orchestrator -ErrorAction Stop } catch { $null } })
 Log 'vagrant up, all VMs in parallel (first run provisions everything: ~20 min; logs in .cache\up-<vm>.log)'
 # Hyper-V has no parallel "vagrant up", so one process per VM; the provisioning scripts wait for each other
-$vms = @('infra', 'orchestrator', 'node-a', 'node-b', 'exit-a', 'exit-b', 'client-linux') + $(if ($NoWindows) { @() } else { @('client-win') })
+$vms = @('infra', 'orchestrator', 'node-a', 'node-b', 'exit-a', 'exit-b', 'client-linux', 'client-linux2') + $(if ($NoWindows) { @() } else { @('client-win') })
 $up = @{}
 foreach ($vm in $vms) {
     $up[$vm] = Start-Process -FilePath $vagrant -ArgumentList 'up', $vm -NoNewWindow -PassThru `
@@ -263,6 +263,20 @@ Vssh orchestrator 'sudo docker start wg-portal-mariadb-1' | Out-Null
 Wait-For 120 'orchestrator back, 3 members' { (Vssh orchestrator $galera) -eq '3' }
 Wait-For 60 'orchestrator API answers again' { try { [bool](Active) } catch { $false } }
 
+Log 'power loss at every site: all three MariaDB members killed at once, then started (pc.recovery + position recovery)'
+$dbHosts = 'orchestrator', 'node-a', 'node-b'
+# SIGKILL: seqno stays -1 in grastate.dat and gvwstate.dat stays, as after a power cut
+$dbHosts | ForEach-Object { Vssh $_ 'sudo docker kill wg-portal-mariadb-1' | Out-Null }
+$dbHosts | ForEach-Object { Vssh $_ 'sudo docker start wg-portal-mariadb-1' | Out-Null }
+Wait-For 180 'all three back in one cluster' { (($dbHosts | ForEach-Object { Vssh $_ $galera }) -join ',') -eq '3,3,3' }
+$uuid = Vssh node-a 'sudo docker exec wg-portal-mariadb-1 mariadb -uroot -plab-root-password -N -e "show status like ''wsrep_cluster_state_uuid''" 2>/dev/null | cut -f2'
+if ($uuid -like '00000000-*') { Fail "cluster state UUID is ${uuid}: the members started without position recovery" }
+Ok "cluster state UUID kept ($uuid)"
+# a joiner must still be able to sync from this cluster (the old failure: SST from a zero-UUID donor)
+Vssh orchestrator 'sudo docker restart wg-portal-mariadb-1' | Out-Null
+Wait-For 120 'orchestrator rejoins after the power loss' { (Vssh orchestrator $galera) -eq '3' }
+Wait-For 60 'orchestrator API answers again' { try { [bool](Active) } catch { $false } }
+
 Log 'bootstrap: highest priority node active, DNS points at it, clients connect through it'
 # a repeated run starts from a clean state: no block, node-a active, client tunnels freshly resolved
 # raw PREROUTING: Docker DNATs the published port to the node's container, so INPUT never sees the traffic
@@ -278,6 +292,46 @@ Wait-For 120 'node-a active' { (Active) -eq 'node-a' }
 Wait-For 60 'vpn.lab.test -> 192.168.77.11' { (Dns) -eq '192.168.77.11' }
 Wait-For 60 'linux client egress via node-a (real NAT)' { (Egress-Linux) -eq '192.168.77.11' }
 if ($clients -contains 'win') { Wait-For 120 'windows client egress via node-a' { (Egress-Win) -eq '192.168.77.11' } }
+
+Log 'MESH: client-linux on node-a, client-linux2 (plain, pinned) on node-b, client<->client across the jumpers'
+$peers = Invoke-RestMethod "$api/peer/by-interface/wg0" -Headers $auth
+$linux2Id = foreach ($p in $peers) { if ($p.DisplayName -eq 'client-linux2') { $p.Identifier } }
+if (-not $linux2Id) {
+    $new = Invoke-RestMethod "$api/peer/prepare/wg0" -Headers $auth
+    $new.DisplayName = 'client-linux2'
+    $linux2Id = (Invoke-RestMethod -Method Post "$api/peer/new" -Headers $auth -ContentType 'application/json' `
+            -Body (ConvertTo-Json -InputObject $new -Depth 10)).Identifier
+}
+$conf2 = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($linux2Id))" -Headers $auth
+$ip2 = [regex]::Match($conf2, '(?m)^Address = ([0-9.]+)').Groups[1].Value
+$ip1 = (Vssh client-linux "sudo sed -n 's/^Address = \([0-9.]*\).*/\1/p' /etc/wireguard/wg0.conf").Trim()
+# pinned to node-b by IP: no DNS, no re-resolve
+[IO.File]::WriteAllText("$here\.cache\client-linux2.conf", ($conf2 -replace '(?m)^Endpoint = .*$', 'Endpoint = 192.168.77.12:51820'))
+Vscp client-linux2 "$here\.cache\client-linux2.conf" /tmp/
+Vssh client-linux2 'sudo install -m 600 /tmp/client-linux2.conf /etc/wireguard/wg0.conf && sudo systemctl enable wg-quick@wg0 >/dev/null 2>&1; sudo systemctl restart wg-quick@wg0' | Out-Null
+$overlay = 'sudo nsenter -n -t $(sudo docker inspect -f {{.State.Pid}} wg-portal-net-1) ip route show table 1459617792'
+function Ping-From($vm, $ip) { (Vssh $vm "ping -c1 -W2 $ip >/dev/null && echo up") -eq 'up' }
+Wait-For 60 "node-a routes client-linux2 ($ip2) over the mesh to node-b" { (Vssh node-a $overlay) -match "$([regex]::Escape($ip2)) dev wgm2" }
+Wait-For 60 "node-b routes client-linux ($ip1) over the mesh to node-a" { (Vssh node-b $overlay) -match "$([regex]::Escape($ip1)) dev wgm1" }
+Wait-For 30 'client-linux -> client-linux2 (node-a -> wgm -> node-b)' { Ping-From client-linux $ip2 }
+Wait-For 30 'client-linux2 -> client-linux (node-b -> wgm -> node-a)' { Ping-From client-linux2 $ip1 }
+
+Log 'MESH ROAMING: client-linux2 moves to node-a, then back'
+# a move is a new session (tunnel restart, as the managed client does): with only `wg set endpoint` the old session
+# stays, and the next packet node-b forwards over the mesh roams the client straight back to node-b (shared key)
+function Move-Linux2($ip) {
+    Vssh client-linux2 ("sudo sed -i 's/^Endpoint = .*/Endpoint = ${ip}:51820/' /etc/wireguard/wg0.conf && " +
+        'sudo systemctl restart wg-quick@wg0 && ping -c1 -W2 10.11.12.1 >/dev/null') | Out-Null
+}
+Move-Linux2 '192.168.77.11'
+$moved = Get-Date
+Wait-For 30 'same jumper: client-linux <-> client-linux2 on node-a' { (Ping-From client-linux $ip2) -and (Ping-From client-linux2 $ip1) }
+Wait-For 60 'node-a: client-linux2 local again, node-b: routed to node-a' {
+    (Vssh node-a $overlay) -notmatch "$([regex]::Escape($ip2)) dev wgm" -and (Vssh node-b $overlay) -match "$([regex]::Escape($ip2)) dev wgm1" }
+Ok ("location followed the move in {0:N0}s" -f ((Get-Date) - $moved).TotalSeconds)
+Move-Linux2 '192.168.77.12'
+Wait-For 60 'back on node-b: client-linux -> client-linux2 across the mesh' {
+    (Vssh node-a $overlay) -match "$([regex]::Escape($ip2)) dev wgm2" -and (Ping-From client-linux $ip2) }
 
 if (-not $SkipHa) {
     Log 'CONNECTIONS: the orchestrator shows the replicated statuses and the sessions each node sees'
@@ -441,7 +495,10 @@ Wait-For 90 'node-a: legacy peer applied, without a wg-quick style default route
     (Vssh node-a $legacyApplied) -eq '1' -and (Vssh node-a $wgQuickDefault) -eq '0' }
 if ((Vssh node-a $galera) -ne '3') { Fail 'node-a left the Galera cluster after the default route peer appeared' }
 V0 PUT '/routing/exits/wg0/candidates' @(@{ PeerIdentifier = $legacyId }) | Out-Null
-Wait-For 30 'adopted: active exit, no longer detected' {
+# adopting makes it a candidate; the default exit is the admin's choice (only the one-shot upgrade migration turns a
+# marker into the default)
+V0 PUT '/routing/exits/wg0/active' @{ PeerIdentifier = $legacyId } | Out-Null
+Wait-For 30 'adopted: default exit, no longer detected' {
     $x = (V0 GET '/routing/exits')[0]; $x.ActivePeerIdentifier -eq $legacyId -and @($x.Detected).Count -eq 0 }
 # as the active exit it is routed through the exit table only, still no wg-quick style route
 Wait-For 90 'node-a: still no wg-quick style default route' { (Vssh node-a $wgQuickDefault) -eq '0' }

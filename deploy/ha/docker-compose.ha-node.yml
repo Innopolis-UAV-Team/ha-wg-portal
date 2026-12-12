@@ -51,6 +51,10 @@ services:
     depends_on:
       ha-init:
         condition: service_completed_successfully
+    # after an unclean stop (power loss) grastate.dat has seqno -1: recover the position from InnoDB first, as
+    # mysqld_safe and the systemd unit do. Without it pc.recovery re-forms the cluster at state 00000000:-1 and
+    # every later joiner fails its SST/IST (lab, 2026-12-12).
+    entrypoint: ["sh", "-c", "pos=$$([ -f /var/lib/mysql/grastate.dat ] && galera_recovery \"$$@\"); exec docker-entrypoint.sh mariadbd \"$$@\" $$pos", "--"]
     command: ["--defaults-extra-file=/etc/mysql/ha/galera.cnf"]
     environment:
       MARIADB_RANDOM_ROOT_PASSWORD: "1" # replaced by the cluster state on the first sync (SST)

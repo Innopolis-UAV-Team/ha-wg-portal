@@ -33,7 +33,7 @@ type Repo interface {
 	GetHaNodes(ctx context.Context) ([]domain.HaNode, error)
 	GetHaNode(ctx context.Context, id string) (*domain.HaNode, error)
 	SaveHaNode(ctx context.Context, node *domain.HaNode) error
-	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version string) error
+	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string) error
 	AllocateHaNodeMeshIndex(ctx context.Context, id string) (int, error)
 	UpdateHaNodeProbe(ctx context.Context, id string, ok bool, result string, at time.Time) error
 	DeleteHaNode(ctx context.Context, id string) error
@@ -84,6 +84,8 @@ type Manager struct {
 
 	active    atomic.Bool // node role: this node is the active one
 	meshIndex int         // node role: allocated on the first heartbeat that reaches the DB
+	meshKey   string      // node role: private key of the wgm links, <ha.data_dir>/mesh.key
+	meshPub   string
 	promoteMu sync.Mutex
 }
 
@@ -94,6 +96,9 @@ func NewManager(cfg *config.Config, repo Repo, peers PeerCreator, exits ExitReso
 	}
 	return m
 }
+
+// MeshPrivateKey returns the node's mesh private key, empty before StartBackgroundJobs and on other roles.
+func (m *Manager) MeshPrivateKey() string { return m.meshKey }
 
 // IsActiveNode is used to gate the statistics collector on nodes.
 func (m *Manager) IsActiveNode() bool { return m.active.Load() }
@@ -108,6 +113,11 @@ func (m *Manager) StartBackgroundJobs(ctx context.Context) {
 	}
 	switch m.cfg.Ha.Role {
 	case config.HaRoleNode:
+		if key, err := ensureMeshKey(m.cfg.Ha.DataDir); err != nil {
+			slog.Error("ha: no mesh key, this node gets no mesh links", "error", err)
+		} else {
+			m.meshKey, m.meshPub = key.String(), key.PublicKey().String()
+		}
 		go m.every(ctx, m.cfg.Ha.HeartbeatInterval, m.heartbeat)
 	case config.HaRoleOrchestrator:
 		if err := m.ensureCaInDb(ctx); err != nil {
@@ -133,7 +143,7 @@ func (m *Manager) every(ctx context.Context, interval time.Duration, fn func(ctx
 // region node
 
 func (m *Manager) heartbeat(ctx context.Context) {
-	if err := m.repo.TouchHaNodeHeartbeat(ctx, m.cfg.Ha.NodeId, m.now(), internal.Version); err != nil {
+	if err := m.repo.TouchHaNodeHeartbeat(ctx, m.cfg.Ha.NodeId, m.now(), internal.Version, m.meshPub); err != nil {
 		slog.Warn("ha: heartbeat failed", "node", m.cfg.Ha.NodeId, "error", err)
 	}
 	if m.meshIndex == 0 { // nodes that joined before mesh indexes existed get one here too
@@ -566,7 +576,7 @@ func (m *Manager) connectedPeers(ctx context.Context) (map[string]int, error) {
 		isProbe := slices.ContainsFunc(probes, func(p domain.HaProbePeer) bool {
 			return p.PeerIdentifier == s.PeerIdentifier || p.ExitPeerIdentifier == s.PeerIdentifier
 		})
-		if !isProbe && s.Fresh(m.cfg.Statistics.DataCollectionInterval) &&
+		if !isProbe && s.Fresh() &&
 			s.PeerStatus(m.cfg.Backend.ReKeyTimeoutInterval).IsConnected {
 			connected[s.NodeId]++
 		}

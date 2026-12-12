@@ -351,6 +351,34 @@ jumper and the mesh carries client↔client traffic.
      `WGPC-FWD`, `WGPC-NAT`; it removes them, the rules and `wgpj*` when it stops.
 3. **Mesh and location:** mesh keys, `wgm` interfaces, the location loop as the only session writer, location
    routes.
+
+   Implemented (phase 3), where it differs from the text above:
+   - The location loop is `routing.Manager.RunLocation` (nodes only). It reads the kernel through the policy
+     controller (`KernelSessions`, wgctrl: the server interfaces and every `wgx`) and kicks the routing manager only
+     when the locations change; `ClientState` and exit usability changes keep their existing triggers.
+   - `domain.PeerLocations(sessions, local, probePeers, exitPeers)`: `local` is this node's kernel view, considered
+     next to the DB rows, which is the kernel-newer guard. The caller passes only fresh rows. Equal handshakes go to
+     the lowest node id. Both HA probe peers (node and exit probe) are never located.
+   - The sessions write upserts this node's rows and deletes its rows for other peers in one transaction (by peer,
+     not by timestamp, so `DATETIME` precision cannot delete fresh rows). Probe and exit peer rows are written too.
+   - `HaPeerSession.Fresh()` is now 3 location ticks (15 s) instead of 3 statistics intervals, so the HA page and
+     per-node stats follow the new writer. `connectedPeers` now also counts exits' `wgx` sessions on each node.
+   - Overlay routes of a remote peer are its `GetAllowedIPs` without default routes (its addresses as host routes
+     and its extra allowed IPs). Without `wgm<j>`, its addresses get no route (the subnet route applies) and its
+     networks keep `dev <iface>`.
+   - The gate is `PolicySpec.HasOverlay()`: exits, or more than one node with a `MeshIndex` (`PolicySpec.Mesh`). It
+     also applies the `wgx` FORWARD accepts, which are inert without `wgx`. `wgm<j>` needs j's `MeshIndex`,
+     `MeshPublicKey` and `PublicIp`, and this node's own `MeshIndex` and key.
+   - shortcut: a `wgm` port equal to an interface listen port is not refused at mesh index allocation; the default
+     ports do not collide. Reserve such indexes in `AllocateHaNodeMeshIndex` if custom ports appear in 51701-51763.
+   - Lab finding: a client moves jumper only with a new session. All jumpers share the interface key, so changing
+     just the endpoint (`wg set ... endpoint`) keeps the old session, and the next packet the old jumper forwards
+     over the mesh roams the client straight back. The managed client (phase 5) must restart the tunnel, or replace
+     the peer, when it switches jumper; a plain client moves when the old jumper becomes unreachable.
+   - Galera (found by the lab after a power cut): the MariaDB containers start `mariadbd` directly, so nothing ran
+     `--wsrep-recover`. After an unclean stop every member started at `00000000:-1`, `pc.recovery` re-formed the
+     cluster with that zero state, and every later joiner failed its SST/IST. Both compose files now run
+     `galera_recovery` first; the lab kills all three members at once and checks the cluster state UUID.
 4. **All jumpers active:** remove DNS failover and promotion; `HaNode.Endpoint` and `Draining`; statistics by
    location; per-node CoreDNS records in the lab.
 5. **Linux managed client:** run, health loop, endpoint pinning, failover, auto-heal, poll, state cache, exit-set.

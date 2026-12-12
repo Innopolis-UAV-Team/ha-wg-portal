@@ -40,7 +40,7 @@ A packet from a peer (`iif wg0`) passes:
 ```
 filter FORWARD    -> chain WGP-FWD:  anti-spoofing of the wgx interfaces, then
                                      dst in wgp-block{4,6} or wgp-block-dns{4,6} -> REJECT,
-                                     then ACCEPT -i wg0 -o wgx+ and -i wgx+ -o wg0
+                                     then ACCEPT -i wg0 -o wgx+, -i wgx+ -o wg0, -i wg0 -o wgm+, -i wgm+ -o wg0
 mangle PREROUTING -> chain WGP-MARK: dst in wgp-bypass{4,6} or wgp-bypass-dns{4,6} -> MARK 0x10000000
 ip rules:
   pref 5100                                        lookup 0x57000000 (overlay: VPN-internal traffic)
@@ -49,10 +49,12 @@ ip rules:
   pref 5215  iif wg0 from <client>                 lookup <exit>   (a client with its own exit, or main for "none")
   pref 5220  iif wg0                               lookup <exit>   (everyone else: the effective default exit)
 table 0x57000000 (overlay)  = <interface subnets> dev wg0, <networks behind peers> dev wg0,
-                              <exit tunnel IP>/32 dev wgx<slot>
+                              <exit tunnel IP>/32 dev wgx<slot>,
+                              HA: <address>/32 and networks of a peer located on node j dev wgm<j>
 table 0x57000001            = unreachable default (fail closed)
 table <exit> = 0x57000000 + ifindex of wgx<slot>: default dev wgx<slot>
-nat POSTROUTING   -> chain WGP-NAT:  -o wgx+ ACCEPT (traffic into exits is never masqueraded)
+nat POSTROUTING   -> chain WGP-NAT:  -o wgx+ ACCEPT, -o wgm+ ACCEPT (traffic into exits and the mesh is
+                                     never masqueraded)
 mangle FORWARD    -> chain WGP-MSS:  TCP MSS clamped to the path MTU on wg+
 ```
 
@@ -74,8 +76,14 @@ as before. Rule 5215 exists only for clients whose own exit leads elsewhere than
 Rejected TCP connections get a reset, everything else an ICMP *administratively prohibited*, so clients fail
 fast instead of timing out. Traffic to the server itself (for example its DNS forwarder) is never rejected.
 
-When there are no candidates and no enabled lists, wg-portal removes all chains, sets, rules, exit interfaces and
-routes.
+**HA mesh.** On an HA cluster with more than one node, a peer located on another node j (see *Client location* in
+[High availability](high-availability.md)) gets overlay routes `dev wgm<j>` for its addresses and networks, which
+replace the `dev wg0` routes of its networks. The overlay, rule 5100, `wgm` and the FORWARD/NAT/MSS chains then
+apply even without candidates and lists. Write client isolation as `-s <subnet> -d <subnet> -j DROP`: clients on
+other nodes arrive through `wgm`, not `wg0`.
+
+When there are no candidates, no enabled lists and no other HA node, wg-portal removes all chains, sets, rules,
+exit and mesh interfaces and routes.
 
 ## Setting up an exit host
 
@@ -190,6 +198,7 @@ ip rule                                  # prefs 5100, 5200, 5210, 5215, 5220
 ip route show table $((0x57000000))      # overlay
 ip route show table $((0x57000000 + $(cat /sys/class/net/wgx1/ifindex)))
 wg show wgx1                             # the exit's handshake decides whether it is usable
+wg show wgm2                             # HA: the mesh link to the node with mesh index 2
 ipset list -t                            # wgp-block4, wgp-block-dns4, wgp-bypass4, ... and their sizes
 iptables -S WGP-FWD
 iptables -t mangle -S WGP-MARK           # and the ip6tables equivalents
@@ -204,8 +213,8 @@ Requirements and notes:
 - The `iptables` binaries of the container and the host must use the same backend (both nft, the default on
   current distributions), and the kernel needs `ip_set`, `xt_set` and `xt_MARK`, which Debian and Ubuntu
   kernels ship.
-- Our chains are jumped from position 1 of `FORWARD`, `PREROUTING` and (with exits) nat `POSTROUTING` and mangle
-  `FORWARD`. wg-portal moves the jumps back to the top when a `PostUp` hook inserts rules before them.
+- Our chains are jumped from position 1 of `FORWARD`, `PREROUTING` and (with exits or the HA mesh) nat
+  `POSTROUTING` and mangle `FORWARD`. wg-portal moves the jumps back to the top when a `PostUp` hook inserts rules before them.
 - Exit table numbers are `0x57000000 + interface index` of `wgx<slot>`, far above wg-portal's own tables
   (`advanced.route_table_offset + interface index`). A collision is reported as an error. `0x57000000` and
   `0x57000001` are the overlay and the unreachable table.

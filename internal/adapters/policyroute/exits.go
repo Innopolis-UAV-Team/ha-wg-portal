@@ -20,14 +20,14 @@ const exitLinkPrefix = "wgx" // wgx<slot>, one per exit, see docs/design/jumpers
 
 func exitLinkName(slot int) string { return exitLinkPrefix + strconv.Itoa(slot) }
 
-// exitSlot returns the slot of a wgx interface name.
-func exitSlot(name string) (int, bool) {
-	rest, ok := strings.CutPrefix(name, exitLinkPrefix)
+// linkNumber returns the slot or mesh index of a wgx or wgm interface name.
+func linkNumber(prefix, name string) (int, bool) {
+	rest, ok := strings.CutPrefix(name, prefix)
 	if !ok {
 		return 0, false
 	}
-	slot, err := strconv.Atoi(rest)
-	return slot, err == nil && slot >= 1 && slot <= domain.MaxExitSlot
+	n, err := strconv.Atoi(rest)
+	return n, err == nil && n >= 1 && n <= domain.MaxExitSlot
 }
 
 // applyExitLinks creates and configures wgx<slot> for every exit of an interface that is present, and deletes the
@@ -55,43 +55,35 @@ func (c *Controller) applyExitLinks(spec domain.PolicySpec, links map[string]net
 			}
 		}
 	}
+	return exitLinks, deleteLinks(exitLinkPrefix, exitLinks)
+}
+
+// deleteLinks deletes the WireGuard interfaces named prefix<n> that are not in keep.
+func deleteLinks(prefix string, keep map[int]netlink.Link) error {
 	all, err := netlink.LinkList()
 	if err != nil {
-		return nil, fmt.Errorf("ip link list: %w", err)
+		return fmt.Errorf("ip link list: %w", err)
 	}
 	for _, l := range all {
-		slot, ok := exitSlot(l.Attrs().Name)
-		if !ok || l.Type() != "wireguard" || exitLinks[slot] != nil {
+		n, ok := linkNumber(prefix, l.Attrs().Name)
+		if !ok || l.Type() != "wireguard" || keep[n] != nil {
 			continue
 		}
 		if err := netlink.LinkDel(l); err != nil {
-			return nil, fmt.Errorf("ip link del %s: %w", l.Attrs().Name, err)
+			return fmt.Errorf("ip link del %s: %w", l.Attrs().Name, err)
 		}
-		slog.Info("policyroute: removed exit interface", "interface", l.Attrs().Name)
+		slog.Info("policyroute: removed interface", "interface", l.Attrs().Name)
 	}
-	return exitLinks, nil
+	return nil
 }
 
 // ensureExitLink makes wgx<slot> match the exit. It never replaces the peer list, so the session survives.
 func ensureExitLink(wg *wgctrl.Client, pi domain.PolicyInterface, e domain.PolicyExit, mtu int) (netlink.Link,
 	error) {
 	name := exitLinkName(e.Slot)
-	link, err := netlink.LinkByName(name)
+	link, err := ensureWgLink(name, mtu)
 	if err != nil {
-		attrs := netlink.NewLinkAttrs()
-		attrs.Name, attrs.MTU = name, mtu
-		if err := netlink.LinkAdd(&netlink.GenericLink{LinkAttrs: attrs, LinkType: "wireguard"}); err != nil {
-			return nil, fmt.Errorf("ip link add: %w", err)
-		}
-		if link, err = netlink.LinkByName(name); err != nil {
-			return nil, err
-		}
-		slog.Info("policyroute: created exit interface", "interface", name, "parent", pi.Name)
-	}
-	if link.Attrs().MTU != mtu {
-		if err := netlink.LinkSetMTU(link, mtu); err != nil {
-			return nil, fmt.Errorf("mtu %d: %w", mtu, err)
-		}
+		return nil, err
 	}
 
 	key, err := wgtypes.ParseKey(pi.PrivateKey)
@@ -135,6 +127,28 @@ func ensureExitLink(wg *wgctrl.Client, pi domain.PolicyInterface, e domain.Polic
 	return link, nil
 }
 
+// ensureWgLink returns the WireGuard interface name with the given MTU, creating it if missing.
+func ensureWgLink(name string, mtu int) (netlink.Link, error) {
+	link, err := netlink.LinkByName(name)
+	if err != nil {
+		attrs := netlink.NewLinkAttrs()
+		attrs.Name, attrs.MTU = name, mtu
+		if err := netlink.LinkAdd(&netlink.GenericLink{LinkAttrs: attrs, LinkType: "wireguard"}); err != nil {
+			return nil, fmt.Errorf("ip link add: %w", err)
+		}
+		if link, err = netlink.LinkByName(name); err != nil {
+			return nil, err
+		}
+		slog.Info("policyroute: created interface", "interface", name)
+	}
+	if link.Attrs().MTU != mtu {
+		if err := netlink.LinkSetMTU(link, mtu); err != nil {
+			return nil, fmt.Errorf("mtu %d: %w", mtu, err)
+		}
+	}
+	return link, nil
+}
+
 // UsableExitSlots returns the slots whose wgx handshake is younger than domain.ExitHandshakeFresh: the exits this
 // jumper can use. Without WireGuard support nothing is usable.
 func (c *Controller) UsableExitSlots(context.Context) map[int]bool {
@@ -150,7 +164,7 @@ func (c *Controller) UsableExitSlots(context.Context) map[int]bool {
 		return usable
 	}
 	for _, d := range devices {
-		slot, ok := exitSlot(d.Name)
+		slot, ok := linkNumber(exitLinkPrefix, d.Name)
 		for _, p := range d.Peers {
 			if ok && !p.LastHandshakeTime.IsZero() && time.Since(p.LastHandshakeTime) < domain.ExitHandshakeFresh {
 				usable[slot] = true

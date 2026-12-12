@@ -58,11 +58,12 @@ func (r *SqlRepo) SaveHaNode(ctx context.Context, node *domain.HaNode) error {
 	return r.db.WithContext(ctx).Save(node).Error
 }
 
-// TouchHaNodeHeartbeat only updates the heartbeat and version columns, so it never overwrites probe results
-// written concurrently by the orchestrator on another Galera member.
-func (r *SqlRepo) TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version string) error {
+// TouchHaNodeHeartbeat only updates the heartbeat, version and mesh key columns, so it never overwrites probe
+// results written concurrently by the orchestrator on another Galera member.
+func (r *SqlRepo) TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string,
+) error {
 	res := r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).
-		Updates(map[string]any{"last_heartbeat": at, "version": version})
+		Updates(map[string]any{"last_heartbeat": at, "version": version, "mesh_public_key": meshPublicKey})
 	if res.Error != nil {
 		return res.Error
 	}
@@ -172,6 +173,23 @@ func (r *SqlRepo) ReplaceHaPeerSessions(ctx context.Context, nodeId string, sess
 			return nil
 		}
 		return tx.Create(&sessions).Error
+	})
+}
+
+// SyncHaPeerSessions upserts the given sessions of the node and deletes its other rows, in one transaction.
+func (r *SqlRepo) SyncHaPeerSessions(ctx context.Context, nodeId string, sessions []domain.HaPeerSession) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if len(sessions) == 0 {
+			return tx.Delete(&domain.HaPeerSession{}, "node_id = ?", nodeId).Error
+		}
+		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&sessions).Error; err != nil {
+			return err
+		}
+		ids := make([]domain.PeerIdentifier, len(sessions))
+		for i, s := range sessions {
+			ids[i] = s.PeerIdentifier
+		}
+		return tx.Delete(&domain.HaPeerSession{}, "node_id = ? AND peer_identifier NOT IN ?", nodeId, ids).Error
 	})
 }
 

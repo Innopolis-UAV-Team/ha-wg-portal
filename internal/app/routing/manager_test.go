@@ -27,6 +27,7 @@ type fakePolicy struct {
 	specs  []domain.PolicySpec
 	err    error
 	usable map[int]bool
+	kernel []domain.HaPeerSession
 }
 
 func (f *fakePolicy) Apply(_ context.Context, s domain.PolicySpec) error {
@@ -35,6 +36,9 @@ func (f *fakePolicy) Apply(_ context.Context, s domain.PolicySpec) error {
 }
 func (f *fakePolicy) Verify(context.Context, domain.PolicySpec) error { return nil }
 func (f *fakePolicy) UsableExitSlots(context.Context) map[int]bool    { return f.usable }
+func (f *fakePolicy) KernelSessions(context.Context, []string) ([]domain.HaPeerSession, error) {
+	return f.kernel, nil
+}
 func (f *fakePolicy) AddDnsEntry(domain.RoutingListKind, netip.Addr, uint32) error {
 	return nil
 }
@@ -414,7 +418,7 @@ func TestExitMigration(t *testing.T) {
 	assert.Equal(t, "0.0.0.0/0", peerExtra(t, repo, "exit-a"))
 	assert.Equal(t, "10.9.0.0/24", peerExtra(t, repo, "legacy"))
 
-	require.NoError(t, repo.TouchHaNodeHeartbeat(ctx, "old", time.Now(), "v2"))
+	require.NoError(t, repo.TouchHaNodeHeartbeat(ctx, "old", time.Now(), "v2", ""))
 	done, err = m.MigrateExits(ctx)
 	require.NoError(t, err)
 	assert.True(t, done)

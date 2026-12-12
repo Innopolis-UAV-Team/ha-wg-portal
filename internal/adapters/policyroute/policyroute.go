@@ -1,8 +1,8 @@
 // Package policyroute applies the routing policy (exits, bypass and blackhole lists) to the Linux kernel:
 // ipsets via netlink, iptables chains via the iptables/ip6tables binaries, ip rules, the overlay and exit tables
-// via netlink, the wgx exit interfaces via netlink and wgctrl. See docs/design/jumpers.md.
+// via netlink, the wgx exit and wgm mesh interfaces via netlink and wgctrl. See docs/design/jumpers.md.
 //
-// Debugging on a node: ip rule; ip route show table <0x57000000 + link index> (0x57000000: overlay,
+// Debugging on a node: ip rule; ip route show table <0x57000000 + link index> (0x57000000 = 1459617792: overlay,
 // 0x57000001: unreachable); wg show; ipset list -t; iptables -S WGP-FWD; iptables -t mangle -S WGP-MARK;
 // iptables -t mangle -S WGP-MSS; iptables -t nat -S WGP-NAT (and the ip6tables equivalents).
 package policyroute
@@ -29,8 +29,8 @@ import (
 const (
 	chainForward = "WGP-FWD"  // filter table, jumped from FORWARD position 1
 	chainMark    = "WGP-MARK" // mangle table, jumped from PREROUTING position 1
-	chainNat     = "WGP-NAT"  // nat table, jumped from POSTROUTING position 1, only with exits
-	chainMss     = "WGP-MSS"  // mangle table, jumped from FORWARD position 1, only with exits
+	chainNat     = "WGP-NAT"  // nat table, jumped from POSTROUTING position 1, only with the overlay
+	chainMss     = "WGP-MSS"  // mangle table, jumped from FORWARD position 1, only with the overlay
 	setMaxElem   = 1 << 20
 	dnsTimeout   = 3600 // default timeout of DNS sets, entries always carry their own
 )
@@ -96,6 +96,10 @@ func (c *Controller) Apply(ctx context.Context, spec domain.PolicySpec) error {
 	if err != nil {
 		return err
 	}
+	meshLinks, err := c.applyMeshLinks(spec, links)
+	if err != nil {
+		return err
+	}
 	for _, pi := range spec.Interfaces {
 		for _, e := range pi.Exits {
 			link, ok := exitLinks[e.Slot]
@@ -126,7 +130,7 @@ func (c *Controller) Apply(ctx context.Context, spec domain.PolicySpec) error {
 	if err := c.applyRules(spec, links, exitLinks); err != nil {
 		return err
 	}
-	return c.applyRoutes(spec, links, exitLinks)
+	return c.applyRoutes(spec, links, exitLinks, meshLinks)
 }
 
 func (c *Controller) applySets(spec domain.PolicySpec) error {
@@ -258,10 +262,10 @@ func (c *Controller) applyChains(ctx context.Context, f family, spec domain.Poli
 			}
 		}
 	}
-	if spec.HasExits() { // after the blackhole REJECTs; never X->X or X->Y, so the admin's isolation still applies
-		wgx := exitLinkPrefix + "+"
+	if spec.HasOverlay() { // after the blackhole REJECTs; never X->X, X->Y or wgm->wgm (no multi-hop)
+		wgx, wgm := exitLinkPrefix+"+", meshLinkPrefix+"+"
 		for _, pi := range spec.Interfaces {
-			for _, io := range [][2]string{{pi.Name, wgx}, {wgx, pi.Name}} {
+			for _, io := range [][2]string{{pi.Name, wgx}, {wgx, pi.Name}, {pi.Name, wgm}, {wgm, pi.Name}} {
 				err := c.ipt(ctx, f, "-t", "filter", "-A", chainForward, "-i", io[0], "-o", io[1], "-j", "ACCEPT")
 				if err != nil {
 					return err
@@ -275,13 +279,14 @@ func (c *Controller) applyChains(ctx context.Context, f family, spec domain.Poli
 	if err := c.ensureJump(ctx, f, "mangle", "PREROUTING", chainMark); err != nil {
 		return err
 	}
-	if !spec.HasExits() {
+	if !spec.HasOverlay() {
 		c.removeChain(ctx, f, "nat", "POSTROUTING", chainNat)
 		c.removeChain(ctx, f, "mangle", "FORWARD", chainMss)
 		return nil
 	}
-	// traffic into exits is never NATed, whatever the PostUp hook does
-	err := c.fillChain(ctx, f, "nat", "POSTROUTING", chainNat, []string{"-o", exitLinkPrefix + "+", "-j", "ACCEPT"})
+	// traffic into exits and the mesh is never NATed, whatever the PostUp hook does
+	err := c.fillChain(ctx, f, "nat", "POSTROUTING", chainNat, []string{"-o", exitLinkPrefix + "+", "-j", "ACCEPT"},
+		[]string{"-o", meshLinkPrefix + "+", "-j", "ACCEPT"})
 	if err != nil {
 		return err
 	}
@@ -433,7 +438,7 @@ func (c *Controller) desiredRules(spec domain.PolicySpec, links map[string]netli
 	exitLinks map[int]netlink.Link) []netlink.Rule {
 	var rules []netlink.Rule
 	mask := uint32(domain.PolicyBypassMark)
-	if spec.HasExits() {
+	if spec.HasOverlay() {
 		for _, f := range families {
 			r := netlink.NewRule()
 			r.Family, r.Priority, r.Table = f.nl, domain.RulePrefOverlay, domain.OverlayRoutingTable
@@ -536,7 +541,12 @@ func routeKey(r netlink.Route, fam int) string {
 // applyRoutes sets the overlay table, the unreachable table and "default dev wgx<slot>" in each exit table, and
 // removes every other route in the exit table range.
 func (c *Controller) applyRoutes(spec domain.PolicySpec, links map[string]netlink.Link,
-	exitLinks map[int]netlink.Link) error {
+	exitLinks, meshLinks map[int]netlink.Link) error {
+	return applyRouteList(desiredRoutes(spec, links, exitLinks, meshLinks))
+}
+
+func desiredRoutes(spec domain.PolicySpec, links map[string]netlink.Link,
+	exitLinks, meshLinks map[int]netlink.Link) []netlink.Route {
 	var routes []netlink.Route
 	if spec.HasExits() {
 		for _, f := range families {
@@ -550,7 +560,7 @@ func (c *Controller) applyRoutes(spec domain.PolicySpec, links map[string]netlin
 	}
 	for _, pi := range spec.Interfaces {
 		link, ok := links[pi.Name]
-		if !ok || !spec.HasExits() {
+		if !ok || !spec.HasOverlay() {
 			continue
 		}
 		src := func(a netip.Addr) net.IP { // the interface's first address of the same family
@@ -565,9 +575,25 @@ func (c *Controller) applyRoutes(spec domain.PolicySpec, links map[string]netlin
 			return netlink.Route{Table: domain.OverlayRoutingTable, Dst: dst, LinkIndex: linkIndex, Src: src(a),
 				Scope: unix.RT_SCOPE_LINK, Type: unix.RTN_UNICAST, Family: familyOf(a)}
 		}
-		for _, p := range append(slices.Clone(pi.Addresses), pi.PeerNetworks...) {
+		remote := map[netip.Prefix]bool{} // peers on another jumper: more specific than the subnet route
+		for _, r := range pi.MeshRoutes {
+			wgm, ok := meshLinks[r.Mesh]
+			if !ok {
+				continue // no wgm (yet): the subnet route, or the peer network route below, is used
+			}
+			remote[r.Dst] = true
+			_, dst, _ := net.ParseCIDR(r.Dst.String())
+			routes = append(routes, overlay(dst, wgm.Attrs().Index, r.Dst.Addr()))
+		}
+		for _, p := range pi.Addresses {
 			_, dst, _ := net.ParseCIDR(p.Masked().String())
 			routes = append(routes, overlay(dst, link.Attrs().Index, p.Addr()))
+		}
+		for _, p := range pi.PeerNetworks {
+			if !remote[p] {
+				_, dst, _ := net.ParseCIDR(p.String())
+				routes = append(routes, overlay(dst, link.Attrs().Index, p.Addr()))
+			}
 		}
 		for _, e := range pi.Exits {
 			wgx, ok := exitLinks[e.Slot]
@@ -587,7 +613,10 @@ func (c *Controller) applyRoutes(spec domain.PolicySpec, links map[string]netlin
 			}
 		}
 	}
+	return routes
+}
 
+func applyRouteList(routes []netlink.Route) error {
 	want := map[string]bool{}
 	for _, r := range routes {
 		if err := netlink.RouteReplace(&r); err != nil {
@@ -640,7 +669,7 @@ func ipv6Unavailable(f family, err error, ruleFamily ...int) bool {
 // endregion apply
 
 // Verify checks the parts other programs may change: our jumps must stay first (PostUp hooks insert at
-// position 1), and the wgx interfaces and the overlay and exit routes vanish when interfaces are re-created.
+// position 1), and the wgx and wgm interfaces and the overlay and exit routes vanish when interfaces are re-created.
 func (c *Controller) Verify(ctx context.Context, spec domain.PolicySpec) error {
 	if !spec.Enabled() {
 		return nil
@@ -648,7 +677,7 @@ func (c *Controller) Verify(ctx context.Context, spec domain.PolicySpec) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	jumps := [][3]string{{"filter", "FORWARD", chainForward}, {"mangle", "PREROUTING", chainMark}}
-	if spec.HasExits() {
+	if spec.HasOverlay() {
 		jumps = append(jumps, [3]string{"nat", "POSTROUTING", chainNat}, [3]string{"mangle", "FORWARD", chainMss})
 	}
 	for _, j := range jumps {
@@ -661,8 +690,15 @@ func (c *Controller) Verify(ctx context.Context, spec domain.PolicySpec) error {
 		}
 	}
 	tables := map[string]int{}
-	if spec.HasExits() {
+	if spec.HasOverlay() {
 		tables["overlay"] = domain.OverlayRoutingTable
+	}
+	if spec.HasOverlay() && spec.MeshIndex > 0 && spec.MeshKey != "" {
+		for _, l := range spec.MeshLinks {
+			if _, err := netlink.LinkByName(meshLinkName(l.Index)); err != nil {
+				return fmt.Errorf("mesh interface %s is missing", meshLinkName(l.Index))
+			}
+		}
 	}
 	for _, pi := range spec.Interfaces {
 		if _, err := netlink.LinkByName(pi.Name); err != nil {
@@ -703,6 +739,9 @@ func (c *Controller) cleanup(ctx context.Context) {
 	}
 	if _, err := c.applyExitLinks(domain.PolicySpec{}, nil); err != nil {
 		slog.Debug("policyroute: exit interface cleanup", "error", err)
+	}
+	if _, err := c.applyMeshLinks(domain.PolicySpec{}, nil); err != nil {
+		slog.Debug("policyroute: mesh interface cleanup", "error", err)
 	}
 	if err := removeExitRoutes(func(netlink.Route, int) bool { return false }); err != nil {
 		slog.Debug("policyroute: exit route cleanup", "error", err)

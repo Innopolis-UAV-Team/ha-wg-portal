@@ -495,7 +495,7 @@ func (m Manager) GetPeerStats(
 	stats := make([]domain.PeerStatus, 0, len(sessions))
 	// shortcut: linear peer lookup per session, switch to a set if interfaces grow to many thousand peers
 	for _, s := range sessions {
-		if slices.Contains(peerIds, s.PeerIdentifier) && s.Fresh(m.cfg.Statistics.DataCollectionInterval) {
+		if slices.Contains(peerIds, s.PeerIdentifier) && s.Fresh() {
 			stats = append(stats, s.PeerStatus(m.cfg.Backend.ReKeyTimeoutInterval))
 		}
 	}

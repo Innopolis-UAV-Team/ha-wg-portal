@@ -42,6 +42,23 @@ users ─udp─> vpn.example.com ──> NODE A (active)        NODE B (standby)
     - A healthy standby has a passing probe and a fresh heartbeat.
     - Fail-back is never automatic, and `min_failover_interval` prevents flapping.
     - Admins can promote any node in the UI (*High Availability* in the user menu) or through the API.
+- **Mesh.** Every node has one WireGuard interface `wgm<j>` per other node j, a point-to-point link without
+  addresses that carries traffic between clients on different nodes:
+    - key: `<ha.data_dir>/mesh.key`, created on the node's first start (mode 600); the public key is published
+      with the heartbeat (`MeshPublicKey`);
+    - on node i, `wgm<j>` listens on `51700 + j` and its one peer, node j, is at `<j's public IP>:51700 + i`,
+      with allowed IPs `0.0.0.0/0` and `::/0` and a keepalive of 25 s; the MTU is the smallest of the server
+      interfaces;
+    - each node's public IP must be reachable from the other nodes on its published mesh range
+      (`51701-51763/udp`). There is no multi-hop: if the link between two nodes is blocked, their clients cannot
+      reach each other.
+- **Client location.** Every 5 s each node records the handshakes its kernel sees (server interfaces and `wgx`)
+  in the replicated `HaPeerSession` table, and locates every client on the node with the freshest handshake. A
+  client located on another node j gets an overlay route `<its address>/32 dev wgm<j>` (and its networks), so the
+  other clients reach it through the mesh. A client that moves to another node is reachable from everywhere
+  again after about 5–10 s; on its new node at once, because a node treats a peer whose own handshake is newer
+  than the database's as local. Idle clients without keepalive are located nowhere until they send traffic.
+  The node clocks must be in sync (NTP), because handshake times of different nodes are compared.
 - **Orchestrator down.** Nodes keep serving users from their local database copy, and the active node keeps
   writing statistics. Only admin work, peer expiry, LDAP sync and failover pause.
 
@@ -49,7 +66,8 @@ users ─udp─> vpn.example.com ──> NODE A (active)        NODE B (standby)
 
 - MariaDB 10.6+ (the compose files use 11.4) on every party. wg-portal must use `database.type: mysql`.
 - The WireGuard listen ports of all server interfaces open on the nodes, for users and the health probes, and the
-  UDP ranges `51901-51963` (exits) and `51701-51763` (mesh, later phases), which the node compose publishes.
+  UDP ranges `51901-51963` (exits) and `51701-51763` (mesh), which the node compose publishes. The mesh range
+  must be reachable between the nodes' public IPs.
 - Galera ports open between all parties: `4567/tcp+udp`, `4568/tcp` and `4444/tcp`. The traffic is
   authenticated and encrypted with certificates from the cluster CA.
 - A low TTL (30–60s) on the VPN record. The zone must be hosted on reg.ru DNS servers, and API access must be
@@ -146,14 +164,15 @@ upgrades of both services. What this means:
   bypass host firewalls such as ufw; use the `DOCKER-USER` chain to restrict them.
 - **Restarts.** Restart the node with `docker compose restart` or `up -d`, never the `net` container alone with
   `docker restart`: the other containers would keep running in its old, unreachable namespace.
-- **Inspecting.** `wg show`, `ip rule` and `iptables` on the host do not show the node's state. Run them in the
+- **Inspecting.** `wg show` (`wg0`, `wgx<slot>`, `wgm<j>`), `ip rule` and `iptables` on the host do not show the
+  node's state. Run them in the
   container, for example `docker compose -f docker-compose.ha-node.yml exec wg-portal wg show`.
 - **rp_filter.** `net` sets `net.ipv4.conf.all.rp_filter=2` (loose): replies from exits arrive on `wgx` with
   internet source addresses. `/proc/sys` is read-only inside the container, so it is set there.
 - **Client isolation.** To keep clients apart, write the rule as `-s <subnet> -d <subnet> -j DROP` (for example
-  `iptables -I FORWARD -s 10.11.12.0/24 -d 10.11.12.0/24 -j DROP` in `PostUp`), not as `-i wg0 -o wg0`: in later
-  phases, clients on other nodes arrive through the mesh interfaces. wg-portal itself only accepts `wg0 <-> wgx+`,
-  never `wg0 -> wg0`.
+  `iptables -I FORWARD -s 10.11.12.0/24 -d 10.11.12.0/24 -j DROP` in `PostUp`), not as `-i wg0 -o wg0`: clients on
+  other nodes arrive through the mesh interfaces. wg-portal itself only accepts `wg0 <-> wgx+` and
+  `wg0 <-> wgm+`, never `wg0 -> wg0` or `wgm -> wgm`.
 - **Egress.** Tunnel traffic leaves with the host's address, like before. Peers are not reachable from the
   host's other networks, because these networks have no route into the container. IPv6 egress needs
   `enable_ipv6` on the compose network.
@@ -269,7 +288,14 @@ Exits connect to every node through `wgx<slot>` and run `wgp-client` instead of 
 4. **Remove wg-quick from the exits** (`systemctl disable --now wg-quick@wg0`).
 
 A standalone server strips the marker at once. Changing the PostUp masquerade rule is not needed: `WGP-NAT`
-exempts traffic into `wgx` from it.
+exempts traffic into `wgx` (and `wgm`) from it.
+
+### Mesh
+
+With more than one node the overlay table, rule 5100 and the `WGP-FWD`/`WGP-NAT` chains of the
+[routing policy](routing-policy.md) are applied even without exits and lists, so clients on different nodes reach
+each other through `wgm<j>`. Nodes that joined before the mesh create their `mesh.key` on the next start. Until a
+node has published its key, the others have no `wgm` link to it and route its clients by the subnet route.
 
 ### Replacing the orchestrator
 

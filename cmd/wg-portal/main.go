@@ -161,6 +161,10 @@ func main() {
 	err = app.Initialize(ctx, cfg, wireGuardManager, userManager)
 	internal.AssertNoError(err)
 
+	if cfg.Ha.IsNode() { // the mesh and the location loop exist only on nodes
+		routingManager.SetMeshKey(haManager.MeshPrivateKey())
+		go routingManager.RunLocation(ctx)
+	}
 	if !cfg.Ha.IsOrchestrator() { // the orchestrator never touches the kernel, it only serves the API
 		go routingManager.Run(ctx, cfg.Ha.ReconcileInterval)
 	}
