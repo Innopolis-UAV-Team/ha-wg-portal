@@ -137,3 +137,15 @@ func (c *Coordinator) do(ctx context.Context, method, path string, body []byte) 
 	}
 	return resp.StatusCode, respBody, ts, nil
 }
+
+// ExitId finds the exit named nameOrId (its peer name or peer id) in a poll answer.
+func ExitId(resp *clientapi.PollResponse, nameOrId string) (string, error) {
+	var names []string
+	for _, e := range resp.Exits {
+		if e.PeerId == nameOrId || e.Name == nameOrId {
+			return e.PeerId, nil
+		}
+		names = append(names, e.Name)
+	}
+	return "", fmt.Errorf("no exit %q; the exits are: %v", nameOrId, names)
+}

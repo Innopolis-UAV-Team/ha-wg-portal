@@ -409,6 +409,45 @@ jumper and the mesh carries client↔client traffic.
      location change if per-node scraping becomes important.
    - The `wg-reresolve*` client helpers stay in `deploy/ha/clients/`, documented as no longer needed.
 5. **Linux managed client:** run, health loop, endpoint pinning, failover, auto-heal, poll, state cache, exit-set.
+
+   Implemented (phase 5), where it differs from the text above:
+   - Split tunnel always keeps the VPN subnets (the poll's `Subnets`), as the 2026-12-13 decision says ("like
+     10.69.0.1/24 in the subnet mask"). Lab finding: a config whose only allowed IP is `0.0.0.0/0` otherwise routed
+     nothing in split tunnel, so the jumper and exit pings failed, the client flapped between jumpers and never
+     left split tunnel.
+   - Code: `internal/wgpclient/client.go` (the decisions, platform-free and unit-tested against a fake tunnel),
+     `client_linux.go` (`wgp0`), `client_other.go` (stub; phase 6 adds `client_windows.go` and narrows its build
+     tag). Calls to the coordinator run in the background, so a coordinator that is down never delays the 5 s
+     health loop.
+   - **New session on every jumper switch** (failover, draining, a changed preferred jumper or endpoint, and the
+     endpoint pinning reset): one wgctrl call with `ReplacePeers` (the peer and its keys are gone) and
+     `ListenPort: 0` (the kernel binds a new random port). The new port matters too: the old jumper still has the
+     client as a peer with keepalive 25 s, and once its keys expire it initiates a handshake to the client's old
+     address, which the client would accept and roam back to. Routes, addresses and DNS stay.
+   - **Allowed IPs** follow the config instead of always being `0.0.0.0/0`: full tunnel = the config's allowed IPs,
+     split = the same without default routes. Both minus the coordinator IPs (config and poll), every jumper IP and
+     the current endpoint. A default route also leaves out the host's own networks (addresses of its other links),
+     as wg-quick's `suppress_prefixlength 0` does; otherwise a full-tunnel host loses its LAN and SSH sessions from
+     it. Explicit prefixes inside the LAN (like the lab's `192.168.77.50/32`) stay tunnelled. With exits but
+     no default route in the config, "split tunnel" changes nothing.
+   - **Exit health:** every exit's tunnel IP is pinged each tick (only VPN addresses are ever pinged), counted only
+     while the jumper answers. "No usable exit" = every exit failed 3 times in a row, which also covers the
+     jumper's fallback ending in unreachable (exit pings go over that jumper's `wgx`). One answer ends the split
+     tunnel. Exit failover is retried every 3 failed ticks; any failed `PUT /client/exit` logs
+     `exit failover impossible: coordinator unreachable`.
+   - **Hysteresis:** a jumper that failed is skipped for 5 minutes; the client never moves back while its jumper
+     works. A "full pass" = every jumper failed within those 5 minutes; then auto-heal deletes and recreates `wgp0`
+     (backoff 5 s doubling to 5 min, reset by an answering jumper) and starts over at the first jumper in order.
+     Draining moves at the next poll to the first non-draining jumper that did not fail recently, else stays.
+   - The random exit at the first poll happens only when no state cache existed at start (so a later
+     `exit-set default` sticks), and is retried with each poll until a `PUT` succeeds.
+   - Before the first answer, a first start (no cache) waits for one poll attempt, so an exit host does not come up
+     as a client while the coordinator answers. Without any answer it uses the config's endpoint, and the first
+     host of the first non-default allowed IP as `JumperIp`.
+   - `exit-set` takes an exit name or peer id (a name is resolved with a poll).
+   - Not done: `--jumper`/`--exit`/`--mtu` overrides, `wgp-client status`, recreate on network change or wake from
+     sleep (changes of the host's networks do update the allowed IPs within 5 s), the admin UI for
+     `PreferredJumper`.
 6. **Windows managed client.**
 
 **Upgrade runbook:**

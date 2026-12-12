@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/h44z/wg-portal/internal/clientapi"
 	"github.com/h44z/wg-portal/internal/wgpclient"
 )
 
@@ -20,9 +21,10 @@ var version = "dev"
 const usage = `usage: wgp-client <command> --config <managed config>
 
 commands:
-  run                          the service: poll every 30 s and apply the answer (exit mode on Linux)
+  run                          the service (Linux): the tunnel wgp0 with jumper failover, or exit mode
   poll                         ask the coordinator for the current configuration and print it
-  exit-set <exit|none|default> choose the exit (an exit peer id, "none" for split tunnel, or the default)
+  exit-set <exit|none|default> choose the exit (its name or peer id, "none" for split tunnel, or the default);
+                               the service picks it up at its next poll (30 s)
 `
 
 func main() {
@@ -75,8 +77,18 @@ func run(cmd, configPath string, args []string) error {
 			return fmt.Errorf("exit-set needs one argument\n%s", usage)
 		}
 		exit := args[0]
-		if exit == "default" {
+		switch exit {
+		case "default":
 			exit = ""
+		case clientapi.ExitNone:
+		default:
+			p, err := coordinator.Poll(ctx, version)
+			if err != nil {
+				return err
+			}
+			if exit, err = wgpclient.ExitId(p, exit); err != nil {
+				return err
+			}
 		}
 		resp, err = coordinator.SetExit(ctx, exit)
 	default:

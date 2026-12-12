@@ -1,0 +1,346 @@
+package wgpclient
+
+import (
+	"context"
+	"math/rand/v2"
+	"net/netip"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/h44z/wg-portal/internal/clientapi"
+)
+
+type applied struct {
+	spec       tunnelSpec
+	newSession bool
+}
+
+// fakeTunnel records what the client applies; its kernel endpoint is the last applied one unless roamed is set.
+type fakeTunnel struct {
+	applies []applied
+	removes int
+	roamed  netip.AddrPort
+}
+
+func (t *fakeTunnel) apply(s tunnelSpec, newSession bool) error {
+	t.applies = append(t.applies, applied{s, newSession})
+	return nil
+}
+
+func (t *fakeTunnel) endpoint() (netip.AddrPort, error) {
+	if t.roamed.IsValid() {
+		return t.roamed, nil
+	}
+	if len(t.applies) == 0 {
+		return netip.AddrPort{}, nil
+	}
+	return t.last().spec.Endpoint, nil
+}
+
+func (t *fakeTunnel) localPrefixes() []netip.Prefix {
+	return []netip.Prefix{netip.MustParsePrefix("192.168.77.0/24")}
+}
+
+func (t *fakeTunnel) remove() error { t.removes++; return nil }
+
+func (t *fakeTunnel) last() applied { return t.applies[len(t.applies)-1] }
+
+var (
+	epA = netip.MustParseAddrPort("192.168.77.11:51820")
+	epB = netip.MustParseAddrPort("192.168.77.12:51820")
+)
+
+// lab is a client of a two-jumper cluster with two exits. A ping succeeds unless its target is down, or the
+// jumper ping while the tunnel's endpoint is down.
+type lab struct {
+	c    *client
+	tun  *fakeTunnel
+	now  time.Time
+	down map[string]bool // endpoints and ping targets
+}
+
+func newLab(t *testing.T, pickExit bool) *lab {
+	cfg := &Config{PeerEndpoint: "192.168.77.11:51820", CoordinatorIps: []netip.Addr{netip.MustParseAddr("192.168.77.10")},
+		PeerAllowedIps: []netip.Prefix{netip.MustParsePrefix("10.11.12.0/24"), netip.MustParsePrefix("0.0.0.0/0")}}
+	l := &lab{tun: &fakeTunnel{}, now: time.Unix(1_000_000, 0), down: map[string]bool{}}
+	l.c = newClient(cfg, l.tun, pickExit)
+	l.c.now = func() time.Time { return l.now }
+	l.c.rng = rand.New(rand.NewPCG(1, 2))
+	l.c.ping = func(_ context.Context, ip netip.Addr) bool {
+		if ip.String() == "10.11.12.1" && l.down[l.tun.last().spec.Endpoint.String()] {
+			return false
+		}
+		return !l.down[ip.String()]
+	}
+	return l
+}
+
+func pollResp() *clientapi.PollResponse {
+	return &clientapi.PollResponse{Mode: clientapi.ModeClient, JumperIp: "10.11.12.1", PreferredJumper: "node-a",
+		AssignedExit: "exit-a", Mtu: 1380, CoordinatorIps: []string{"192.168.77.10"},
+		Jumpers: []clientapi.Jumper{{NodeId: "node-a", Ip: "192.168.77.11", Port: 51820, Healthy: true},
+			{NodeId: "node-b", Ip: "192.168.77.12", Port: 51820, Healthy: true}},
+		Exits: []clientapi.Exit{{PeerId: "exit-a", Name: "exit-a", TunnelIp: "10.11.12.20", Healthy: true},
+			{PeerId: "exit-b", Name: "exit-b", TunnelIp: "10.11.12.21", Healthy: true}}}
+}
+
+func (l *lab) tick(n int) (exit string, set bool) {
+	for range n {
+		l.now = l.now.Add(healthInterval)
+		exit, set = l.c.tick(context.Background())
+	}
+	return exit, set
+}
+
+func covers(ps []netip.Prefix, ip string) bool {
+	for _, p := range ps {
+		if p.Contains(netip.MustParseAddr(ip)) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAllowedIps(t *testing.T) {
+	cfg := []netip.Prefix{netip.MustParsePrefix("10.11.12.0/24"), netip.MustParsePrefix("192.168.77.50/32"),
+		netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+	exclude := []netip.Addr{netip.MustParseAddr("198.51.100.10"), netip.MustParseAddr("203.0.113.11"),
+		netip.MustParseAddr("203.0.113.12"), netip.MustParseAddr("2001:db8::10")}
+	local := []netip.Prefix{netip.MustParsePrefix("192.168.77.0/24")}
+
+	vpn := []netip.Prefix{netip.MustParsePrefix("10.11.12.0/24")}
+	full := allowedIps(cfg, false, exclude, local, vpn)
+	for _, ip := range []string{"8.8.8.8", "10.11.12.1", "203.0.113.13", "198.51.100.11", "192.168.77.50", "2001:db8::11"} {
+		assert.True(t, covers(full, ip), ip)
+	}
+	for _, ip := range []string{"198.51.100.10", "203.0.113.11", "203.0.113.12", "2001:db8::10", "192.168.77.1"} {
+		assert.False(t, covers(full, ip), "%s must keep the host's own route", ip)
+	}
+	for _, p := range full {
+		assert.Equal(t, p.Masked(), p)
+	}
+
+	split := allowedIps(cfg, true, exclude, local, vpn)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.11.12.0/24"), netip.MustParsePrefix("192.168.77.50/32")}, split)
+	// a full-tunnel-only config still routes the VPN subnets in split tunnel (jumper and exit pings)
+	assert.Equal(t, vpn, allowedIps(cfg[2:], true, exclude, local, vpn))
+
+	// a coordinator inside a configured network is still left out
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/32"), netip.MustParsePrefix("10.0.0.2/31")},
+		allowedIps([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/30")}, false,
+			[]netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil, nil))
+}
+
+func TestClientExcludesCoordinatorAndJumpers(t *testing.T) {
+	l := newLab(t, false)
+	l.c.update(pollResp())
+	ips := l.tun.last().spec.AllowedIps
+	for _, ip := range []string{"192.168.77.10", "192.168.77.11", "192.168.77.12"} {
+		assert.False(t, covers(ips, ip), ip)
+	}
+	assert.True(t, covers(ips, "10.11.12.20"))
+	assert.True(t, covers(ips, "8.8.8.8"))
+	assert.Equal(t, 1380, l.tun.last().spec.Mtu)
+}
+
+func TestJumperOrder(t *testing.T) {
+	resp := &clientapi.PollResponse{PreferredJumper: "p", Jumpers: []clientapi.Jumper{
+		{NodeId: "d", Ip: "203.0.113.1", Port: 1, Healthy: true, Draining: true},
+		{NodeId: "u", Ip: "203.0.113.2", Port: 1},
+		{NodeId: "h", Ip: "203.0.113.3", Port: 1, Healthy: true},
+		{NodeId: "p", Ip: "203.0.113.4", Port: 1},
+		{NodeId: "x", Ip: "", Port: 1, Healthy: true}, // no address: never chosen
+	}}
+	var ids []string
+	for _, j := range jumperOrder(resp, rand.New(rand.NewPCG(1, 2))) {
+		ids = append(ids, j.NodeId)
+	}
+	assert.Equal(t, []string{"p", "h", "u", "d"}, ids)
+
+	resp.Jumpers[3].Draining = true // a draining preferred jumper goes last too
+	ids = nil
+	for _, j := range jumperOrder(resp, rand.New(rand.NewPCG(1, 2))) {
+		ids = append(ids, j.NodeId)
+	}
+	assert.Equal(t, []string{"h", "u"}, ids[:2])
+}
+
+func TestJumperFailoverStartsNewSession(t *testing.T) {
+	l := newLab(t, false)
+	l.c.update(pollResp())
+	require.Equal(t, epA, l.tun.last().spec.Endpoint, "the preferred jumper first")
+	l.tick(3)
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint)
+
+	l.down[epA.String()] = true // node-a drops our WireGuard traffic
+	l.tick(2)
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint, "2 failures are not enough")
+	l.tick(1)
+	assert.Equal(t, epB, l.tun.last().spec.Endpoint)
+	assert.True(t, l.tun.last().newSession, "a jumper switch must start a new session")
+
+	delete(l.down, epA.String()) // node-a is back: no flapping back
+	l.tick(10)
+	assert.Equal(t, epB, l.tun.last().spec.Endpoint)
+	for _, a := range l.tun.applies[len(l.tun.applies)-10:] {
+		assert.False(t, a.newSession)
+	}
+
+	// the coordinator moves the client off a draining jumper, unless the other one failed recently
+	resp := pollResp()
+	resp.Jumpers[1].Draining = true
+	l.c.update(resp)
+	assert.Equal(t, epB, l.tun.last().spec.Endpoint, "node-a failed less than failedMemory ago")
+	l.now = l.now.Add(failedMemory)
+	n := len(l.tun.applies)
+	l.c.update(resp)
+	assert.Equal(t, applied{l.tun.applies[n].spec, true}, l.tun.applies[n], "moving off a draining jumper starts a new session")
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint)
+}
+
+func TestEndpointPinning(t *testing.T) {
+	l := newLab(t, false)
+	l.c.update(pollResp())
+	l.tun.roamed = epB // a packet of node-b roamed the peer
+	n := len(l.tun.applies)
+	l.tick(1)
+	l.tun.roamed = netip.AddrPort{}
+	assert.Equal(t, epA, l.tun.applies[n].spec.Endpoint)
+	assert.True(t, l.tun.applies[n].newSession)
+}
+
+func TestAutoHeal(t *testing.T) {
+	l := newLab(t, false)
+	l.c.update(pollResp())
+	l.down[epA.String()], l.down[epB.String()] = true, true
+	l.tick(3) // A failed
+	assert.Equal(t, epB, l.tun.last().spec.Endpoint)
+	assert.Equal(t, 0, l.tun.removes)
+	l.tick(3) // B failed: a full pass
+	assert.Equal(t, 1, l.tun.removes)
+	assert.True(t, l.tun.last().newSession)
+	l.tick(6) // 30 s later, past the 5 s backoff
+	assert.Equal(t, 2, l.tun.removes)
+	l.tick(6) // the backoff is 10 s now, and 30 s passed
+	assert.Equal(t, 3, l.tun.removes)
+	assert.Equal(t, 40*time.Second, l.c.healBackoff)
+
+	delete(l.down, epA.String())
+	delete(l.down, epB.String())
+	l.tick(1)
+	assert.Equal(t, healMin, l.c.healBackoff, "a working jumper resets the backoff")
+}
+
+func TestNoExitSplitTunnel(t *testing.T) {
+	l := newLab(t, false)
+	l.c.update(pollResp())
+	assert.True(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"))
+
+	l.down["10.11.12.20"], l.down["10.11.12.21"] = true, true
+	l.tick(2)
+	assert.True(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"))
+	exit, set := l.tick(1)
+	assert.False(t, set, "no other exit answers")
+	assert.Empty(t, exit)
+	ips := l.tun.last().spec.AllowedIps
+	assert.False(t, covers(ips, "8.8.8.8"), "no usable exit: split tunnel")
+	assert.True(t, covers(ips, "10.11.12.20"), "the exits are still pinged through the tunnel")
+
+	delete(l.down, "10.11.12.21")
+	l.tick(1)
+	assert.True(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"), "an exit answers: full tunnel again")
+
+	// a jumper failure does not count against the exits
+	l.down[epA.String()] = true
+	l.tick(2)
+	assert.True(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"))
+
+	// exit none: split tunnel; no exits at all: the config as it is
+	resp := pollResp()
+	resp.AssignedExit = clientapi.ExitNone
+	l.c.update(resp)
+	assert.False(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"))
+	resp = pollResp()
+	resp.Exits = nil
+	l.c.update(resp)
+	assert.True(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"))
+}
+
+func TestExitFailover(t *testing.T) {
+	l := newLab(t, false)
+	l.c.update(pollResp())
+	l.down["10.11.12.20"] = true
+	exit, set := l.tick(3)
+	assert.True(t, set)
+	assert.Equal(t, "exit-b", exit)
+	assert.True(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"), "exit-b answers: no split tunnel")
+}
+
+func TestFirstPollPicksExit(t *testing.T) {
+	l := newLab(t, true)
+	resp := pollResp()
+	resp.AssignedExit = ""
+	exit, set := l.c.update(resp)
+	assert.True(t, set)
+	assert.Contains(t, []string{"exit-a", "exit-b"}, exit)
+	resp.AssignedExit = exit
+	_, set = l.c.update(resp)
+	assert.False(t, set)
+	resp.AssignedExit = "" // the user chose the default later: kept
+	_, set = l.c.update(resp)
+	assert.False(t, set)
+
+	l = newLab(t, false) // the state cache existed: no pick
+	resp.AssignedExit = ""
+	_, set = l.c.update(resp)
+	assert.False(t, set)
+}
+
+// The coordinator is down: the cached answer alone brings the tunnel up and fails over between its jumpers.
+func TestCachedStateWithoutCoordinator(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	resp := pollResp()
+	resp.PreferredJumper = "node-b"
+	require.NoError(t, saveState(path, resp))
+	cached, err := loadState(path)
+	require.NoError(t, err)
+
+	l := newLab(t, false)
+	l.c.update(cached)
+	assert.Equal(t, applied{l.tun.applies[0].spec, true}, l.tun.applies[0])
+	assert.Equal(t, epB, l.tun.last().spec.Endpoint)
+	assert.False(t, covers(l.tun.last().spec.AllowedIps, "192.168.77.10"))
+	l.down[epB.String()] = true
+	l.tick(3)
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint)
+	assert.True(t, l.tun.last().newSession)
+}
+
+// No cache and no coordinator: the config's endpoint, with the jumper ping at the first host of its first network.
+func TestStartFromConfig(t *testing.T) {
+	l := newLab(t, false)
+	l.tick(1)
+	require.NotEmpty(t, l.tun.applies)
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint)
+	assert.Equal(t, netip.MustParseAddr("10.11.12.1"), l.c.jumperIp())
+
+	// the first answer names the same jumper: the session stays
+	n := len(l.tun.applies)
+	l.c.update(pollResp())
+	assert.Equal(t, "node-a", l.c.jumper.NodeId)
+	for _, a := range l.tun.applies[n:] {
+		assert.False(t, a.newSession)
+	}
+}
+
+func TestExitId(t *testing.T) {
+	id, err := ExitId(pollResp(), "exit-b")
+	require.NoError(t, err)
+	assert.Equal(t, "exit-b", id)
+	_, err = ExitId(pollResp(), "exit-c")
+	assert.Error(t, err)
+}

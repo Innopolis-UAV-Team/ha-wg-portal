@@ -39,7 +39,7 @@ function Wait-For($timeoutSec, $what, [scriptblock]$check) {
 }
 # plain ssh to the lab IP: fast, and BatchMode/ConnectTimeout make a broken check fail instead of hang
 $labIp = @{ 'infra' = '192.168.77.50'; 'orchestrator' = '192.168.77.10'; 'node-a' = '192.168.77.11'
-    'node-b' = '192.168.77.12'; 'client-linux' = '192.168.77.100'; 'client-linux2' = '192.168.77.102'; 'exit-a' = '192.168.77.20'; 'exit-b' = '192.168.77.21' }
+    'node-b' = '192.168.77.12'; 'client-linux' = '192.168.77.100'; 'client-linux2' = '192.168.77.102'; 'client-linux3' = '192.168.77.103'; 'exit-a' = '192.168.77.20'; 'exit-b' = '192.168.77.21' }
 $sshOpts = '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL',
     '-o', 'LogLevel=ERROR'
 function Vssh($vm, $cmd) {
@@ -143,7 +143,7 @@ foreach ($box in $boxes) {
 $existed = [bool](& { try { Get-VM -Name wg-ha-lab-orchestrator -ErrorAction Stop } catch { $null } })
 Log 'vagrant up, all VMs in parallel (first run provisions everything: ~20 min; logs in .cache\up-<vm>.log)'
 # Hyper-V has no parallel "vagrant up", so one process per VM; the provisioning scripts wait for each other
-$vms = @('infra', 'orchestrator', 'node-a', 'node-b', 'exit-a', 'exit-b', 'client-linux', 'client-linux2') + $(if ($NoWindows) { @() } else { @('client-win') })
+$vms = @('infra', 'orchestrator', 'node-a', 'node-b', 'exit-a', 'exit-b', 'client-linux', 'client-linux2', 'client-linux3') + $(if ($NoWindows) { @() } else { @('client-win') })
 $up = @{}
 foreach ($vm in $vms) {
     $up[$vm] = Start-Process -FilePath $vagrant -ArgumentList 'up', $vm -NoNewWindow -PassThru `
@@ -494,6 +494,109 @@ Log 'unblock; the linux client back on vpn.lab.test for the next run'
 Vssh node-a $unblock | Out-Null
 Move-Linux 'vpn.lab.test'
 Wait-For 90 'linux client egress through exit-a' { (Egress-Linux) -eq '192.168.77.20' }
+
+Log 'MANAGED CLIENT: wgp-client run on client-linux3 (full tunnel); echo at 198.18.0.50, off the lab LAN'
+# the managed client keeps its own LAN direct, so the echo sits outside it: infra answers on 198.18.0.50, the client
+# and the exits reach it via infra. Egress .20/.21 = through an exit, .103 = split tunnel (from the client itself).
+Vssh infra 'sudo ip addr replace 198.18.0.50/32 dev lo' | Out-Null
+foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo ip route replace 198.18.0.50/32 via 192.168.77.50' | Out-Null }
+Vssh client-linux3 ('i=$(ip -o -4 addr show | awk ''index($4, "192.168.77.103/") == 1 {print $2}''); ' +
+    'sudo ip route replace default via 192.168.77.50 dev $i; sudo systemctl stop wgp-client 2>/dev/null; ' +
+    'sudo resolvectl dns $i 192.168.77.53; sudo resolvectl domain $i ''~lab.test''') | Out-Null
+$l3Id = foreach ($p in (Invoke-RestMethod "$api/peer/by-interface/wg0" -Headers $auth)) {
+    if ($p.DisplayName -eq 'client-linux3') { $p.Identifier } }
+if (-not $l3Id) {
+    $new = Invoke-RestMethod "$api/peer/prepare/wg0" -Headers $auth
+    $new.DisplayName = 'client-linux3'
+    $new.AllowedIPs = @{ Value = @('0.0.0.0/0'); Overridable = $false }
+    $l3Id = (Invoke-RestMethod -Method Post "$api/peer/new" -Headers $auth -ContentType 'application/json' `
+            -Body (ConvertTo-Json -InputObject $new -Depth 10)).Identifier
+}
+$conf3 = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($l3Id))" -Headers $auth
+if ($conf3 -notmatch '(?m)^AllowedIPs = .*0\.0\.0\.0/0') { Fail 'client-linux3 config is not full tunnel' }
+[IO.File]::WriteAllText("$here\.cache\client-linux3.wgp.conf", $conf3)
+Vscp client-linux3 @("$here\.cache\wgp-client", "$here\.cache\client-linux3.wgp.conf", "$repo\deploy\ha\clients\wgp-client.service") /tmp/
+$out = Vssh client-linux3 ('sudo install -m 755 /tmp/wgp-client /usr/local/bin/wgp-client && ' +
+    'sudo install -D -m 600 /tmp/client-linux3.wgp.conf /etc/wgp-client/wgp.conf && ' +
+    'sudo install -m 644 /tmp/wgp-client.service /etc/systemd/system/ && sudo systemctl daemon-reload && ' +
+    'sudo systemctl enable wgp-client >/dev/null 2>&1 && sudo systemctl restart wgp-client && echo deployed')
+if ($out -notmatch 'deployed') { Fail "wgp-client deploy on client-linux3 failed: $out" }
+# runs while exit-a and exit-b are candidates and exit-a the default (from the routing scenarios); clearing the
+# candidates would turn the exits into managed clients and recreate every wgx
+function Egress-L3 { (Vssh client-linux3 'curl -s --max-time 3 http://198.18.0.50:8080/').Trim() }
+function Since-L3 { (Vssh client-linux3 'date "+%Y-%m-%d %H:%M:%S"').Trim() }
+function Log-L3($since) { Vssh client-linux3 "sudo journalctl -u wgp-client --since '$since' --no-pager -o cat" }
+function Jumper-L3 {
+    if ((Vssh client-linux3 'sudo wg show wgp0 endpoints') -match '192\.168\.77\.(11|12):') { @{ '11' = 'node-a'; '12' = 'node-b' }[$Matches[1]] }
+}
+function Other($node) { if ($node -eq 'node-a') { 'node-b' } else { 'node-a' } }
+$exitIps = '192.168.77.20', '192.168.77.21'
+Wait-For 90 'managed client up on a jumper' { Jumper-L3 }
+# the first start picks a random exit; follow the interface default instead
+Wait-For 60 'exit-set default' {
+    (Vssh client-linux3 'sudo wgp-client exit-set --config /etc/wgp-client/wgp.conf default >/dev/null && echo set') -eq 'set' }
+# 180s: exits whose wgx was just recreated recover only at their next rekey (~2 min)
+Wait-For 180 'full tunnel through exit-a' { (Egress-L3) -eq '192.168.77.20' }
+
+Log 'MANAGED DRAIN: the managed client moves off a draining jumper at its next poll'
+$put = @{ Method = 'Put'; Headers = $auth; ContentType = 'application/json' }
+$j1 = Jumper-L3; $j2 = Other $j1; $since = Since-L3
+Invoke-RestMethod @put "$api/ha/nodes/$j1" -Body '{"Endpoint":"","Draining":true}' | Out-Null
+Wait-For 90 "moved off the draining $j1 to $j2" { (Jumper-L3) -eq $j2 }
+if ((Log-L3 $since) -notmatch 'FAILOVER.*draining') { Fail 'no "FAILOVER ... draining" log line' }
+Ok 'logged: FAILOVER ... is draining'
+Invoke-RestMethod @put "$api/ha/nodes/$j1" -Body '{"Endpoint":"","Draining":false}' | Out-Null
+Wait-For 30 'still full tunnel through exit-a' { (Egress-L3) -eq '192.168.77.20' }
+
+Log "MANAGED FAILOVER: the managed client's jumper drops WireGuard; new session on the other jumper, no flap back"
+$j1 = Jumper-L3; $j2 = Other $j1; $since = Since-L3
+$port = (Vssh client-linux3 'sudo wg show wgp0 listen-port').Trim()
+Vssh $j1 'sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -j DROP' | Out-Null
+$start = Get-Date
+Wait-For 60 "switched to $j2" { (Jumper-L3) -eq $j2 }
+Ok ("failover {0:N0}s after blocking $j1" -f ((Get-Date) - $start).TotalSeconds)
+if ((Vssh client-linux3 'sudo wg show wgp0 listen-port').Trim() -eq $port) { Fail 'same listen port: the switch kept the old session' }
+Ok 'new session (new listen port)'
+if ((Log-L3 $since) -notmatch "FAILOVER jumper $j1") { Fail "no 'FAILOVER jumper $j1' log line" }
+Ok 'logged: FAILOVER'
+Wait-For 30 "full tunnel through exit-a via $j2" { (Egress-L3) -eq '192.168.77.20' }
+Wait-For 30 'client-linux3 -> client-linux2 (mesh)' { Ping-From client-linux3 $ip2 }
+Vssh $j1 $unblock | Out-Null
+Start-Sleep -Seconds 30
+if ((Jumper-L3) -ne $j2) { Fail "flapped back to $j1 after the unblock" }
+if ((Log-L3 $since) -match 'roamed') { Fail 'the endpoint roamed back to the old jumper' }
+Ok "stays on $j2 after the unblock, no roaming"
+
+Log 'COORDINATOR DOWN: the managed client keeps its configuration, also across a service restart'
+$orch = 'cd /opt/wg-portal && sudo docker compose -f docker-compose.ha-orchestrator.yml -f orchestrator.override.yml'
+$since = Since-L3
+Vssh orchestrator "$orch stop wg-portal >/dev/null 2>&1" | Out-Null
+Wait-For 90 'logged: poll failed, keeping the last known configuration' { (Log-L3 $since) -match 'poll failed, keeping' }
+if ((Egress-L3) -ne '192.168.77.20') { Fail 'tunnel broken while the coordinator is down' }
+Ok 'tunnel works with the coordinator down'
+Vssh client-linux3 'sudo systemctl restart wgp-client' | Out-Null
+Wait-For 60 'restarted from the state cache: full tunnel through exit-a' { (Egress-L3) -eq '192.168.77.20' }
+Vssh orchestrator "$orch start wg-portal >/dev/null 2>&1" | Out-Null
+Wait-For 120 'orchestrator API answers again' { Api-Up }
+V0-Login # the restart dropped the UI sessions
+
+Log 'NO USABLE EXIT: the managed client falls back to split tunnel (traffic leaves from the client), then back'
+$since = Since-L3
+foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl stop wgp-client' | Out-Null }
+Wait-For 300 'split tunnel: egress from the client itself' { (Egress-L3) -eq '192.168.77.103' }
+if ((Log-L3 $since) -notmatch 'NO EXIT') { Fail 'no "NO EXIT" log line' }
+Ok 'logged: NO EXIT'
+foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start wgp-client' | Out-Null }
+# whichever exit handshakes first may become the client's own exit (exit failover), so either is fine
+Wait-For 180 'full tunnel again through an exit' { (Egress-L3) -in $exitIps }
+if ((Log-L3 $since) -notmatch 'full tunnel again') { Fail 'no "full tunnel again" log line' }
+Ok 'logged: exit back, full tunnel again'
+
+Log 'AUTO-HEAL: wgp0 deleted under the running managed client'
+Vssh client-linux3 'sudo ip link del wgp0' | Out-Null
+Wait-For 60 'wgp0 recreated, full tunnel again' { (Egress-L3) -in $exitIps }
+# quiet for the next run: the routing reset and exit choices start from plain clients only
+Vssh client-linux3 'sudo systemctl stop wgp-client' | Out-Null
 
 Log 'DETECTED DEFAULT ROUTE: a peer with 0.0.0.0/0 from before exit nodes (ignored by HA nodes), then adopted'
 Set-Exit ''

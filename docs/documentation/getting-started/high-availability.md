@@ -197,9 +197,72 @@ through the mesh.
 - **Spread clients** by giving them different endpoints, for example with the interface's peer default endpoint
   when you create them, or per peer.
 - **When a node fails**, its plain clients are down until the node is back or they switch endpoint. The managed
-  client `wgp-client` will do this switch on its own.
+  client `wgp-client` (below) does this switch on its own.
 - The re-resolve helpers in `deploy/ha/clients/` (`wg-reresolve*`) belonged to the DNS failover and are no longer
   needed: the records are static. They do no harm where installed.
+
+### Managed client (Linux)
+
+`wgp-client` runs the tunnel itself and picks the node. It needs the peer's **managed config**: the normal
+config download, which carries the `# wgp-coordinator*` lines (see *Client API*). Ubuntu with systemd-resolved;
+Windows comes later.
+
+Install, as root:
+
+```
+install -m 755 wgp-client /usr/local/bin/
+install -d -m 700 /etc/wgp-client
+install -m 600 <downloaded config> /etc/wgp-client/wgp.conf
+install -m 644 deploy/ha/clients/wgp-client.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now wgp-client
+```
+
+Stop wg-quick for the same peer first (`systemctl disable --now wg-quick@wg0`): both would use the same key.
+
+What it does:
+
+- **Tunnel.** It creates `wgp0` with the config's key and addresses. It routes the config's allowed IPs into it as
+  routes in the main table and sets the config's DNS servers on `wgp0` as the default for all lookups
+  (`resolvectl`, like wg-quick). The coordinator's addresses and every node's public IP are cut out of the allowed
+  IPs, so the poll and the tunnel itself never go through the tunnel. A default route (`0.0.0.0/0`, `::/0`) also
+  leaves out the host's own networks, as wg-quick does, so the LAN and an SSH session from it keep working.
+  Stopping the service removes `wgp0`.
+- **Poll** every 30 s, directly to the coordinator. The last signed answer is cached in
+  `/var/lib/wgp-client/state.json`, so the client starts and fails over with the coordinator down. On its very
+  first start it waits for one poll attempt; without any answer it uses the config's endpoint.
+- **Node choice.** At start: the client's preferred node if it has one (there is no UI for it yet), else a
+  random healthy one.
+  Every 5 s it pings the node's tunnel address (the first address of the server interface), which is answered by
+  whichever node it is on. After 3 failed pings in a row it switches to the next node: preferred first, then the
+  healthy ones, then the others, draining ones last. A node that failed is skipped for 5 minutes, and the client
+  does not move back while its current node works. Each switch starts a new WireGuard session on a new local
+  port: all nodes share one key, so the old node could otherwise pull the client back.
+- **Endpoint pinning.** If WireGuard roams the endpoint to another node, the client resets it (with a new session).
+- **Draining.** At the next poll after a node is set to draining, its clients move to another node.
+- **Auto-heal.** When every node failed, it deletes and recreates `wgp0`, with a backoff from 5 s to 5 minutes. A
+  deleted `wgp0` is recreated within 5 s.
+- **Exits.** It pings the tunnel address of every exit every 5 s. Without an assigned exit, it picks a random
+  healthy one at its first poll. When its exit fails 3 times while the node answers, it assigns the next answering
+  exit (`PUT /client/exit`). When no exit answers, it drops the default routes (split tunnel): internet traffic
+  leaves from the client's own connection until an exit answers again. A plain client in that situation is blocked
+  instead. Exit `none` is split tunnel too.
+- **`wgp-client exit-set --config /etc/wgp-client/wgp.conf <exit name|none|default>`** sets the exit; the service
+  picks it up at its next poll.
+
+Logs: `journalctl -u wgp-client`. The lines to look for:
+
+| Line | Meaning |
+|------|---------|
+| `using jumper node-a (198.51.100.11:51820)` | the first node at start |
+| `FAILOVER jumper node-a (...) -> node-b (...): 3 pings to 10.11.12.1 failed` | node switch; also `node-a is draining`, `preferred jumper changed`, `endpoint changed` |
+| `endpoint roamed to X, reset to Y` | WireGuard followed a packet from another node; reset |
+| `AUTO-HEAL: every jumper failed, recreating wgp0` | every node failed |
+| `exit failover: <id> -> <id> (<name>)` | a new exit is being assigned |
+| `exit failover impossible: coordinator unreachable` | the coordinator did not answer; the node's own exit fallback still applies |
+| `NO EXIT: split tunnel until an exit is back` / `exit back: full tunnel again` | the split tunnel fallback |
+| `poll failed, keeping the last known configuration` | the coordinator is down; everything else keeps working |
+
+Inspect with `wg show wgp0`, `ip route show dev wgp0` and `resolvectl status wgp0`.
 
 ### Client API
 

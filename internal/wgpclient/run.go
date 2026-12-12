@@ -43,73 +43,130 @@ func saveState(path string, resp *clientapi.PollResponse) error {
 	return os.WriteFile(path, raw, 0o600)
 }
 
-// Run is the service: it polls the coordinator every 30 s and applies the answer until ctx ends. Only signed
-// answers are cached, so a start without the coordinator still knows the mode and the jumpers. Everything it
-// configured is removed when it stops.
+// Run is the service until ctx ends: it polls the coordinator every 30 s and applies the answer; in client mode
+// the health loop runs every 5 s. Calls to the coordinator run in the background, so a coordinator that is down
+// never delays the health loop. Only signed answers are cached, so a start without the coordinator still knows the
+// mode and the jumpers. Everything it configured is removed when it stops.
 func Run(ctx context.Context, cfg *Config, version string) error {
 	coordinator, err := NewCoordinator(cfg)
 	if err != nil {
 		return err
 	}
 	statePath := StatePath()
-	current, err := loadState(statePath)
+	cached, err := loadState(statePath)
 	if err != nil {
-		current = nil
+		cached = nil
 		slog.Info("no cached coordinator answer", "file", statePath, "error", err)
 	}
+	c := newClient(cfg, newTunnel(cfg), cached == nil)
+	mode := ""               // before any answer: client mode with the config's endpoint
+	waiting := cached == nil // a first start waits for the first poll: an exit host must not come up as a client
 	defer func() {
 		if err := removeExit(); err != nil {
 			slog.Warn("exit mode cleanup failed", "error", err)
 		}
+		c.stop()
 	}()
 
-	mode := ""
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
+	type answer struct {
+		resp    *clientapi.PollResponse
+		err     error
+		setExit *string
+	}
+	answers := make(chan answer, 1)
+	busy := false
+	ask := func(setExit *string) { // shortcut: a request while another runs is dropped; both are retried later
+		if busy {
+			return
+		}
+		busy = true
+		go func() {
+			callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			a := answer{setExit: setExit}
+			if setExit == nil {
+				a.resp, a.err = coordinator.Poll(callCtx, version)
+			} else {
+				a.resp, a.err = coordinator.SetExit(callCtx, *setExit)
+			}
+			answers <- a
+		}()
+	}
+	apply := func(resp *clientapi.PollResponse) {
+		if resp.Mode == clientapi.ModeExit {
+			if mode != resp.Mode {
+				c.stop()
+			}
+			if err := applyExit(cfg, resp); err != nil {
+				slog.Error("exit mode failed", "error", err)
+			}
+			mode = resp.Mode
+			return
+		}
+		if mode != resp.Mode { // also at start: a previous run may have left exit mode behind
+			if err := removeExit(); err != nil {
+				slog.Warn("exit mode cleanup failed", "error", err)
+			}
+		}
+		mode = resp.Mode
+		if exit, ok := c.update(resp); ok {
+			ask(&exit)
+		}
+	}
+	health := func() {
+		if mode == clientapi.ModeExit || waiting {
+			return
+		}
+		if exit, ok := c.tick(ctx); ok {
+			ask(&exit)
+		}
+	}
+
+	current := cached
+	if current != nil {
+		apply(current)
+	}
+	ask(nil)
+	health()
+	pollTicker := time.NewTicker(pollInterval)
+	defer pollTicker.Stop()
+	healthTicker := time.NewTicker(healthInterval)
+	defer healthTicker.Stop()
 	for {
-		pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		resp, err := coordinator.Poll(pollCtx, version)
-		cancel()
-		if err != nil {
-			slog.Warn("poll failed, keeping the last known configuration", "error", err)
-		} else {
-			current = resp
-			if err := saveState(statePath, resp); err != nil {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-pollTicker.C:
+			ask(nil)
+		case <-healthTicker.C:
+			health()
+		case a := <-answers:
+			busy, waiting = false, false
+			if a.err != nil && a.setExit != nil {
+				slog.Warn("exit failover impossible: coordinator unreachable", "exit", *a.setExit, "error", a.err)
+				continue
+			}
+			if a.err != nil {
+				slog.Warn("poll failed, keeping the last known configuration", "error", a.err)
+				if current != nil {
+					apply(current) // re-applies exit mode, as before
+				}
+				continue
+			}
+			current = a.resp
+			if err := saveState(statePath, a.resp); err != nil {
 				slog.Warn("cannot cache the coordinator answer", "file", statePath, "error", err)
 			}
 			var ips []netip.Addr
-			for _, s := range resp.CoordinatorIps {
+			for _, s := range a.resp.CoordinatorIps {
 				if ip, err := netip.ParseAddr(s); err == nil {
 					ips = append(ips, ip)
 				}
 			}
 			if len(ips) > 0 {
-				coordinator.SetIps(ips)
+				coordinator.SetIps(ips) // safe: no call is in flight
 			}
-		}
-		if current != nil {
-			mode = apply(cfg, current, mode)
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
+			apply(a.resp)
 		}
 	}
-}
-
-func apply(cfg *Config, resp *clientapi.PollResponse, prev string) string {
-	if resp.Mode == clientapi.ModeExit {
-		if err := applyExit(cfg, resp); err != nil {
-			slog.Error("exit mode failed", "error", err)
-		}
-		return resp.Mode
-	}
-	if prev != resp.Mode { // also at start: a previous run may have left exit mode behind
-		if err := removeExit(); err != nil {
-			slog.Warn("exit mode cleanup failed", "error", err)
-		}
-		slog.Info("client mode comes in phase 5, only polling for now", "mode", resp.Mode)
-	}
-	return resp.Mode
 }
