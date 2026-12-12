@@ -8,6 +8,15 @@
 
 # -WGP- WIREGUARD PORTAL CONFIGURATION FILE
 # -WGP- version {{ .Portal.Version }}
+{{- with .Managed}}
+
+# Managed client (wgp-client) settings, ignored by wg-quick
+# wgp-coordinator = {{ .Coordinator }}
+{{- range .CoordinatorIps}}
+# wgp-coordinator-ip = {{ . }}
+{{- end}}
+# wgp-coordinator-key = {{ .CoordinatorKey }}
+{{- end}}
 
 [Interface]
 # -WGP- Peer: {{.Peer.Identifier}}

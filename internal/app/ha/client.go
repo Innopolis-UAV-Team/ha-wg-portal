@@ -1,0 +1,161 @@
+package ha
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strconv"
+
+	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/internal/domain"
+)
+
+// Coordinator client API, see docs/design/jumpers.md. A standalone server serves it as a cluster of one jumper.
+
+// ensureCoordinatorKey creates the coordinator's X25519 keypair on first start.
+func (m *Manager) ensureCoordinatorKey(ctx context.Context) error {
+	return m.repo.SaveHaState(ctx, func(s *domain.HaState) error {
+		if s.CoordinatorPrivateKey != "" {
+			return nil
+		}
+		kp, err := domain.NewFreshKeypair()
+		if err != nil {
+			return err
+		}
+		s.CoordinatorPrivateKey, s.CoordinatorPublicKey = kp.PrivateKey, kp.PublicKey
+		slog.Info("ha: created coordinator client API key", "publicKey", kp.PublicKey)
+		return nil
+	})
+}
+
+// ClientKey returns the key K shared with the peer. Unknown peers fail with domain.ErrNotFound, disabled and
+// expired ones with domain.ErrNoPermission.
+func (m *Manager) ClientKey(ctx context.Context, id domain.PeerIdentifier) ([]byte, error) {
+	peer, err := m.repo.GetPeer(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if peer.IsDisabled() || peer.IsExpired() {
+		return nil, fmt.Errorf("%w: peer %s is disabled or expired", domain.ErrNoPermission, id)
+	}
+	state, err := m.repo.GetHaState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if state.CoordinatorPrivateKey == "" {
+		return nil, errors.New("no coordinator key yet")
+	}
+	return clientapi.DeriveKey(state.CoordinatorPrivateKey, peer.Interface.KeyPair.PublicKey)
+}
+
+// ClientPoll marks the peer managed, records the poll and returns the client configuration.
+func (m *Manager) ClientPoll(ctx context.Context, id domain.PeerIdentifier, version string) (
+	*clientapi.PollResponse,
+	error,
+) {
+	peer, err := m.repo.GetPeer(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	now := m.now()
+	err = m.repo.UpsertClientState(ctx,
+		&domain.ClientState{PeerIdentifier: id, Managed: true, LastPollAt: &now, Version: version},
+		"managed", "last_poll_at", "version")
+	if err != nil {
+		return nil, err
+	}
+	return m.clientPollResponse(ctx, peer)
+}
+
+// ClientSetExit assigns the exit of the peer: "" (interface default), "none" or an exit candidate of its interface.
+func (m *Manager) ClientSetExit(ctx context.Context, id domain.PeerIdentifier, exit string) (
+	*clientapi.PollResponse,
+	error,
+) {
+	peer, err := m.repo.GetPeer(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if exit != "" && exit != domain.ClientExitNone {
+		candidates, err := m.repo.GetExitCandidates(ctx, peer.InterfaceIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(candidates, func(c domain.ExitCandidate) bool { return string(c.PeerIdentifier) == exit }) {
+			return nil, fmt.Errorf("%w: %s is no exit of interface %s", domain.ErrInvalidData, exit,
+				peer.InterfaceIdentifier)
+		}
+	}
+	if err := m.repo.UpsertClientState(ctx, &domain.ClientState{PeerIdentifier: id, Exit: exit}, "exit"); err != nil {
+		return nil, err
+	}
+	return m.clientPollResponse(ctx, peer)
+}
+
+func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*clientapi.PollResponse, error) {
+	iface, err := m.repo.GetInterface(ctx, peer.InterfaceIdentifier)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := m.repo.GetExitCandidates(ctx, peer.InterfaceIdentifier)
+	if err != nil {
+		return nil, err
+	}
+	state, err := m.repo.GetClientState(ctx, peer.Identifier)
+	if err != nil {
+		return nil, err
+	}
+	resp := &clientapi.PollResponse{
+		Mode:            clientapi.ModeClient,
+		Jumpers:         []clientapi.Jumper{},
+		Exits:           []clientapi.Exit{},
+		AssignedExit:    state.Exit,
+		PreferredJumper: state.PreferredJumper,
+		Mtu:             peer.Interface.Mtu.GetValue(),
+		CoordinatorIps:  m.cfg.Ha.CoordinatorIps,
+		Subnets:         []string{},
+	}
+	if resp.Mtu == 0 {
+		resp.Mtu = iface.PeerDefMtu
+	}
+	for _, a := range iface.Addresses {
+		resp.Subnets = append(resp.Subnets, a.NetworkAddr().String())
+	}
+	if len(iface.Addresses) > 0 {
+		resp.JumperIp = iface.Addresses[0].Addr
+	}
+
+	port, _ := strconv.Atoi(probePort(*iface))
+	if m.cfg.Ha.IsOrchestrator() {
+		nodes, err := m.repo.GetHaNodes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range nodes {
+			resp.Jumpers = append(resp.Jumpers, clientapi.Jumper{NodeId: n.NodeId, Ip: n.PublicIp, Port: port,
+				Healthy: n.LastProbeOk})
+		}
+	} else {
+		resp.Jumpers = append(resp.Jumpers, clientapi.Jumper{NodeId: m.cfg.Ha.NodeId, Ip: m.cfg.Ha.PublicIp,
+			Port: port, Healthy: true})
+	}
+
+	for _, c := range candidates {
+		if c.PeerIdentifier == peer.Identifier {
+			resp.Mode = clientapi.ModeExit
+		}
+		exitPeer, err := m.repo.GetPeer(ctx, c.PeerIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		e := clientapi.Exit{PeerId: string(c.PeerIdentifier), Name: exitPeer.DisplayName,
+			Healthy: false} // phase 2: exit health from the wgx handshakes
+		if len(exitPeer.Interface.Addresses) > 0 {
+			e.TunnelIp = exitPeer.Interface.Addresses[0].Addr
+		}
+		resp.Exits = append(resp.Exits, e)
+	}
+	return resp, nil
+}

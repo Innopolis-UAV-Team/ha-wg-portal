@@ -102,11 +102,13 @@ if ($Rebuild -or -not (Test-Path "$here\.cache\wg-portal.tar.gz")) {
     wsl -e bash -lc "docker build -q -t wg-portal:ha-lab '$wslRepo' && docker save wg-portal:ha-lab | gzip > '$wslRepo/test/ha-vagrant/.cache/wg-portal.tar.gz'"
     if ($LASTEXITCODE) { Fail 'image build failed' }
 }
-if ($Rebuild -or -not (Test-Path "$here\.cache\fakes")) {
+if ($Rebuild -or -not (Test-Path "$here\.cache\fakes") -or -not (Test-Path "$here\.cache\wgp-client")) {
     $env:GOOS = 'linux'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
     go build -o "$here\.cache\fakes" "$repo\test\ha-lab\fakes\main.go"
+    $fakesRc = $LASTEXITCODE
+    Push-Location $repo; go build -o "$here\.cache\wgp-client" ./cmd/wgp-client; $clientRc = $LASTEXITCODE; Pop-Location
     Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
-    if ($LASTEXITCODE) { Fail 'fakes build failed' }
+    if ($fakesRc -or $clientRc) { Fail 'fakes or wgp-client build failed' }
 }
 # what the VMs get instead of a synced folder (uploaded and unpacked to /repo, C:\repo)
 $tar = "$env:SystemRoot\System32\tar.exe"
@@ -206,6 +208,29 @@ foreach ($p in (Invoke-RestMethod "$api/peer/by-interface/wg0" -Headers $auth)) 
 }
 if ($exitId.Count -ne 2) { Fail 'peers exit-a/exit-b missing (orchestrator provisioning)' }
 Ok 'routing reset'
+
+Log 'CLIENT API: managed config, signed poll, wrong key rejected, caller IP'
+$clientLinuxId = foreach ($p in (Invoke-RestMethod "$api/peer/by-interface/wg0" -Headers $auth)) {
+    if ($p.DisplayName -eq 'client-linux') { $p.Identifier } # foreach: the JSON array arrives as one pipeline object
+}
+$managed = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($clientLinuxId))" -Headers $auth
+if ($managed -notmatch '# wgp-coordinator-key = (\S+)') { Fail 'the downloaded config has no # wgp-coordinator lines' }
+# a valid X25519 key that is not the coordinator's: the server's signature check must fail
+$wrongKey = [regex]::Match($managed, '(?m)^PublicKey = (\S+)').Groups[1].Value
+[IO.File]::WriteAllText("$here\.cache\managed.conf", $managed)
+[IO.File]::WriteAllText("$here\.cache\managed-wrongkey.conf", $managed.Replace($Matches[1], $wrongKey))
+Vscp client-linux @("$here\.cache\wgp-client", "$here\.cache\managed.conf", "$here\.cache\managed-wrongkey.conf") /tmp/
+$poll = Vssh client-linux 'chmod +x /tmp/wgp-client && /tmp/wgp-client poll --config /tmp/managed.conf' | ConvertFrom-Json
+if ($poll.Mode -ne 'client') { Fail "poll: mode $($poll.Mode), expected client" }
+$jumpers = ($poll.Jumpers.NodeId | Sort-Object) -join ','
+if ($jumpers -ne 'node-a,node-b') { Fail "poll: jumpers $jumpers, expected node-a,node-b" }
+Ok "signed poll answered: mode client, jumpers $jumpers, jumper ip $($poll.JumperIp)"
+$wrong = Vssh client-linux '/tmp/wgp-client poll --config /tmp/managed-wrongkey.conf 2>&1; echo rc=$?'
+if ($wrong -notmatch '401' -or $wrong -notmatch 'rc=1') { Fail "poll with the wrong coordinator key was not rejected: $wrong" }
+Ok 'poll with the wrong coordinator key rejected (401)'
+$callerIp = (Vssh client-linux 'curl -s --max-time 5 http://192.168.77.10:8888/api/v1/client/ip').Trim()
+if ($callerIp -ne '192.168.77.100') { Fail "client/ip answered '$callerIp', expected 192.168.77.100" }
+Ok 'client/ip returns the caller IP'
 
 Log 'orchestrator MariaDB restart (like a host reboot: no ha-init): rejoins the cluster through the port mapping'
 $galera = 'sudo docker exec wg-portal-mariadb-1 mariadb -uroot -plab-root-password -N -e "show status like ''wsrep_cluster_size''" 2>/dev/null | cut -f2'

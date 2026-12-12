@@ -1,0 +1,179 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-pkgz/routegroup"
+
+	"github.com/h44z/wg-portal/internal/app/api/core/request"
+	"github.com/h44z/wg-portal/internal/app/api/core/respond"
+	"github.com/h44z/wg-portal/internal/app/api/v1/models"
+	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/internal/config"
+	"github.com/h44z/wg-portal/internal/domain"
+)
+
+type ClientService interface {
+	ClientKey(ctx context.Context, id domain.PeerIdentifier) ([]byte, error)
+	ClientPoll(ctx context.Context, id domain.PeerIdentifier, version string) (*clientapi.PollResponse, error)
+	ClientSetExit(ctx context.Context, id domain.PeerIdentifier, exit string) (*clientapi.PollResponse, error)
+}
+
+// ClientEndpoint is the coordinator client API used by wgp-client. Requests are signed with a key derived from
+// the peer's WireGuard key (package clientapi), not with the admin basic auth. Responses are signed too.
+type ClientEndpoint struct {
+	cfg     *config.Config
+	clients ClientService
+	now     func() time.Time
+}
+
+func NewClientEndpoint(cfg *config.Config, clients ClientService) ClientEndpoint {
+	return ClientEndpoint{cfg: cfg, clients: clients, now: time.Now}
+}
+
+func (e ClientEndpoint) GetName() string {
+	return "ClientEndpoint"
+}
+
+func (e ClientEndpoint) RegisterRoutes(g *routegroup.Bundle) {
+	if e.cfg.Ha.IsNode() { // only the coordinator (or a standalone server) serves clients
+		return
+	}
+	g.HandleFunc("GET /client/ip", e.handleIpGet())
+	g.HandleFunc("POST /client/poll", e.withClientAuth(e.handlePollPost))
+	g.HandleFunc("PUT /client/exit", e.withClientAuth(e.handleExitPut))
+}
+
+// handleIpGet returns the caller's IP.
+//
+// @ID client_handleIpGet
+// @Tags Client
+// @Summary Get the caller's IP as plain text (the default ha.probe_url).
+// @Produce plain
+// @Success 200 {string} string
+// @Router /client/ip [get]
+func (e ClientEndpoint) handleIpGet() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		respond.String(w, http.StatusOK, request.ClientIp(r, e.cfg.Web.TrustedProxies...))
+	}
+}
+
+// handlePollPost marks the client managed and returns its configuration.
+//
+// @ID client_handlePollPost
+// @Tags Client
+// @Summary Poll the client configuration (used by wgp-client).
+// @Param Authorization header string true "WGP-HMAC peer=<public key>, ts=<unix>, sig=<base64>"
+// @Param request body clientapi.PollRequest true "The client version"
+// @Produce json
+// @Success 200 {object} clientapi.PollResponse
+// @Failure 401 {object} models.Error
+// @Router /client/poll [post]
+func (e ClientEndpoint) handlePollPost(ctx context.Context, peer domain.PeerIdentifier, body []byte) (any, error) {
+	var req clientapi.PollRequest
+	if err := decodeClientBody(body, &req); err != nil {
+		return nil, err
+	}
+	return e.clients.ClientPoll(ctx, peer, req.Version)
+}
+
+// handleExitPut assigns the client's exit.
+//
+// @ID client_handleExitPut
+// @Tags Client
+// @Summary Set the client's exit: "" (interface default), "none" or an exit peer id (used by wgp-client).
+// @Param Authorization header string true "WGP-HMAC peer=<public key>, ts=<unix>, sig=<base64>"
+// @Param request body clientapi.SetExitRequest true "The exit"
+// @Produce json
+// @Success 200 {object} clientapi.PollResponse
+// @Failure 400 {object} models.Error
+// @Failure 401 {object} models.Error
+// @Router /client/exit [put]
+func (e ClientEndpoint) handleExitPut(ctx context.Context, peer domain.PeerIdentifier, body []byte) (any, error) {
+	var req clientapi.SetExitRequest
+	if err := decodeClientBody(body, &req); err != nil {
+		return nil, err
+	}
+	return e.clients.ClientSetExit(ctx, peer, req.Exit)
+}
+
+func decodeClientBody(body []byte, target any) error {
+	if len(body) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(body, target); err != nil {
+		return errors.Join(domain.ErrInvalidData, err)
+	}
+	return nil
+}
+
+// withClientAuth verifies the signed request and signs the response, bound to the request signature.
+func (e ClientEndpoint) withClientAuth(
+	fn func(ctx context.Context, peer domain.PeerIdentifier, body []byte) (any, error),
+) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil {
+			respond.JSON(w, http.StatusBadRequest, models.Error{Code: http.StatusBadRequest, Message: err.Error()})
+			return
+		}
+		auth, err := clientapi.ParseAuthorization(r.Header.Get("Authorization"))
+		if err != nil {
+			respond.JSON(w, http.StatusUnauthorized, models.Error{Code: http.StatusUnauthorized, Message: err.Error()})
+			return
+		}
+		peer := domain.PeerIdentifier(auth.Peer)
+		ctx := domain.SetUserInfo(r.Context(), domain.SystemAdminContextUserInfo())
+
+		k, err := e.clients.ClientKey(ctx, peer)
+		switch {
+		case errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrNoPermission):
+			slog.Warn("client api: rejected peer", "peer", peer, "remote", r.RemoteAddr, "error", err)
+			respond.JSON(w, http.StatusUnauthorized,
+				models.Error{Code: http.StatusUnauthorized, Message: "unknown, disabled or expired peer"})
+			return
+		case err != nil:
+			slog.Error("client api: key derivation failed", "peer", peer, "error", err)
+			respond.JSON(w, http.StatusInternalServerError,
+				models.Error{Code: http.StatusInternalServerError, Message: "internal error"})
+			return
+		}
+
+		err = clientapi.VerifyRequest(k, auth, r.Method, r.URL.Path, body, e.now())
+		switch {
+		case errors.Is(err, clientapi.ErrStale): // signed, so the client can trust the server time in it
+			e.respondSigned(w, k, auth.Sig, http.StatusUnauthorized,
+				models.Error{Code: http.StatusUnauthorized, Message: err.Error()})
+			return
+		case err != nil:
+			slog.Warn("client api: bad signature", "peer", peer, "remote", r.RemoteAddr)
+			respond.JSON(w, http.StatusUnauthorized, models.Error{Code: http.StatusUnauthorized, Message: err.Error()})
+			return
+		}
+
+		result, err := fn(ctx, peer, body)
+		if err != nil {
+			code, msg := ParseServiceError(err)
+			e.respondSigned(w, k, auth.Sig, code, msg)
+			return
+		}
+		e.respondSigned(w, k, auth.Sig, http.StatusOK, result)
+	}
+}
+
+func (e ClientEndpoint) respondSigned(w http.ResponseWriter, k []byte, reqSig string, code int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		respond.JSON(w, http.StatusInternalServerError,
+			models.Error{Code: http.StatusInternalServerError, Message: err.Error()})
+		return
+	}
+	w.Header().Set(clientapi.HeaderResponseSig, clientapi.SignResponse(k, reqSig, e.now().Unix(), body))
+	respond.Data(w, code, "application/json", body)
+}

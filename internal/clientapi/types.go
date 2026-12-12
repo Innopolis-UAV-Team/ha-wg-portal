@@ -1,0 +1,45 @@
+package clientapi
+
+const (
+	ModeClient = "client"
+	ModeExit   = "exit"
+
+	ExitNone = "none" // PollResponse.AssignedExit and SetExitRequest.Exit: no exit, split tunnel
+)
+
+type Jumper struct {
+	NodeId  string
+	Ip      string
+	Port    int // the port clients connect to
+	Healthy bool
+}
+
+type Exit struct {
+	PeerId   string
+	Name     string
+	TunnelIp string
+	Healthy  bool
+}
+
+// PollRequest is the body of POST /api/v1/client/poll.
+type PollRequest struct {
+	Version string
+}
+
+// SetExitRequest is the body of PUT /api/v1/client/exit.
+type SetExitRequest struct {
+	Exit string // "" = interface default, ExitNone, or an exit peer id
+}
+
+// PollResponse answers the poll and a set exit. MeshIndex, Draining and ExitPort follow in phases 2 and 3.
+type PollResponse struct {
+	Mode            string // ModeExit if the peer is an exit candidate, else ModeClient
+	Jumpers         []Jumper
+	Exits           []Exit
+	AssignedExit    string // "" = interface default, ExitNone, or an exit peer id
+	PreferredJumper string // "" = any
+	Mtu             int
+	JumperIp        string // first address of the server interface
+	CoordinatorIps  []string
+	Subnets         []string // the server interface's networks
+}

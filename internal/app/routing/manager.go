@@ -29,6 +29,7 @@ type Repo interface {
 	GetExitCandidates(ctx context.Context, id domain.InterfaceIdentifier) ([]domain.ExitCandidate, error)
 	ReplaceExitCandidates(ctx context.Context, id domain.InterfaceIdentifier, c []domain.ExitCandidate) error
 	RenameExitCandidatePeer(ctx context.Context, oldId, newId domain.PeerIdentifier) error
+	RenameClientStatePeer(ctx context.Context, oldId, newId domain.PeerIdentifier) error
 	GetRoutingLists(ctx context.Context, withContent bool) ([]domain.RoutingList, error)
 	GetRoutingList(ctx context.Context, id string) (*domain.RoutingList, error)
 	SaveRoutingList(ctx context.Context, list *domain.RoutingList) error
@@ -92,9 +93,12 @@ func NewManager(cfg *config.Config, bus EventBus, repo Repo, peers PeerUpdater, 
 	return m
 }
 
-// handlePeerIdentifierUpdated keeps a rotated exit candidate a candidate.
+// handlePeerIdentifierUpdated keeps a rotated exit candidate a candidate, and a client its client state.
 func (m *Manager) handlePeerIdentifierUpdated(oldId, newId domain.PeerIdentifier) {
 	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
+	if err := m.repo.RenameClientStatePeer(ctx, oldId, newId); err != nil {
+		slog.Error("routing: failed to re-key client state", "old", oldId, "new", newId, "error", err)
+	}
 	if err := m.repo.RenameExitCandidatePeer(ctx, oldId, newId); err != nil {
 		slog.Error("routing: failed to re-key exit candidate", "old", oldId, "new", newId, "error", err)
 		return

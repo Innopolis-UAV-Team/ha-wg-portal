@@ -220,6 +220,7 @@ func main() {
 		apiV1BackendProvisioning)
 	apiV1EndpointMetrics := handlersV1.NewMetricsEndpoint(apiV1Auth, validatorManager, apiV1BackendMetrics)
 	apiV1EndpointHa := handlersV1.NewHaEndpoint(cfg, apiV1Auth, haManager)
+	apiV1EndpointClient := handlersV1.NewClientEndpoint(cfg, haManager)
 
 	apiV1 := handlersV1.NewRestApi(
 		apiV1EndpointUsers,
@@ -228,6 +229,7 @@ func main() {
 		apiV1EndpointProvisioning,
 		apiV1EndpointMetrics,
 		apiV1EndpointHa,
+		apiV1EndpointClient,
 	)
 
 	// endregion API v1 (User REST API)

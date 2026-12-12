@@ -29,7 +29,7 @@ type HaConfig struct {
 	ReconcileInterval   time.Duration `yaml:"reconcile_interval"`
 	ProbeInterval       time.Duration `yaml:"probe_interval"`
 	ProbeTimeout        time.Duration `yaml:"probe_timeout"`
-	ProbeUrl            string        `yaml:"probe_url"` // returns the caller IP as plain text (ipify)
+	ProbeUrl            string        `yaml:"probe_url"` // returns the caller IP as plain text, default /api/v1/client/ip
 	FailThreshold       int           `yaml:"fail_threshold"`
 	HeartbeatTimeout    time.Duration `yaml:"heartbeat_timeout"`
 	MinFailoverInterval time.Duration `yaml:"min_failover_interval"`
@@ -39,6 +39,9 @@ type HaConfig struct {
 	// Node only: used by "wg-portal -ha-init" to join the cluster.
 	OrchestratorUrl string `yaml:"orchestrator_url"`
 	JoinToken       string `yaml:"join_token"`
+
+	// CoordinatorIps are pinned in managed client configs and returned by the client poll. Default: PublicIp.
+	CoordinatorIps []string `yaml:"coordinator_ips"`
 
 	// Orchestrator only: credentials handed to joining nodes.
 	Galera HaGaleraConfig `yaml:"galera"`

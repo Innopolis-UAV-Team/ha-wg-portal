@@ -15,6 +15,120 @@
     },
     "basePath": "/api/v1",
     "paths": {
+        "/client/exit": {
+            "put": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Client"
+                ],
+                "summary": "Set the client's exit: \"\" (interface default), \"none\" or an exit peer id (used by wgp-client).",
+                "operationId": "client_handleExitPut",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "WGP-HMAC peer=\u003cpublic key\u003e, ts=\u003cunix\u003e, sig=\u003cbase64\u003e",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "The exit",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/clientapi.SetExitRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/clientapi.PollResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/client/ip": {
+            "get": {
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "Client"
+                ],
+                "summary": "Get the caller's IP as plain text (the default ha.probe_url).",
+                "operationId": "client_handleIpGet",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/client/poll": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Client"
+                ],
+                "summary": "Poll the client configuration (used by wgp-client).",
+                "operationId": "client_handlePollPost",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "WGP-HMAC peer=\u003cpublic key\u003e, ts=\u003cunix\u003e, sig=\u003cbase64\u003e",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "The client version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/clientapi.PollRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/clientapi.PollResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/ha/join-tokens": {
             "post": {
                 "produces": [
@@ -1654,6 +1768,107 @@
         }
     },
     "definitions": {
+        "clientapi.Exit": {
+            "type": "object",
+            "properties": {
+                "Healthy": {
+                    "type": "boolean"
+                },
+                "Name": {
+                    "type": "string"
+                },
+                "PeerId": {
+                    "type": "string"
+                },
+                "TunnelIp": {
+                    "type": "string"
+                }
+            }
+        },
+        "clientapi.Jumper": {
+            "type": "object",
+            "properties": {
+                "Healthy": {
+                    "type": "boolean"
+                },
+                "Ip": {
+                    "type": "string"
+                },
+                "NodeId": {
+                    "type": "string"
+                },
+                "Port": {
+                    "description": "the port clients connect to",
+                    "type": "integer"
+                }
+            }
+        },
+        "clientapi.PollRequest": {
+            "type": "object",
+            "properties": {
+                "Version": {
+                    "type": "string"
+                }
+            }
+        },
+        "clientapi.PollResponse": {
+            "type": "object",
+            "properties": {
+                "AssignedExit": {
+                    "description": "\"\" = interface default, ExitNone, or an exit peer id",
+                    "type": "string"
+                },
+                "CoordinatorIps": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "Exits": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/clientapi.Exit"
+                    }
+                },
+                "JumperIp": {
+                    "description": "first address of the server interface",
+                    "type": "string"
+                },
+                "Jumpers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/clientapi.Jumper"
+                    }
+                },
+                "Mode": {
+                    "description": "ModeExit if the peer is an exit candidate, else ModeClient",
+                    "type": "string"
+                },
+                "Mtu": {
+                    "type": "integer"
+                },
+                "PreferredJumper": {
+                    "description": "\"\" = any",
+                    "type": "string"
+                },
+                "Subnets": {
+                    "description": "the server interface's networks",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "clientapi.SetExitRequest": {
+            "type": "object",
+            "properties": {
+                "Exit": {
+                    "description": "\"\" = interface default, ExitNone, or an exit peer id",
+                    "type": "string"
+                }
+            }
+        },
         "domain.HaJoinToken": {
             "type": "object",
             "properties": {
@@ -1718,6 +1933,10 @@
                     "type": "string"
                 },
                 "ChangedBy": {
+                    "type": "string"
+                },
+                "CoordinatorPublicKey": {
+                    "description": "X25519 keypair of the coordinator client API, see docs/design/jumpers.md",
                     "type": "string"
                 },
                 "ExitCheckAt": {

@@ -2,6 +2,8 @@
 
 Status: implemented 2026-11-14 (see "Implementation notes" at the end for where the code differs from the plan). Keep this file updated when the implementation diverges.
 
+**Superseded in part (2026-12-12) by `docs/design/jumpers.md`:** DNS failover, promotion, the active node and the exit check are replaced by client-side jumper choice, exits connected to every jumper and a jumper mesh. Galera, registration, the reconciler and the probe stay as described here.
+
 ## Context
 wg-portal assumes it is the only instance:
 - There is no election and no locking.

@@ -24,6 +24,10 @@ type HaState struct {
 	CaCertPem    string `json:"-"`
 	CaKeyPem     string `gorm:"serializer:encstr" json:"-"`
 
+	// X25519 keypair of the coordinator client API, see docs/design/jumpers.md
+	CoordinatorPublicKey  string
+	CoordinatorPrivateKey string `gorm:"serializer:encstr" json:"-"`
+
 	// informational check of the active exit node, through the active node; never triggers a failover
 	ExitCheckAt         *time.Time
 	ExitCheckOk         bool

@@ -945,6 +945,12 @@ Without a valid `external_url`, the login process may fail due to CSRF protectio
 - **Description:** The base path for the web server (e.g., `/wgportal`). 
   By default (meaning an empty value), the portal will be served from the root path `/`.
 
+### `trusted_proxies`
+- **Default:** *(empty)*
+- **Environment Variable:** `WG_PORTAL_WEB_TRUSTED_PROXIES` (comma separated)
+- **Description:** IP addresses of reverse proxies whose `X-Real-Ip` / `X-Forwarded-For` headers are trusted for the
+  caller IP of the client API (`/api/v1/client/ip`). `PRIVATE` trusts all private addresses.
+
 ### `site_company_name`
 - **Default:** `WireGuard Portal`
 - **Environment Variable:** `WG_PORTAL_WEB_SITE_COMPANY_NAME`

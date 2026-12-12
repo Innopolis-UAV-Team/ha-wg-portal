@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,7 +110,7 @@ func initNode(ctx context.Context, cfg *config.Config) error {
 
 	publicIp := cfg.Ha.PublicIp
 	if publicIp == "" {
-		ip, err := detectPublicIp(ctx, cfg.Ha.ProbeUrl)
+		ip, err := detectPublicIp(ctx, strings.TrimSuffix(cfg.Ha.OrchestratorUrl, "/")+"/api/v1/client/ip")
 		if err != nil {
 			return fmt.Errorf("detect public ip (set ha.public_ip to skip): %w", err)
 		}
@@ -312,5 +313,9 @@ func detectPublicIp(ctx context.Context, probeUrl string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(raw)), nil
+	ip := strings.TrimSpace(string(raw))
+	if _, err := netip.ParseAddr(ip); resp.StatusCode != http.StatusOK || err != nil {
+		return "", fmt.Errorf("%s returned %s: %q", probeUrl, resp.Status, ip)
+	}
+	return ip, nil
 }

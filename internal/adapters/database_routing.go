@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/h44z/wg-portal/internal/domain"
 )
@@ -103,6 +104,28 @@ func (r *SqlRepo) GetRoutingSettings(ctx context.Context) (*domain.RoutingSettin
 func (r *SqlRepo) SaveRoutingSettings(ctx context.Context, s *domain.RoutingSettings) error {
 	s.Id = domain.RoutingSettingsId
 	return r.db.WithContext(ctx).Save(s).Error
+}
+
+// GetClientState returns the client state of a peer, a zero state (with the id) if it has none.
+func (r *SqlRepo) GetClientState(ctx context.Context, id domain.PeerIdentifier) (*domain.ClientState, error) {
+	s := domain.ClientState{PeerIdentifier: id}
+	err := r.db.WithContext(ctx).Where("peer_identifier = ?", id).Limit(1).Find(&s).Error
+	return &s, err
+}
+
+// UpsertClientState inserts the state, or updates only the given columns of an existing one, so the client
+// and the admin never overwrite each other's fields.
+func (r *SqlRepo) UpsertClientState(ctx context.Context, s *domain.ClientState, columns ...string) error {
+	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "peer_identifier"}},
+		DoUpdates: clause.AssignmentColumns(columns),
+	}).Create(s).Error
+}
+
+// RenameClientStatePeer moves the client state of a peer to its new identifier (public key rotation).
+func (r *SqlRepo) RenameClientStatePeer(ctx context.Context, oldId, newId domain.PeerIdentifier) error {
+	return r.db.WithContext(ctx).Model(&domain.ClientState{}).Where("peer_identifier = ?", oldId).
+		Update("peer_identifier", newId).Error
 }
 
 // endregion routing

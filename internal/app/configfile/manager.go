@@ -32,6 +32,8 @@ type WireguardDatabaseRepo interface {
 	GetPeer(ctx context.Context, id domain.PeerIdentifier) (*domain.Peer, error)
 	// GetInterface returns the interface with the given identifier.
 	GetInterface(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Interface, error)
+	// GetHaState returns the cluster state, which holds the coordinator key.
+	GetHaState(ctx context.Context) (*domain.HaState, error)
 }
 
 type FileSystemRepo interface {
@@ -45,8 +47,8 @@ type FileSystemRepo interface {
 type TemplateRenderer interface {
 	// GetInterfaceConfig returns the configuration file for the given interface.
 	GetInterfaceConfig(iface *domain.Interface, peers []domain.Peer) (io.Reader, error)
-	// GetPeerConfig returns the configuration file for the given peer.
-	GetPeerConfig(peer *domain.Peer, style string) (io.Reader, error)
+	// GetPeerConfig returns the configuration file for the given peer, managed may be nil.
+	GetPeerConfig(peer *domain.Peer, style string, managed *ManagedClient) (io.Reader, error)
 }
 
 type EventBus interface {
@@ -196,7 +198,17 @@ func (m Manager) GetPeerConfig(ctx context.Context, id domain.PeerIdentifier, st
 		return nil, err
 	}
 
-	return m.tplHandler.GetPeerConfig(peer, style)
+	state, err := m.wg.GetHaState(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load coordinator key: %w", err)
+	}
+	var managed *ManagedClient
+	if state.CoordinatorPublicKey != "" {
+		managed = &ManagedClient{Coordinator: m.cfg.Web.ExternalUrl + m.cfg.Web.BasePath,
+			CoordinatorIps: m.cfg.Ha.CoordinatorIps, CoordinatorKey: state.CoordinatorPublicKey}
+	}
+
+	return m.tplHandler.GetPeerConfig(peer, style, managed)
 }
 
 // GetPeerConfigQrCode returns a QR code image containing the configuration for the given peer.
@@ -210,7 +222,7 @@ func (m Manager) GetPeerConfigQrCode(ctx context.Context, id domain.PeerIdentifi
 		return nil, err
 	}
 
-	cfgData, err := m.tplHandler.GetPeerConfig(peer, style)
+	cfgData, err := m.tplHandler.GetPeerConfig(peer, style, nil) // comments are stripped below
 	if err != nil {
 		return nil, fmt.Errorf("failed to get peer config for %s: %w", id, err)
 	}

@@ -22,7 +22,7 @@ users ─udp─> vpn.example.com ──> NODE A (active)        NODE B (standby)
 - **Every node is hot.** All nodes run the interface with the same key, port and peers, so a promotion only
   changes the DNS record and which node writes statistics.
 - **Health probe.** The orchestrator connects to every node's *public IP* with an in-process WireGuard client
-  (the probe peer it creates per server interface) and requests `ha.probe_url` (ipify) through the tunnel.
+  (the probe peer it creates per server interface) and requests `ha.probe_url` (by default the orchestrator's own `/api/v1/client/ip`) through the tunnel.
   The node is healthy when the observed egress IP equals the **node's own public IP**.
     - The probe connects to the port of the interface's default peer endpoint (what users connect to), or to
       the listen port when the endpoint has no port. A port forward in front of WireGuard is therefore probed
@@ -125,7 +125,7 @@ docker compose -f docker-compose.ha-node.yml up -d
 What happens on the node:
 
 1. `ha-init` registers the node at `POST /api/v1/ha/register`. The node ID is the hostname and the public IP
-   is detected via ipify; override them with `WG_PORTAL_HA_NODE_ID` and `WG_PORTAL_HA_PUBLIC_IP`.
+   is the caller IP the orchestrator sees at `/api/v1/client/ip`; override them with `WG_PORTAL_HA_NODE_ID` and `WG_PORTAL_HA_PUBLIC_IP`.
 2. It receives a node certificate, the cluster members and the database credentials, and writes them to
    `./data/ha`.
 3. MariaDB joins the cluster and copies the database (SST).
@@ -177,6 +177,24 @@ Expected client downtime after a node fails:
 > probe interval × fail threshold + DNS TTL + re-resolve interval + handshake
 
 That is about 2–4 minutes with the defaults. Clients that cache DNS longer than the TTL take longer.
+
+### Client API
+
+The orchestrator (and a standalone server) serves a small API for the managed client `wgp-client`, on the same
+listener as the UI:
+
+- `GET /api/v1/client/ip` returns the caller IP. It is the default `ha.probe_url`, and nodes use it in `-ha-init`
+  to detect their public IP.
+- `POST /api/v1/client/poll` and `PUT /api/v1/client/exit` are signed with a key derived from the peer's WireGuard
+  key and the coordinator key, which is generated on the first start. A disabled or expired peer is rejected.
+
+Downloaded peer configs then carry `# wgp-coordinator`, `# wgp-coordinator-ip` and `# wgp-coordinator-key`
+comment lines; wg-quick ignores them.
+
+- **Expose only `/api/v1/client/*` publicly** in your reverse proxy if the UI should not be public. Nodes also
+  need `/api/v1/ha/register` to join.
+- **Set `web.trusted_proxies`** to the proxy's address (or `PRIVATE`). Otherwise `/client/ip` returns the proxy's
+  address, and a node would join with it as its public IP, which breaks Galera.
 
 ## Migrating an existing installation
 
@@ -251,7 +269,8 @@ that database's own tools.
 | `heartbeat_timeout` | `60s` | A standby with an older heartbeat is not promoted |
 | `reconcile_interval` | `30s` | How often nodes apply database changes to the kernel |
 | `probe_interval` / `probe_timeout` | `30s` / `15s` | Health probes |
-| `probe_url` | `https://api.ipify.org` | Returns the caller IP as plain text |
+| `probe_url` | `<web.external_url><web.base_path>/api/v1/client/ip` | Returns the caller IP as plain text |
+| `coordinator_ips` | `public_ip` | Orchestrator addresses pinned in managed client configs (list) |
 | `fail_threshold` | `3` | Failed probes in a row before failover |
 | `min_failover_interval` | `5m` | Flap guard |
 | `auto_failover` | `true` | `false`: only manual promotion |

@@ -174,6 +174,7 @@ func defaultConfig() *Config {
 		ExposeHostInfo:    getEnvBool("WG_PORTAL_WEB_EXPOSE_HOST_INFO", false),
 		ExternalUrl:       getEnvStr("WG_PORTAL_WEB_EXTERNAL_URL", "http://localhost:8888"),
 		BasePath:          getEnvStr("WG_PORTAL_WEB_BASE_PATH", ""),
+		TrustedProxies:    getEnvStrSlice("WG_PORTAL_WEB_TRUSTED_PROXIES", nil),
 		ListeningAddress:  getEnvStr("WG_PORTAL_WEB_LISTENING_ADDRESS", ":8888"),
 		SessionIdentifier: getEnvStr("WG_PORTAL_WEB_SESSION_IDENTIFIER", "wgPortalSession"),
 		SessionSecret:     getEnvStr("WG_PORTAL_WEB_SESSION_SECRET", "very_secret"),
@@ -240,7 +241,7 @@ func defaultConfig() *Config {
 		ReconcileInterval:   getEnvDuration("WG_PORTAL_HA_RECONCILE_INTERVAL", 30*time.Second),
 		ProbeInterval:       getEnvDuration("WG_PORTAL_HA_PROBE_INTERVAL", 30*time.Second),
 		ProbeTimeout:        getEnvDuration("WG_PORTAL_HA_PROBE_TIMEOUT", 15*time.Second),
-		ProbeUrl:            getEnvStr("WG_PORTAL_HA_PROBE_URL", "https://api.ipify.org"),
+		ProbeUrl:            getEnvStr("WG_PORTAL_HA_PROBE_URL", ""), // default set in GetConfig
 		FailThreshold:       getEnvInt("WG_PORTAL_HA_FAIL_THRESHOLD", 3),
 		HeartbeatTimeout:    getEnvDuration("WG_PORTAL_HA_HEARTBEAT_TIMEOUT", 60*time.Second),
 		MinFailoverInterval: getEnvDuration("WG_PORTAL_HA_MIN_FAILOVER_INTERVAL", 5*time.Minute),
@@ -248,6 +249,7 @@ func defaultConfig() *Config {
 		OnPromote:           getEnvStr("WG_PORTAL_HA_ON_PROMOTE", ""),
 		OrchestratorUrl:     getEnvStr("WG_PORTAL_HA_ORCHESTRATOR_URL", ""),
 		JoinToken:           getEnvStr("WG_PORTAL_HA_JOIN_TOKEN", ""),
+		CoordinatorIps:      getEnvStrSlice("WG_PORTAL_HA_COORDINATOR_IPS", nil),
 		Galera: HaGaleraConfig{
 			ClusterName: getEnvStr("WG_PORTAL_HA_GALERA_CLUSTER_NAME", "wg-portal"),
 			SstUser:     getEnvStr("WG_PORTAL_HA_GALERA_SST_USER", "mariabackup"),
@@ -305,6 +307,12 @@ func GetConfig() (*Config, error) {
 
 	if cfg.Ha.NodeId == "" { // compose passes unset variables as empty strings
 		cfg.Ha.NodeId, _ = os.Hostname()
+	}
+	if cfg.Ha.ProbeUrl == "" {
+		cfg.Ha.ProbeUrl = cfg.Web.ExternalUrl + cfg.Web.BasePath + "/api/v1/client/ip"
+	}
+	if len(cfg.Ha.CoordinatorIps) == 0 && cfg.Ha.PublicIp != "" {
+		cfg.Ha.CoordinatorIps = []string{cfg.Ha.PublicIp}
 	}
 	if err := cfg.Ha.Validate(); err != nil {
 		return nil, err

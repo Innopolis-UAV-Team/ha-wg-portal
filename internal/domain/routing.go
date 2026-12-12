@@ -3,6 +3,8 @@ package domain
 import (
 	"net/netip"
 	"time"
+
+	"github.com/h44z/wg-portal/internal/clientapi"
 )
 
 // ExitCandidate is a peer of a server interface that may become the exit node of that interface. An
@@ -13,6 +15,18 @@ type ExitCandidate struct {
 	EgressIp            string              // public IP the exit host egresses with, checked by the HA exit check
 	CreatedAt           time.Time
 }
+
+// ClientState holds the coordinator client API state of a peer, see docs/design/jumpers.md.
+type ClientState struct {
+	PeerIdentifier  PeerIdentifier `gorm:"primaryKey"`
+	Exit            string         // "" = interface default, "none", or an exit candidate peer id
+	PreferredJumper string         // "" = any
+	Managed         bool           // set at the first poll, never cleared by silence
+	LastPollAt      *time.Time
+	Version         string // wgp-client version of the last poll
+}
+
+const ClientExitNone = clientapi.ExitNone
 
 type RoutingListKind string
 

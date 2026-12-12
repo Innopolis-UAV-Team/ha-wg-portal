@@ -15,6 +15,9 @@ type WebConfig struct {
 	// Example: "/wg" will make the UI available at /wg/app and the API at /wg/api.
 	// Empty string means no prefix (served from root path).
 	BasePath string `yaml:"base_path"`
+	// TrustedProxies are the reverse proxy IPs whose X-Real-Ip / X-Forwarded-For headers are trusted for the
+	// caller IP of the client API. "PRIVATE" trusts all private addresses.
+	TrustedProxies []string `yaml:"trusted_proxies"`
 	// ListeningAddress is the address and port for the web server.
 	ListeningAddress string `yaml:"listening_address"`
 	// SessionIdentifier is the session identifier for the web frontend.

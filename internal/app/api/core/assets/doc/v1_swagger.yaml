@@ -1,5 +1,73 @@
 basePath: /api/v1
 definitions:
+  clientapi.Exit:
+    properties:
+      Healthy:
+        type: boolean
+      Name:
+        type: string
+      PeerId:
+        type: string
+      TunnelIp:
+        type: string
+    type: object
+  clientapi.Jumper:
+    properties:
+      Healthy:
+        type: boolean
+      Ip:
+        type: string
+      NodeId:
+        type: string
+      Port:
+        description: the port clients connect to
+        type: integer
+    type: object
+  clientapi.PollRequest:
+    properties:
+      Version:
+        type: string
+    type: object
+  clientapi.PollResponse:
+    properties:
+      AssignedExit:
+        description: '"" = interface default, ExitNone, or an exit peer id'
+        type: string
+      CoordinatorIps:
+        items:
+          type: string
+        type: array
+      Exits:
+        items:
+          $ref: '#/definitions/clientapi.Exit'
+        type: array
+      JumperIp:
+        description: first address of the server interface
+        type: string
+      Jumpers:
+        items:
+          $ref: '#/definitions/clientapi.Jumper'
+        type: array
+      Mode:
+        description: ModeExit if the peer is an exit candidate, else ModeClient
+        type: string
+      Mtu:
+        type: integer
+      PreferredJumper:
+        description: '"" = any'
+        type: string
+      Subnets:
+        description: the server interface's networks
+        items:
+          type: string
+        type: array
+    type: object
+  clientapi.SetExitRequest:
+    properties:
+      Exit:
+        description: '"" = interface default, ExitNone, or an exit peer id'
+        type: string
+    type: object
   domain.HaJoinToken:
     properties:
       CreatedAt:
@@ -43,6 +111,9 @@ definitions:
       ChangedAt:
         type: string
       ChangedBy:
+        type: string
+      CoordinatorPublicKey:
+        description: X25519 keypair of the coordinator client API, see docs/design/jumpers.md
         type: string
       ExitCheckAt:
         description: informational check of the active exit node, through the active
@@ -790,6 +861,82 @@ info:
   title: WireGuard Portal Public API
   version: "1.0"
 paths:
+  /client/exit:
+    put:
+      operationId: client_handleExitPut
+      parameters:
+      - description: WGP-HMAC peer=<public key>, ts=<unix>, sig=<base64>
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: The exit
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/clientapi.SetExitRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/clientapi.PollResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.Error'
+      summary: 'Set the client''s exit: "" (interface default), "none" or an exit
+        peer id (used by wgp-client).'
+      tags:
+      - Client
+  /client/ip:
+    get:
+      operationId: client_handleIpGet
+      produces:
+      - text/plain
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: string
+      summary: Get the caller's IP as plain text (the default ha.probe_url).
+      tags:
+      - Client
+  /client/poll:
+    post:
+      operationId: client_handlePollPost
+      parameters:
+      - description: WGP-HMAC peer=<public key>, ts=<unix>, sig=<base64>
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: The client version
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/clientapi.PollRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/clientapi.PollResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.Error'
+      summary: Poll the client configuration (used by wgp-client).
+      tags:
+      - Client
   /ha/join-tokens:
     post:
       operationId: ha_handleJoinTokenPost

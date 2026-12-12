@@ -1,0 +1,120 @@
+package ha
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/h44z/wg-portal/internal/adapters"
+	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/internal/config"
+	"github.com/h44z/wg-portal/internal/domain"
+)
+
+func saveClientPeer(t *testing.T, repo *adapters.SqlRepo, kp domain.KeyPair, addr string, mod func(*domain.Peer)) {
+	t.Helper()
+	p := &domain.Peer{Identifier: domain.PeerIdentifier(kp.PublicKey), InterfaceIdentifier: "wg0",
+		DisplayName: addr}
+	p.Interface.KeyPair = kp
+	c, err := domain.CidrFromString(addr)
+	require.NoError(t, err)
+	p.Interface.Addresses = []domain.Cidr{c}
+	if mod != nil {
+		mod(p)
+	}
+	require.NoError(t, repo.SavePeer(context.Background(), p.Identifier,
+		func(*domain.Peer) (*domain.Peer, error) { return p, nil }))
+}
+
+func TestClientApi(t *testing.T) {
+	m, repo, cfg := newTestManager(t)
+	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
+	cfg.Ha.CoordinatorIps = []string{"198.51.100.1"}
+
+	require.NoError(t, m.ensureCoordinatorKey(ctx))
+	state, err := repo.GetHaState(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, state.CoordinatorPublicKey)
+	require.NoError(t, m.ensureCoordinatorKey(ctx)) // a restart keeps the key
+	again, err := repo.GetHaState(ctx)
+	require.NoError(t, err)
+	require.Equal(t, state.CoordinatorPublicKey, again.CoordinatorPublicKey)
+
+	addr, err := domain.CidrFromString("10.11.12.1/24")
+	require.NoError(t, err)
+	require.NoError(t, repo.SaveInterface(ctx, "wg0", func(*domain.Interface) (*domain.Interface, error) {
+		return &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer, ListenPort: 51820,
+			PeerDefEndpoint: "vpn.example.com:51821", PeerDefMtu: 1380, Addresses: []domain.Cidr{addr}}, nil
+	}))
+	client, _ := domain.NewFreshKeypair()
+	exit, _ := domain.NewFreshKeypair()
+	disabled, _ := domain.NewFreshKeypair()
+	saveClientPeer(t, repo, client, "10.11.12.2/32", nil)
+	saveClientPeer(t, repo, exit, "10.11.12.20/32", func(p *domain.Peer) { p.Interface.Mtu.SetValue(1280) })
+	saveClientPeer(t, repo, disabled, "10.11.12.3/32", func(p *domain.Peer) { p.Disabled = new(time.Now()) })
+	clientId, exitId := domain.PeerIdentifier(client.PublicKey), domain.PeerIdentifier(exit.PublicKey)
+	require.NoError(t, repo.ReplaceExitCandidates(ctx, "wg0",
+		[]domain.ExitCandidate{{InterfaceIdentifier: "wg0", PeerIdentifier: exitId}}))
+	require.NoError(t, repo.SaveHaNode(ctx, &domain.HaNode{NodeId: "node-a", PublicIp: "203.0.113.10",
+		LastProbeOk: true}))
+
+	// both sides derive the same key
+	k, err := m.ClientKey(ctx, clientId)
+	require.NoError(t, err)
+	want, err := clientapi.DeriveKey(client.PrivateKey, state.CoordinatorPublicKey)
+	require.NoError(t, err)
+	assert.Equal(t, want, k)
+	_, err = m.ClientKey(ctx, domain.PeerIdentifier(disabled.PublicKey))
+	assert.True(t, errors.Is(err, domain.ErrNoPermission), err)
+	_, err = m.ClientKey(ctx, "unknown")
+	assert.True(t, errors.Is(err, domain.ErrNotFound), err)
+
+	// the admin's preferred jumper survives the client's writes
+	require.NoError(t, repo.UpsertClientState(ctx,
+		&domain.ClientState{PeerIdentifier: clientId, PreferredJumper: "node-a"}, "preferred_jumper"))
+	resp, err := m.ClientPoll(ctx, clientId, "1.2.3")
+	require.NoError(t, err)
+	assert.Equal(t, &clientapi.PollResponse{
+		Mode:            clientapi.ModeClient,
+		Jumpers:         []clientapi.Jumper{{NodeId: "node-a", Ip: "203.0.113.10", Port: 51821, Healthy: true}},
+		Exits:           []clientapi.Exit{{PeerId: string(exitId), Name: "10.11.12.20/32", TunnelIp: "10.11.12.20"}},
+		PreferredJumper: "node-a",
+		Mtu:             1380,
+		JumperIp:        "10.11.12.1",
+		CoordinatorIps:  []string{"198.51.100.1"},
+		Subnets:         []string{"10.11.12.0/24"},
+	}, resp)
+	cs, err := repo.GetClientState(ctx, clientId)
+	require.NoError(t, err)
+	assert.True(t, cs.Managed)
+	assert.Equal(t, "1.2.3", cs.Version)
+	assert.NotNil(t, cs.LastPollAt)
+
+	_, err = m.ClientSetExit(ctx, clientId, "not-an-exit")
+	assert.True(t, errors.Is(err, domain.ErrInvalidData), err)
+	resp, err = m.ClientSetExit(ctx, clientId, string(exitId))
+	require.NoError(t, err)
+	assert.Equal(t, string(exitId), resp.AssignedExit)
+	assert.Equal(t, "node-a", resp.PreferredJumper)
+	resp, err = m.ClientSetExit(ctx, clientId, domain.ClientExitNone)
+	require.NoError(t, err)
+	assert.Equal(t, domain.ClientExitNone, resp.AssignedExit)
+	cs, err = repo.GetClientState(ctx, clientId)
+	require.NoError(t, err)
+	assert.True(t, cs.Managed) // set exit keeps the poll fields
+
+	resp, err = m.ClientPoll(ctx, exitId, "")
+	require.NoError(t, err)
+	assert.Equal(t, clientapi.ModeExit, resp.Mode)
+	assert.Equal(t, 1280, resp.Mtu) // the peer's own MTU wins
+
+	// a standalone server is a cluster of one jumper
+	cfg.Ha.Role, cfg.Ha.NodeId = config.HaRoleStandalone, "solo"
+	resp, err = m.ClientPoll(ctx, clientId, "")
+	require.NoError(t, err)
+	assert.Equal(t, []clientapi.Jumper{{NodeId: "solo", Ip: "198.51.100.1", Port: 51821, Healthy: true}}, resp.Jumpers)
+}

@@ -45,7 +45,11 @@ type Repo interface {
 	ReplaceHaPeerSessions(ctx context.Context, nodeId string, sessions []domain.HaPeerSession) error
 
 	GetAllInterfaces(ctx context.Context) ([]domain.Interface, error)
+	GetInterface(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Interface, error)
 	GetPeer(ctx context.Context, id domain.PeerIdentifier) (*domain.Peer, error)
+	GetExitCandidates(ctx context.Context, id domain.InterfaceIdentifier) ([]domain.ExitCandidate, error)
+	GetClientState(ctx context.Context, id domain.PeerIdentifier) (*domain.ClientState, error)
+	UpsertClientState(ctx context.Context, s *domain.ClientState, columns ...string) error
 	SaveAuditEntry(ctx context.Context, entry *domain.AuditEntry) error
 }
 
@@ -90,9 +94,14 @@ func NewManager(cfg *config.Config, repo Repo, peers PeerCreator, exits ExitReso
 // IsActiveNode is used to gate the statistics collector on nodes.
 func (m *Manager) IsActiveNode() bool { return m.active.Load() }
 
-// StartBackgroundJobs starts the role specific loops. It is a no-op for standalone instances.
+// StartBackgroundJobs starts the role specific loops. Standalone instances only get the coordinator key.
 func (m *Manager) StartBackgroundJobs(ctx context.Context) {
 	ctx = domain.SetUserInfo(ctx, domain.SystemAdminContextUserInfo())
+	if !m.cfg.Ha.IsNode() { // the coordinator, or a standalone server (a cluster of one jumper)
+		if err := m.ensureCoordinatorKey(ctx); err != nil {
+			slog.Error("ha: failed to create the coordinator key", "error", err)
+		}
+	}
 	switch m.cfg.Ha.Role {
 	case config.HaRoleNode:
 		go m.every(ctx, m.cfg.Ha.HeartbeatInterval, m.heartbeat)

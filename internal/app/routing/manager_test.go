@@ -259,11 +259,15 @@ func TestExitCandidateLifecycle(t *testing.T) {
 		ExtraAllowedIPsStr: "0.0.0.0/0", DisplayName: "renamed"}))
 
 	// key rotation deletes the peer, saves it under the new key, then publishes the identifier change
+	require.NoError(t, repo.UpsertClientState(ctx, &domain.ClientState{PeerIdentifier: "exit-a", Exit: "none"}, "exit"))
 	require.NoError(t, repo.DeletePeer(ctx, "exit-a"))
 	assert.Empty(t, candidateIds()) // the orphan row is ignored
 	savePeer(t, repo, "exit-a2", "10.11.12.20/32", "")
 	m.handlePeerIdentifierUpdated("exit-a", "exit-a2")
 	assert.Equal(t, []domain.PeerIdentifier{"exit-a2"}, candidateIds())
+	state, err := repo.GetClientState(ctx, "exit-a2")
+	require.NoError(t, err)
+	assert.Equal(t, "none", state.Exit)
 
 	// a deleted interface takes its candidates along, a re-created one starts without
 	require.NoError(t, repo.DeleteInterface(ctx, "wg0"))
