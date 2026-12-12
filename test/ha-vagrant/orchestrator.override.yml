@@ -7,5 +7,3 @@ services:
       WG_PORTAL_AUTH_WEBAUTHN_ENABLED: "false" # WebAuthn needs a domain, the lab uses IPs
       WG_PORTAL_HA_PROBE_URL: http://192.168.77.50:8080/
       WG_PORTAL_HA_PROBE_INTERVAL: 10s
-      WG_PORTAL_HA_MIN_FAILOVER_INTERVAL: 1m
-      WG_PORTAL_HA_DNS_REGRU_API_URL: http://192.168.77.50:8081/api/regru2/

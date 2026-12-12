@@ -102,4 +102,18 @@ func TestMeshGateAndLocation(t *testing.T) {
 	assert.Empty(t, m.locations)
 	require.NoError(t, m.Apply(ctx))
 	assert.Empty(t, lastSpec(policy).MeshRoutes)
+
+	// statistics by location: peers located here are written here, peers located nowhere by the stats leader
+	assert.True(t, m.WritesPeerStats("c2"))
+	assert.False(t, m.WritesPeerStats("nowhere"))
+	assert.False(t, m.WritesInterfaceStats(), "a has no heartbeat, so it is no leader")
+	m.cfg.Ha.HeartbeatTimeout = time.Minute
+	saveNode(domain.HaNode{NodeId: "a", PublicIp: "192.168.77.11", MeshIndex: idx(1), MeshPublicKey: "pub-a",
+		LastHeartbeat: &now})
+	policy.kernel[1].LastHandshake = ago(time.Hour) // c2 is on b again
+	require.NoError(t, m.locate(ctx))
+	assert.True(t, m.WritesPeerStats("nowhere"))
+	assert.True(t, m.WritesInterfaceStats())
+	assert.True(t, m.WritesPeerStats("c1"))
+	assert.False(t, m.WritesPeerStats("c2"), "b writes the peers located on b, even with a as leader")
 }

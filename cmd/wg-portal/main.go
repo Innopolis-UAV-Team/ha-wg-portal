@@ -128,7 +128,7 @@ func main() {
 	routingManager := routing.NewManager(cfg, eventBus, database, wireGuardManager, policyroute.NewController(cfg))
 	wireGuardManager.SetPeerValidator(routingManager.ValidatePeer)
 
-	haManager := ha.NewManager(cfg, database, wireGuardManager, routingManager)
+	haManager := ha.NewManager(cfg, database, wireGuardManager)
 	haManager.StartBackgroundJobs(ctx)
 	if cfg.Ha.IsNode() {
 		go wireguard.NewHaReconciler(wireGuardManager).Run(ctx, cfg.Ha.ReconcileInterval)
@@ -136,10 +136,10 @@ func main() {
 
 	statisticsCollector, err := wireguard.NewStatisticsCollector(cfg, eventBus, database, wireGuard, metricsServer)
 	internal.AssertNoError(err)
-	if cfg.Ha.IsNode() { // only the active node writes statistics, standbys would overwrite them with zeros
-		statisticsCollector.SetActiveCheck(haManager.IsActiveNode)
+	if cfg.Ha.IsNode() { // each peer's statistics are written by the node it is located on
+		statisticsCollector.SetOwner(routingManager)
 	}
-	// the orchestrator has no kernel state: the active node writes the statuses and Galera replicates them
+	// the orchestrator has no kernel state: the nodes write the statuses and Galera replicates them
 	if !cfg.Ha.IsOrchestrator() {
 		statisticsCollector.StartBackgroundJobs(ctx)
 	}

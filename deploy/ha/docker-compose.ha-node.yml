@@ -14,7 +14,6 @@ services:
       WG_PORTAL_HA_ROLE: node
       WG_PORTAL_HA_NODE_ID: ${WG_PORTAL_HA_NODE_ID:-}
       WG_PORTAL_HA_PUBLIC_IP: ${WG_PORTAL_HA_PUBLIC_IP:-} # empty: detected via the orchestrator's /api/v1/client/ip
-      WG_PORTAL_HA_PRIORITY: ${WG_PORTAL_HA_PRIORITY:-0}
       WG_PORTAL_HA_ORCHESTRATOR_URL: ${WG_PORTAL_HA_ORCHESTRATOR_URL:-}
       WG_PORTAL_HA_JOIN_TOKEN: ${WG_PORTAL_HA_JOIN_TOKEN:-}
     volumes:

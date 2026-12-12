@@ -1,6 +1,6 @@
 lab.test:53 {
     bind 192.168.77.53
-    hosts /dns/hosts {
+    hosts /dns/lab.hosts {
         ttl 10
         reload 1s
     }

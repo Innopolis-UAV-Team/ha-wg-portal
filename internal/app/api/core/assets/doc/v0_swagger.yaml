@@ -69,17 +69,6 @@ definitions:
       time.Time:
         type: string
     type: object
-  model.HaExitCheck:
-    properties:
-      At:
-        type: string
-      ExpectedIp:
-        type: string
-      Ok:
-        type: boolean
-      Result:
-        type: string
-    type: object
   model.HaJoinToken:
     properties:
       CreatedAt:
@@ -112,8 +101,11 @@ definitions:
         type: integer
       ConsecutiveFails:
         type: integer
-      IsActive:
+      Draining:
         type: boolean
+      Endpoint:
+        description: 'effective: the admin''s, else PublicIp:port'
+        type: string
       LastHeartbeat:
         type: string
       LastProbeAt:
@@ -124,23 +116,21 @@ definitions:
         type: string
       NodeId:
         type: string
-      Priority:
-        type: integer
       PublicIp:
         type: string
       RegisteredAt:
         type: string
     type: object
+  model.HaNodeRequest:
+    properties:
+      Draining:
+        type: boolean
+      Endpoint:
+        description: host:port, "" = PublicIp:port
+        type: string
+    type: object
   model.HaStatus:
     properties:
-      ActiveNodeId:
-        type: string
-      ChangedAt:
-        type: string
-      ChangedBy:
-        type: string
-      ExitCheck:
-        $ref: '#/definitions/model.HaExitCheck'
       JoinTokens:
         items:
           $ref: '#/definitions/model.HaJoinToken'
@@ -1007,22 +997,28 @@ paths:
       responses:
         "204":
           description: No content
-      summary: Remove a (non-active) node from the cluster.
+      summary: Remove a draining node from the cluster.
       tags:
       - HA
-  /ha/promote/{id}:
-    post:
-      operationId: ha_handlePromotePost
+    put:
+      operationId: ha_handleNodePut
       parameters:
       - description: The node id
         in: path
         name: id
         required: true
         type: string
+      - description: Endpoint and Draining
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/model.HaNodeRequest'
       responses:
         "204":
           description: No content
-      summary: Promote a node to be the active node and point DNS at it.
+      summary: Set a node's endpoint for plain clients ("" = PublicIp:port) and its
+        draining flag.
       tags:
       - HA
   /ha/status:
@@ -1035,7 +1031,7 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/model.HaStatus'
-      summary: Get the HA cluster status (nodes, active node, join tokens).
+      summary: Get the HA cluster status (nodes, join tokens).
       tags:
       - HA
   /hostname:
@@ -1725,7 +1721,7 @@ paths:
         required: true
         type: string
       - description: 'HA node id: the sessions that node''s kernel sees instead of
-          the active node''s'
+          the combined statuses'
         in: query
         name: node
         type: string

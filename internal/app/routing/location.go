@@ -110,6 +110,11 @@ func (m *Manager) locate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load exit candidates: %w", err)
 	}
+	nodes, err := m.repo.GetHaNodes(ctx)
+	if err != nil {
+		return fmt.Errorf("load nodes: %w", err)
+	}
+	leader := domain.StatsLeader(nodes, m.now(), m.cfg.Ha.HeartbeatTimeout) == self
 	probePeers, exitPeers := map[domain.PeerIdentifier]bool{}, map[domain.PeerIdentifier]bool{}
 	for _, p := range probes {
 		probePeers[p.PeerIdentifier], probePeers[p.ExitPeerIdentifier] = true, true
@@ -118,10 +123,12 @@ func (m *Manager) locate(ctx context.Context) error {
 		exitPeers[c.PeerIdentifier] = true
 	}
 
-	remote := map[domain.PeerIdentifier]string{}
+	remote, here := map[domain.PeerIdentifier]string{}, map[domain.PeerIdentifier]bool{}
 	for id, node := range domain.PeerLocations(sessions, own, probePeers, exitPeers) {
 		if node != self {
 			remote[id] = node
+		} else {
+			here[id] = true
 		}
 	}
 	key := fmt.Sprint(remote) // fmt sorts map keys
@@ -130,12 +137,32 @@ func (m *Manager) locate(ctx context.Context) error {
 	if changed {
 		m.locations, m.locationsKey = remote, key
 	}
+	m.here, m.statsLeader = here, leader
 	m.locMu.Unlock()
 	if changed {
 		slog.Debug("routing: peer locations changed", "remote", len(remote))
 		m.Kick()
 	}
 	return nil
+}
+
+// WritesPeerStats reports whether this node writes the peer's PeerStatus and metrics and runs its ping checks: the
+// peer is located here, or nowhere and this node is the stats leader. See "Statistics" in docs/design/jumpers.md.
+func (m *Manager) WritesPeerStats(id domain.PeerIdentifier) bool {
+	m.locMu.Lock()
+	defer m.locMu.Unlock()
+	if _, remote := m.locations[id]; remote {
+		return false
+	}
+	return m.here[id] || m.statsLeader
+}
+
+// WritesInterfaceStats reports whether this node writes the interface statuses: it is the stats leader, the node
+// with the lowest id among those with a fresh heartbeat.
+func (m *Manager) WritesInterfaceStats() bool {
+	m.locMu.Lock()
+	defer m.locMu.Unlock()
+	return m.statsLeader
 }
 
 // ownSessions turns the kernel sessions with a handshake younger than the rekey timeout into rows of this node,

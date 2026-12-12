@@ -21,7 +21,7 @@ import (
 type HaService interface {
 	Register(ctx context.Context, token string, req ha.RegisterRequest) (*ha.RegisterResponse, error)
 	GetStatus(ctx context.Context) (*ha.Status, error)
-	Promote(ctx context.Context, nodeId, actor string) error
+	SetNode(ctx context.Context, nodeId, endpoint string, draining bool, actor string) error
 	CreateJoinToken(ctx context.Context, validFor time.Duration, uses int) (string, error)
 }
 
@@ -50,7 +50,7 @@ func (e HaEndpoint) RegisterRoutes(g *routegroup.Bundle) {
 	admin := g.Mount("/ha")
 	admin.Use(e.authenticator.LoggedIn(ScopeAdmin))
 	admin.HandleFunc("GET /status", e.handleStatusGet())
-	admin.HandleFunc("POST /promote/{id}", e.handlePromotePost())
+	admin.HandleFunc("PUT /nodes/{id}", e.handleNodePut())
 	admin.HandleFunc("POST /join-tokens", e.handleJoinTokenPost())
 }
 
@@ -75,22 +75,35 @@ func (e HaEndpoint) handleStatusGet() http.HandlerFunc {
 	}
 }
 
-// handlePromotePost makes a node the active one and updates DNS.
+type haNodeRequest struct {
+	Endpoint string `json:"Endpoint"` // host:port for plain clients' configs, "" = PublicIp:port
+	Draining bool   `json:"Draining"` // keeps serving, managed clients move away and pick it last
+}
+
+// handleNodePut sets the endpoint and the draining flag of a node.
 //
-// @ID ha_handlePromotePost
+// @ID ha_handleNodePut
 // @Tags HA
-// @Summary Promote a node to be the active node.
+// @Summary Set a node's endpoint and draining flag.
 // @Param id path string true "The node id"
+// @Param request body haNodeRequest true "Endpoint and Draining"
 // @Success 204 "No content"
-// @Router /ha/promote/{id} [post]
+// @Router /ha/nodes/{id} [put]
 // @Security BasicAuth
-func (e HaEndpoint) handlePromotePost() http.HandlerFunc {
+func (e HaEndpoint) handleNodePut() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var req haNodeRequest
+		if err := request.BodyJson(r, &req); err != nil {
+			respond.JSON(w, http.StatusBadRequest, models.Error{Code: http.StatusBadRequest, Message: err.Error()})
+			return
+		}
 		actor := string(domain.GetUserInfo(r.Context()).Id)
-		err := e.ha.Promote(r.Context(), request.Path(r, "id"), actor)
+		err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.Draining, actor)
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
 			respond.JSON(w, http.StatusNotFound, models.Error{Code: http.StatusNotFound, Message: err.Error()})
+		case errors.Is(err, domain.ErrInvalidData):
+			respond.JSON(w, http.StatusBadRequest, models.Error{Code: http.StatusBadRequest, Message: err.Error()})
 		case err != nil:
 			respond.JSON(w, http.StatusInternalServerError,
 				models.Error{Code: http.StatusInternalServerError, Message: err.Error()})

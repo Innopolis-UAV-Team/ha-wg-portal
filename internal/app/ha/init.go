@@ -149,7 +149,7 @@ func initNode(ctx context.Context, cfg *config.Config) error {
 		publicIp = ip
 	}
 
-	body, _ := json.Marshal(RegisterRequest{NodeId: cfg.Ha.NodeId, PublicIp: publicIp, Priority: cfg.Ha.Priority})
+	body, _ := json.Marshal(RegisterRequest{NodeId: cfg.Ha.NodeId, PublicIp: publicIp})
 	url := strings.TrimSuffix(cfg.Ha.OrchestratorUrl, "/") + "/api/v1/ha/register"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
@@ -182,7 +182,6 @@ func initNode(ctx context.Context, cfg *config.Config) error {
 			"role":      "node",
 			"node_id":   r.NodeId,
 			"public_ip": publicIp,
-			"priority":  cfg.Ha.Priority,
 			"data_dir":  dir,
 			"galera": map[string]any{
 				"cluster_name": r.ClusterName,

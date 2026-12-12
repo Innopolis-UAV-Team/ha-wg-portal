@@ -50,8 +50,18 @@ function Vscp($vm, [string[]]$src, $dst) {
     if ($LASTEXITCODE) { Fail "copy to $vm failed" }
 }
 function Vwin($cmd) { (& $vagrant winrm client-win -c $cmd 2>$null) -join "`n" }
-function Active { (Invoke-RestMethod "$api/ha/status" -Headers $auth).State.ActiveNodeId }
-function Dns { (Resolve-DnsName vpn.lab.test -Server 192.168.77.53 -DnsOnly -NoHostsFile -Type A).IPAddress -join ',' }
+function Api-Up { try { [bool](Invoke-RestMethod "$api/ha/status" -Headers $auth) } catch { $false } }
+function Node($id) { (Invoke-RestMethod "$api/ha/status" -Headers $auth).Nodes | Where-Object NodeId -eq $id }
+function Resolve-Lab($name) { (Resolve-DnsName $name -Server 192.168.77.53 -DnsOnly -NoHostsFile -Type A).IPAddress -join ',' }
+# the managed client's view: signed poll straight to the coordinator (never through the tunnel)
+function Poll { Vssh client-linux '/tmp/wgp-client poll --config /tmp/managed.conf' | ConvertFrom-Json }
+# policy.test through the node's DNS forwarder; a tunnel restart drops this link setting
+$policyDns = 'sudo resolvectl dns wg0 10.11.12.1; sudo resolvectl domain wg0 ''~policy.test'''
+# a plain client changes jumper by its endpoint name and a new session (what the managed client automates)
+function Move-Linux($name) {
+    Vssh client-linux ("sudo sed -i 's/^Endpoint = .*/Endpoint = ${name}:51820/' /etc/wireguard/wg0.conf && " +
+        "sudo resolvectl flush-caches && sudo systemctl restart wg-quick@wg0; $policyDns") | Out-Null
+}
 # flush-caches: every try looks the name up again (through the node's DNS forwarder for policy.test)
 function Egress-Linux($url = 'http://192.168.77.50:8080/') {
     (Vssh client-linux "sudo resolvectl flush-caches; curl -s --max-time 3 $url").Trim()
@@ -76,14 +86,14 @@ function V0($method, $path, $body) {
 function Set-Exit($name) {
     V0 PUT '/routing/exits/wg0/active' @{ PeerIdentifier = $(if ($name) { $exitId[$name] } else { '' }) } | Out-Null
 }
-function ExitCheck { (V0 GET '/ha/status').ExitCheck }
-function Assert-NoFailover($why) {
-    Start-Sleep -Seconds 40 # longer than fail_threshold (3) x probe interval (10s)
+# an exit is healthy while its wgp-client polls (fresh within 90s)
+function ExitHealthy($vm) { [bool]((V0 GET '/routing/exits')[0].Candidates | Where-Object PeerIdentifier -eq $exitId[$vm]).Healthy }
+function Assert-NodesHealthy($why) {
+    Start-Sleep -Seconds 25 # a few probe intervals (10s)
     $s = Invoke-RestMethod "$api/ha/status" -Headers $auth
-    if ($s.State.ActiveNodeId -ne 'node-a') { Fail "failover happened ($why)" }
     $sick = @($s.Nodes | Where-Object { -not $_.LastProbeOk } | ForEach-Object { $_.NodeId })
     if ($sick) { Fail "nodes unhealthy ($why): $($sick -join ', ')" }
-    Ok "no failover, all nodes healthy ($why)"
+    Ok "all nodes healthy ($why)"
 }
 function Egress-Win {
     (Vwin "(Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 http://192.168.77.50:8080/).Content").Trim()
@@ -113,7 +123,7 @@ if ($Rebuild -or -not (Test-Path "$here\.cache\fakes") -or -not (Test-Path "$her
 # what the VMs get instead of a synced folder (uploaded and unpacked to /repo, C:\repo)
 $tar = "$env:SystemRoot\System32\tar.exe"
 & $tar -czf "$here\.cache\bundle-linux.tgz" -C $repo deploy/ha test/ha-vagrant/provision test/ha-vagrant/Corefile `
-    test/ha-vagrant/policy.hosts test/ha-vagrant/orchestrator.override.yml test/ha-vagrant/node.override.yml `
+    test/ha-vagrant/policy.hosts test/ha-vagrant/lab.hosts test/ha-vagrant/orchestrator.override.yml test/ha-vagrant/node.override.yml `
     test/ha-vagrant/.cache/fakes test/ha-vagrant/.cache/wg-portal.tar.gz
 if ($LASTEXITCODE) { Fail 'bundling failed' }
 & $tar -czf "$here\.cache\bundle-win.tgz" -C $repo deploy/ha/clients
@@ -184,7 +194,7 @@ if ($Rebuild -and $existed) {
             "sudo docker compose $(($names | ForEach-Object { "-f $_" }) -join ' ') up -d >/dev/null 2>&1 && echo deployed")
         if ($out -notmatch 'deployed') { Fail "redeploy on $vm failed" }
         $t0 = (Get-Date).ToUniversalTime() # the new container is running from here on
-        if ($vm -eq 'orchestrator') { Wait-For 120 'orchestrator API answers' { [bool](Active) } }
+        if ($vm -eq 'orchestrator') { Wait-For 120 'orchestrator API answers' { Api-Up } }
         else {
             Wait-For 180 "$vm reports in after redeploy" {
                 $n = (Invoke-RestMethod "$api/ha/status" -Headers $auth).Nodes | Where-Object NodeId -eq $vm
@@ -194,6 +204,14 @@ if ($Rebuild -and $existed) {
     }
 }
 $clients = @('linux') + $(if ($NoWindows) { @() } else { @('win') })
+
+Log 'lab DNS: static per-jumper names a/b.lab.test, the legacy vpn.lab.test stays on node-a'
+Vscp infra @("$here\Corefile", "$here\lab.hosts") /tmp/
+Vssh infra ('cmp -s /tmp/Corefile /srv/dns/Corefile && cmp -s /tmp/lab.hosts /srv/dns/lab.hosts || ' +
+    '{ sudo cp /tmp/Corefile /tmp/lab.hosts /srv/dns/ && sudo docker restart coredns >/dev/null; }') | Out-Null
+Wait-For 30 'a.lab.test -> .11, b.lab.test -> .12, vpn.lab.test -> .11' {
+    (Resolve-Lab a.lab.test) -eq '192.168.77.11' -and (Resolve-Lab b.lab.test) -eq '192.168.77.12' -and
+    (Resolve-Lab vpn.lab.test) -eq '192.168.77.11' }
 
 Log 'reset routing from earlier runs: no active exit, no candidates, no lab lists'
 V0-Login
@@ -253,7 +271,7 @@ Log 'orchestrator MariaDB restart (like a host reboot: no ha-init): rejoins the 
 $galera = 'sudo docker exec wg-portal-mariadb-1 mariadb -uroot -plab-root-password -N -e "show status like ''wsrep_cluster_size''" 2>/dev/null | cut -f2'
 Vssh orchestrator 'sudo docker restart wg-portal-mariadb-1' | Out-Null
 Wait-For 120 'orchestrator back in a 3-member cluster' { (Vssh orchestrator $galera) -eq '3' }
-Wait-For 60 'orchestrator API answers again' { try { [bool](Active) } catch { $false } }
+Wait-For 60 'orchestrator API answers again' { Api-Up }
 
 Log 'node-a MariaDB restart while the orchestrator is down: node-a joined first, it must have learned node-b'
 Vssh orchestrator 'sudo docker stop wg-portal-mariadb-1' | Out-Null
@@ -261,7 +279,7 @@ Vssh node-a 'sudo docker restart wg-portal-mariadb-1' | Out-Null
 Wait-For 120 'node-a back in the cluster, through node-b' { (Vssh node-a $galera) -eq '2' }
 Vssh orchestrator 'sudo docker start wg-portal-mariadb-1' | Out-Null
 Wait-For 120 'orchestrator back, 3 members' { (Vssh orchestrator $galera) -eq '3' }
-Wait-For 60 'orchestrator API answers again' { try { [bool](Active) } catch { $false } }
+Wait-For 60 'orchestrator API answers again' { Api-Up }
 
 Log 'power loss at every site: all three MariaDB members killed at once, then started (pc.recovery + position recovery)'
 $dbHosts = 'orchestrator', 'node-a', 'node-b'
@@ -275,21 +293,15 @@ Ok "cluster state UUID kept ($uuid)"
 # a joiner must still be able to sync from this cluster (the old failure: SST from a zero-UUID donor)
 Vssh orchestrator 'sudo docker restart wg-portal-mariadb-1' | Out-Null
 Wait-For 120 'orchestrator rejoins after the power loss' { (Vssh orchestrator $galera) -eq '3' }
-Wait-For 60 'orchestrator API answers again' { try { [bool](Active) } catch { $false } }
+Wait-For 60 'orchestrator API answers again' { Api-Up }
 
-Log 'bootstrap: highest priority node active, DNS points at it, clients connect through it'
-# a repeated run starts from a clean state: no block, node-a active, client tunnels freshly resolved
+Log 'ALL JUMPERS ACTIVE: both nodes serve, no promotion; the linux client uses the legacy vpn.lab.test (node-a)'
+# a repeated run starts from a clean state: no block, client-linux on vpn.lab.test
 # raw PREROUTING: Docker DNATs the published port to the node's container, so INPUT never sees the traffic
 $unblock = 'while sudo iptables -t raw -D PREROUTING -p udp --dport 51820 -j DROP 2>/dev/null; do :; done'
 Vssh node-a $unblock | Out-Null
-if ((& { try { Active } catch { '' } }) -notin @('', 'node-a')) {
-    Invoke-RestMethod -Method Post "$api/ha/promote/node-a" -Headers $auth | Out-Null
-    Wait-For 30 'reset: vpn.lab.test -> 192.168.77.11' { (Dns) -eq '192.168.77.11' }
-    Vssh client-linux 'sudo systemctl restart wg-quick@wg0' | Out-Null
-    if ($clients -contains 'win') { Vwin 'Restart-Service -Name "WireGuardTunnel`$lab"' | Out-Null }
-}
-Wait-For 120 'node-a active' { (Active) -eq 'node-a' }
-Wait-For 60 'vpn.lab.test -> 192.168.77.11' { (Dns) -eq '192.168.77.11' }
+if ((Vssh client-linux 'grep ^Endpoint /etc/wireguard/wg0.conf') -notmatch 'vpn\.lab\.test') { Move-Linux 'vpn.lab.test' }
+Wait-For 120 'every node healthy' { -not @((Invoke-RestMethod "$api/ha/status" -Headers $auth).Nodes | Where-Object { -not $_.LastProbeOk }) }
 Wait-For 60 'linux client egress via node-a (real NAT)' { (Egress-Linux) -eq '192.168.77.11' }
 if ($clients -contains 'win') { Wait-For 120 'windows client egress via node-a' { (Egress-Win) -eq '192.168.77.11' } }
 
@@ -305,8 +317,10 @@ if (-not $linux2Id) {
 $conf2 = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($linux2Id))" -Headers $auth
 $ip2 = [regex]::Match($conf2, '(?m)^Address = ([0-9.]+)').Groups[1].Value
 $ip1 = (Vssh client-linux "sudo sed -n 's/^Address = \([0-9.]*\).*/\1/p' /etc/wireguard/wg0.conf").Trim()
-# pinned to node-b by IP: no DNS, no re-resolve
-[IO.File]::WriteAllText("$here\.cache\client-linux2.conf", ($conf2 -replace '(?m)^Endpoint = .*$', 'Endpoint = 192.168.77.12:51820'))
+# pinned to node-b by its own name (no re-resolve); lab DNS for ~lab.test is not persistent across reboots
+Vssh client-linux2 ('i=$(ip -o -4 addr show | awk ''/192\.168\.77\.102\//{print $2}''); ' +
+    'sudo resolvectl dns $i 192.168.77.53; sudo resolvectl domain $i ''~lab.test''') | Out-Null
+[IO.File]::WriteAllText("$here\.cache\client-linux2.conf", ($conf2 -replace '(?m)^Endpoint = .*$', 'Endpoint = b.lab.test:51820'))
 Vscp client-linux2 "$here\.cache\client-linux2.conf" /tmp/
 Vssh client-linux2 'sudo install -m 600 /tmp/client-linux2.conf /etc/wireguard/wg0.conf && sudo systemctl enable wg-quick@wg0 >/dev/null 2>&1; sudo systemctl restart wg-quick@wg0' | Out-Null
 $overlay = 'sudo nsenter -n -t $(sudo docker inspect -f {{.State.Pid}} wg-portal-net-1) ip route show table 1459617792'
@@ -323,13 +337,13 @@ function Move-Linux2($ip) {
     Vssh client-linux2 ("sudo sed -i 's/^Endpoint = .*/Endpoint = ${ip}:51820/' /etc/wireguard/wg0.conf && " +
         'sudo systemctl restart wg-quick@wg0 && ping -c1 -W2 10.11.12.1 >/dev/null') | Out-Null
 }
-Move-Linux2 '192.168.77.11'
+Move-Linux2 'a.lab.test'
 $moved = Get-Date
 Wait-For 30 'same jumper: client-linux <-> client-linux2 on node-a' { (Ping-From client-linux $ip2) -and (Ping-From client-linux2 $ip1) }
 Wait-For 60 'node-a: client-linux2 local again, node-b: routed to node-a' {
     (Vssh node-a $overlay) -notmatch "$([regex]::Escape($ip2)) dev wgm" -and (Vssh node-b $overlay) -match "$([regex]::Escape($ip2)) dev wgm1" }
 Ok ("location followed the move in {0:N0}s" -f ((Get-Date) - $moved).TotalSeconds)
-Move-Linux2 '192.168.77.12'
+Move-Linux2 'b.lab.test'
 Wait-For 60 'back on node-b: client-linux -> client-linux2 across the mesh' {
     (Vssh node-a $overlay) -match "$([regex]::Escape($ip2)) dev wgm2" -and (Ping-From client-linux $ip2) }
 
@@ -352,35 +366,46 @@ if (-not $SkipHa) {
     Wait-For 90 '/ha/status: node-a has connected peers' {
         ((V0 GET '/ha/status').Nodes | Where-Object NodeId -eq 'node-a').ConnectedPeers -ge 1 }
 
-    Log 'FAILOVER: node-a gets blacklisted (it drops all incoming WireGuard traffic)'
+    Log 'BLACKLISTED JUMPER: node-a drops all incoming WireGuard traffic; no promotion, node-b unaffected'
     # blocked on the node itself: a Windows Firewall rule on the client does not stop WireGuard for Windows
     Vssh node-a 'sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -j DROP' | Out-Null
+    Wait-For 120 'node-a probe fails, node-b healthy' { (-not (Node node-a).LastProbeOk) -and (Node node-b).LastProbeOk }
+    Wait-For 60 'poll: node-a unhealthy for managed clients' { -not ((Poll).Jumpers | Where-Object NodeId -eq 'node-a').Healthy }
+    if ((Resolve-Lab vpn.lab.test) -ne '192.168.77.11') { Fail 'vpn.lab.test changed: nothing may update DNS any more' }
+    Wait-For 30 'client-linux2 on node-b unaffected' { Ping-From client-linux2 10.11.12.1 }
     $start = Get-Date
-    Wait-For 120 'node-b promoted' { (Active) -eq 'node-b' }
-    Wait-For 60 'vpn.lab.test -> 192.168.77.12' { (Dns) -eq '192.168.77.12' }
-    # no help from the script: only the systemd timer / scheduled task re-resolve the clients
-    Wait-For 300 'linux client follows (systemd timer)' { (Egress-Linux) -eq '192.168.77.12' }
-    Ok ("linux client switched {0:N0}s after blacklisting" -f ((Get-Date) - $start).TotalSeconds)
-    if ($clients -contains 'win') {
-        Wait-For 420 'windows client follows (scheduled task)' { (Egress-Win) -eq '192.168.77.12' }
-        Ok ("windows client switched {0:N0}s after blacklisting" -f ((Get-Date) - $start).TotalSeconds)
-    }
+    Move-Linux 'b.lab.test'
+    Wait-For 60 'linux client moved to b.lab.test: egress via node-b' { (Egress-Linux) -eq '192.168.77.12' }
+    Ok ("linux client served by node-b {0:N0}s after switching its endpoint" -f ((Get-Date) - $start).TotalSeconds)
+    Wait-For 30 'client-linux <-> client-linux2, both on node-b' { (Ping-From client-linux $ip2) -and (Ping-From client-linux2 $ip1) }
 
-    Log 'unblock, no automatic fail-back, manual promote back to node-a'
+    Log 'unblock: node-a recovers by itself, nothing to revert'
     Vssh node-a $unblock | Out-Null
-    Start-Sleep -Seconds 30
-    if ((Active) -ne 'node-b') { Fail 'automatic fail-back happened' }
-    Ok 'node-b stays active'
-    Invoke-RestMethod -Method Post "$api/ha/promote/node-a" -Headers $auth | Out-Null
-    Wait-For 30 'vpn.lab.test -> 192.168.77.11' { (Dns) -eq '192.168.77.11' }
+    Wait-For 60 'node-a probe ok again' { (Node node-a).LastProbeOk }
+    Move-Linux 'vpn.lab.test'
+    Wait-For 60 'linux client back on node-a' { (Egress-Linux) -eq '192.168.77.11' }
+
+    Log 'DRAIN: node-a draining with its own endpoint name; it keeps serving, only a draining node can be removed'
+    $put = @{ Method = 'Put'; Headers = $auth; ContentType = 'application/json' }
+    Invoke-RestMethod @put "$api/ha/nodes/node-a" -Body '{"Endpoint":"a.lab.test:51820","Draining":true}' | Out-Null
+    $na = Node node-a
+    if (-not $na.Draining -or $na.Endpoint -ne 'a.lab.test:51820') { Fail "node-a: Draining=$($na.Draining) Endpoint=$($na.Endpoint)" }
+    if (-not ((Poll).Jumpers | Where-Object NodeId -eq 'node-a').Draining) { Fail 'poll: node-a not reported as draining' }
+    Ok 'node-a draining, endpoint a.lab.test:51820, reported in the poll'
+    if ((Egress-Linux) -ne '192.168.77.11') { Fail 'the draining node-a stopped serving' }
+    Ok 'node-a still serves its clients'
+    $code = try { V0 DELETE '/ha/nodes/node-b' | Out-Null; 200 } catch { [int]$_.Exception.Response.StatusCode }
+    if ($code -ne 400) { Fail "removing node-b (not draining) answered $code, expected 400" }
+    Ok 'removing a node that is not draining: 400'
+    Invoke-RestMethod @put "$api/ha/nodes/node-a" -Body '{"Endpoint":"","Draining":false}' | Out-Null
+    if ((Node node-a).Draining) { Fail 'node-a still draining' }
+    Ok 'node-a undrained'
 }
 
 Log 'ROUTING: exit nodes, bypass and blackhole lists (linux client; the lab nodes reconcile every 5s)'
 # every node is hot, so a client still on node-b keeps a fresh handshake there: restart it only then.
 # The exits run wgp-client with a tunnel to every node, they need no re-resolve.
 if ((Egress-Linux) -ne '192.168.77.11') { Vssh client-linux 'sudo systemctl restart wg-quick@wg0' | Out-Null }
-# policy.test through the node's DNS forwarder; a tunnel restart drops this link setting
-$policyDns = 'sudo resolvectl dns wg0 10.11.12.1; sudo resolvectl domain wg0 ''~policy.test'''
 Vssh client-linux $policyDns | Out-Null
 Wait-For 90 'no exit: linux client egress via node-a' { (Egress-Linux) -eq '192.168.77.11' }
 
@@ -401,8 +426,8 @@ foreach ($vm in 'exit-a', 'exit-b') {
     Wait-For 60 "linux client pings $vm's tunnel IP (overlay -> wgx -> connmark reply)" {
         (Vssh client-linux "ping -c1 -W2 $($exitTunnelIp[$vm]) >/dev/null && echo up") -eq 'up' }
 }
-Wait-For 60 'exit check ok, expecting 192.168.77.20' { $c = ExitCheck; $c.Ok -eq $true -and $c.ExpectedIp -eq '192.168.77.20' }
-Assert-NoFailover 'the node probes skip the exit'
+Wait-For 60 'exit-a healthy (polling)' { ExitHealthy 'exit-a' }
+Assert-NodesHealthy 'the node probes skip the exit'
 
 Set-Exit 'exit-b'
 Wait-For 90 'exit-b default: egress 192.168.77.21' { (Egress-Linux) -eq '192.168.77.21' }
@@ -442,39 +467,32 @@ V0 PUT "/routing/lists/$blockId" $block | Out-Null
 Wait-For 120 'blackhole list disabled: blocked.policy.test via exit-a' {
     (Egress-Linux 'http://blocked.policy.test:8080/') -eq '192.168.77.20' }
 
-Log 'exit-a goes down: the default falls back to exit-b, the exit check fails, no failover'
+Log 'exit-a goes down: the default falls back to exit-b, exit-a reported unhealthy, the nodes stay healthy'
 Vssh exit-a 'sudo systemctl stop wgp-client' | Out-Null
 # usable = a wgx handshake younger than 180s
 Wait-For 300 'fallback: egress via exit-b' { (Egress-Linux) -eq '192.168.77.21' }
-Wait-For 60 'exit check not ok' { (ExitCheck).Ok -eq $false }
-Assert-NoFailover 'exit-a down'
+Wait-For 120 'exit-a unhealthy (no poll for 90s)' { -not (ExitHealthy 'exit-a') }
+Assert-NodesHealthy 'exit-a down'
 
 Log 'both exits down: plain clients fail closed'
 Vssh exit-b 'sudo systemctl stop wgp-client' | Out-Null
 Wait-For 300 'no usable exit: traffic rejected, not leaking via node-a' { Rejected-Linux 'http://192.168.77.50:8080/' }
 foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start wgp-client' | Out-Null }
 Wait-For 120 'exits back: egress via exit-a' { (Egress-Linux) -eq '192.168.77.20' }
-Wait-For 60 'exit check ok' { (ExitCheck).Ok -eq $true }
+Wait-For 90 'exit-a healthy again' { ExitHealthy 'exit-a' }
 
-Log 'ROUTING FAILOVER: node-a blacklisted while exit-a is active (no deadlock)'
+Log 'JUMPER SWITCH WITH AN EXIT: node-a blacklisted while exit-a is the default; the client moves to node-b, keeps exit-a'
 Vssh node-a 'sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -j DROP' | Out-Null
-$start = Get-Date
-Wait-For 120 'node-b promoted' { (Active) -eq 'node-b' }
-$promoted = ((Get-Date) - $start).TotalSeconds
-Wait-For 60 'vpn.lab.test -> 192.168.77.12' { (Dns) -eq '192.168.77.12' }
-# only the client re-resolves (its timer, no help from the script): exit-a has a tunnel to node-b already
-Wait-For 300 'linux client egress via node-b and exit-a' { (Egress-Linux) -eq '192.168.77.20' }
-Ok ("node-b promoted after {0:N0}s, client egress through exit-a again {1:N0}s after blacklisting" -f `
-        $promoted, ((Get-Date) - $start).TotalSeconds)
-Wait-For 60 'exit check ok through node-b' { (ExitCheck).Ok -eq $true }
+Move-Linux 'b.lab.test'
+# exit-a already has a tunnel to every jumper: no exit-side change needed
+Wait-For 120 'linux client egress via node-b and exit-a' {
+    (Egress-Linux) -eq '192.168.77.20' -and (Vssh client-linux 'sudo wg show wg0 endpoints') -match '192\.168\.77\.12:' }
+if (-not (ExitHealthy 'exit-a')) { Fail 'exit-a unhealthy after the jumper switch' }
+Ok 'exit-a still healthy'
 
-Log 'unblock and promote node-a back; tunnels restarted for the next run'
+Log 'unblock; the linux client back on vpn.lab.test for the next run'
 Vssh node-a $unblock | Out-Null
-Invoke-RestMethod -Method Post "$api/ha/promote/node-a" -Headers $auth | Out-Null
-Wait-For 30 'vpn.lab.test -> 192.168.77.11' { (Dns) -eq '192.168.77.11' }
-# flush first: resolved may still cache node-b (TTL 10s), and a standby still accepts handshakes
-Vssh client-linux 'sudo resolvectl flush-caches; sudo systemctl restart wg-quick@wg0' | Out-Null
-Vssh client-linux $policyDns | Out-Null
+Move-Linux 'vpn.lab.test'
 Wait-For 90 'linux client egress through exit-a' { (Egress-Linux) -eq '192.168.77.20' }
 
 Log 'DETECTED DEFAULT ROUTE: a peer with 0.0.0.0/0 from before exit nodes (ignored by HA nodes), then adopted'

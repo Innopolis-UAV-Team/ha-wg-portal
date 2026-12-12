@@ -9,14 +9,14 @@ import (
 type HaNode struct {
 	NodeId           string     `json:"NodeId"`
 	PublicIp         string     `json:"PublicIp"`
-	Priority         int        `json:"Priority"`
+	Endpoint         string     `json:"Endpoint"` // effective: the admin's, else PublicIp:port
+	Draining         bool       `json:"Draining"`
 	RegisteredAt     time.Time  `json:"RegisteredAt"`
 	LastHeartbeat    *time.Time `json:"LastHeartbeat"`
 	LastProbeAt      *time.Time `json:"LastProbeAt"`
 	LastProbeOk      bool       `json:"LastProbeOk"`
 	LastProbeResult  string     `json:"LastProbeResult"`
 	ConsecutiveFails int        `json:"ConsecutiveFails"`
-	IsActive         bool       `json:"IsActive"`
 	ConnectedPeers   int        `json:"ConnectedPeers"` // fresh sessions seen by this node, HA probe peers excluded
 }
 
@@ -30,22 +30,15 @@ type HaJoinToken struct {
 
 // HaStatus never contains the cluster CA.
 type HaStatus struct {
-	Role         string        `json:"Role"`
-	ActiveNodeId string        `json:"ActiveNodeId"`
-	ExitCheck    HaExitCheck   `json:"ExitCheck"`
-	ChangedAt    time.Time     `json:"ChangedAt"`
-	ChangedBy    string        `json:"ChangedBy"`
-	Nodes        []HaNode      `json:"Nodes"`
-	JoinTokens   []HaJoinToken `json:"JoinTokens"`
+	Role       string        `json:"Role"`
+	Nodes      []HaNode      `json:"Nodes"`
+	JoinTokens []HaJoinToken `json:"JoinTokens"`
 }
 
-// HaExitCheck is the informational probe of the active exit node through the active node. All fields are
-// empty while no exit is active.
-type HaExitCheck struct {
-	At         *time.Time `json:"At"`
-	Ok         bool       `json:"Ok"`
-	Result     string     `json:"Result"`
-	ExpectedIp string     `json:"ExpectedIp"`
+// HaNodeRequest is the body of PUT /ha/nodes/{id}.
+type HaNodeRequest struct {
+	Endpoint string `json:"Endpoint"` // host:port, "" = PublicIp:port
+	Draining bool   `json:"Draining"`
 }
 
 type HaJoinTokenRequest struct {
@@ -59,18 +52,12 @@ type HaJoinTokenResponse struct {
 
 func NewHaStatus(
 	role string,
-	state domain.HaState,
 	nodes []domain.HaNode,
 	tokens []domain.HaJoinToken,
 	connectedPeers map[string]int,
 ) HaStatus {
 	s := HaStatus{
-		Role:         role,
-		ActiveNodeId: state.ActiveNodeId,
-		ExitCheck: HaExitCheck{At: state.ExitCheckAt, Ok: state.ExitCheckOk, Result: state.ExitCheckResult,
-			ExpectedIp: state.ExitCheckExpectedIp},
-		ChangedAt:  state.ChangedAt,
-		ChangedBy:  state.ChangedBy,
+		Role:       role,
 		Nodes:      make([]HaNode, len(nodes)),
 		JoinTokens: make([]HaJoinToken, len(tokens)),
 	}
@@ -78,14 +65,14 @@ func NewHaStatus(
 		s.Nodes[i] = HaNode{
 			NodeId:           n.NodeId,
 			PublicIp:         n.PublicIp,
-			Priority:         n.Priority,
+			Endpoint:         n.Endpoint,
+			Draining:         n.Draining,
 			RegisteredAt:     n.RegisteredAt,
 			LastHeartbeat:    n.LastHeartbeat,
 			LastProbeAt:      n.LastProbeAt,
 			LastProbeOk:      n.LastProbeOk,
 			LastProbeResult:  n.LastProbeResult,
 			ConsecutiveFails: n.ConsecutiveFails,
-			IsActive:         n.NodeId == state.ActiveNodeId,
 			ConnectedPeers:   connectedPeers[n.NodeId],
 		}
 	}

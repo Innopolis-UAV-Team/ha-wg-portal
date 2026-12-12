@@ -60,7 +60,7 @@ func TestClientApi(t *testing.T) {
 	require.NoError(t, repo.ReplaceExitCandidates(ctx, "wg0",
 		[]domain.ExitCandidate{{InterfaceIdentifier: "wg0", PeerIdentifier: exitId, Slot: 3}}))
 	require.NoError(t, repo.SaveHaNode(ctx, &domain.HaNode{NodeId: "node-a", PublicIp: "203.0.113.10",
-		LastProbeOk: true}))
+		LastProbeOk: true, Endpoint: "a.vpn.example.com:51821", Draining: true}))
 	idx, err := repo.AllocateHaNodeMeshIndex(ctx, "node-a")
 	require.NoError(t, err)
 	assert.Equal(t, 1, idx)
@@ -84,7 +84,7 @@ func TestClientApi(t *testing.T) {
 	assert.Equal(t, &clientapi.PollResponse{
 		Mode: clientapi.ModeClient,
 		Jumpers: []clientapi.Jumper{{NodeId: "node-a", MeshIndex: 1, Ip: "203.0.113.10", Port: 51821,
-			Healthy: true}},
+			Healthy: true, Draining: true}}, // the IP, never the Endpoint name
 		Exits:           []clientapi.Exit{{PeerId: string(exitId), Name: "10.11.12.20/32", TunnelIp: "10.11.12.20"}},
 		PreferredJumper: "node-a",
 		Mtu:             1380,

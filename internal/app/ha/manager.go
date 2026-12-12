@@ -11,11 +11,9 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -36,6 +34,7 @@ type Repo interface {
 	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string) error
 	AllocateHaNodeMeshIndex(ctx context.Context, id string) (int, error)
 	UpdateHaNodeProbe(ctx context.Context, id string, ok bool, result string, at time.Time) error
+	UpdateHaNodeSettings(ctx context.Context, id, endpoint string, draining bool) error
 	DeleteHaNode(ctx context.Context, id string) error
 	GetHaJoinTokens(ctx context.Context) ([]domain.HaJoinToken, error)
 	SaveHaJoinToken(ctx context.Context, token *domain.HaJoinToken) error
@@ -59,49 +58,31 @@ type Repo interface {
 type PeerCreator interface {
 	PreparePeer(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Peer, error)
 	CreatePeer(ctx context.Context, peer *domain.Peer) (*domain.Peer, error)
-}
-
-// ExitResolver returns the default exit of an interface, nil if it has none.
-type ExitResolver interface {
-	ActiveExit(ctx context.Context, id domain.InterfaceIdentifier) (*domain.ExitCandidate, error)
+	DeletePeer(ctx context.Context, id domain.PeerIdentifier) error
 }
 
 // endregion dependencies
 
-const (
-	probePeerName     = "ha-probe (used by the HA orchestrator, do not delete)"
-	exitProbePeerName = "ha-probe-exit (used by the HA orchestrator, do not delete)"
-)
+const probePeerName = "ha-probe (used by the HA orchestrator, do not delete)"
 
 type Manager struct {
 	cfg   *config.Config
 	repo  Repo
 	peers PeerCreator
-	exits ExitResolver
-	dns   DnsUpdater
 	probe Prober
 	now   func() time.Time
 
-	active    atomic.Bool // node role: this node is the active one
-	meshIndex int         // node role: allocated on the first heartbeat that reaches the DB
-	meshKey   string      // node role: private key of the wgm links, <ha.data_dir>/mesh.key
+	meshIndex int    // node role: allocated on the first heartbeat that reaches the DB
+	meshKey   string // node role: private key of the wgm links, <ha.data_dir>/mesh.key
 	meshPub   string
-	promoteMu sync.Mutex
 }
 
-func NewManager(cfg *config.Config, repo Repo, peers PeerCreator, exits ExitResolver) *Manager {
-	m := &Manager{cfg: cfg, repo: repo, peers: peers, exits: exits, probe: WireGuardProbe, now: time.Now}
-	if cfg.Ha.Dns.RegRu.Zone != "" {
-		m.dns = NewRegRuDns(cfg.Ha.Dns.RegRu)
-	}
-	return m
+func NewManager(cfg *config.Config, repo Repo, peers PeerCreator) *Manager {
+	return &Manager{cfg: cfg, repo: repo, peers: peers, probe: WireGuardProbe, now: time.Now}
 }
 
 // MeshPrivateKey returns the node's mesh private key, empty before StartBackgroundJobs and on other roles.
 func (m *Manager) MeshPrivateKey() string { return m.meshKey }
-
-// IsActiveNode is used to gate the statistics collector on nodes.
-func (m *Manager) IsActiveNode() bool { return m.active.Load() }
 
 // StartBackgroundJobs starts the role specific loops. Standalone instances only get the coordinator key.
 func (m *Manager) StartBackgroundJobs(ctx context.Context) {
@@ -123,7 +104,7 @@ func (m *Manager) StartBackgroundJobs(ctx context.Context) {
 		if err := m.ensureCaInDb(ctx); err != nil {
 			slog.Error("ha: failed to store cluster CA in database", "error", err)
 		}
-		go m.every(ctx, m.cfg.Ha.ProbeInterval, m.probeAndFailover)
+		go m.every(ctx, m.cfg.Ha.ProbeInterval, m.probeNodes)
 	}
 }
 
@@ -156,14 +137,6 @@ func (m *Manager) heartbeat(ctx context.Context) {
 		}
 	}
 	m.refreshMembers(ctx)
-	state, err := m.repo.GetHaState(ctx)
-	if err != nil {
-		return // keep the last known role while the DB is unavailable
-	}
-	isActive := state.ActiveNodeId == m.cfg.Ha.NodeId
-	if m.active.Swap(isActive) != isActive {
-		slog.Info("ha: node role changed", "node", m.cfg.Ha.NodeId, "active", isActive)
-	}
 }
 
 // refreshMembers adds nodes that joined after this one to its members file and galera.cnf. Galera reads
@@ -219,7 +192,9 @@ func (m *Manager) ensureCaInDb(ctx context.Context) error {
 	})
 }
 
-func (m *Manager) probeAndFailover(ctx context.Context) {
+// probeNodes records which jumpers the coordinator reaches. It is information only (the HA page and the poll's
+// Healthy), every jumper serves clients all the time.
+func (m *Manager) probeNodes(ctx context.Context) {
 	if err := m.ensureProbePeers(ctx); err != nil {
 		slog.Warn("ha: failed to create probe peers", "error", err)
 	}
@@ -228,15 +203,10 @@ func (m *Manager) probeAndFailover(ctx context.Context) {
 		slog.Warn("ha: failed to load nodes", "error", err)
 		return
 	}
-	state, err := m.repo.GetHaState(ctx)
-	if err != nil {
-		slog.Warn("ha: failed to load state", "error", err)
-		return
-	}
-	target, _, err := m.probeTarget(ctx, func(p domain.HaProbePeer) domain.PeerIdentifier { return p.PeerIdentifier })
+	target, err := m.probeTarget(ctx)
 	if err != nil {
 		slog.Debug("ha: probing disabled", "reason", err)
-		return // without an interface there is nothing to fail over
+		return
 	}
 
 	var wg sync.WaitGroup
@@ -244,85 +214,18 @@ func (m *Manager) probeAndFailover(ctx context.Context) {
 		wg.Add(1)
 		go func(node domain.HaNode) {
 			defer wg.Done()
-			ok, result := m.probeVia(ctx, target, node.PublicIp, state.ExpectedEgressIp(node))
+			ok, result := m.probeVia(ctx, target, node.PublicIp)
 			if err := m.repo.UpdateHaNodeProbe(ctx, node.NodeId, ok, result, m.now()); err != nil {
 				slog.Warn("ha: failed to store probe result", "node", node.NodeId, "error", err)
 			}
 		}(node)
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		m.checkExit(ctx, *state, nodes)
-	}()
 	wg.Wait()
-
-	if !m.cfg.Ha.AutoFailover {
-		return
-	}
-	// decide on fresh state under the promote lock, so a manual promotion during the probes is never reverted
-	m.promoteMu.Lock()
-	defer m.promoteMu.Unlock()
-	if nodes, err = m.repo.GetHaNodes(ctx); err != nil {
-		return
-	}
-	if state, err = m.repo.GetHaState(ctx); err != nil {
-		return
-	}
-	if next, reason := decideFailover(*state, nodes, m.now(), m.cfg.Ha); next != "" {
-		slog.Warn("ha: automatic failover", "from", state.ActiveNodeId, "to", next, "reason", reason)
-		if err := m.promoteLocked(ctx, next, "auto: "+reason); err != nil {
-			slog.Error("ha: automatic failover failed", "to", next, "error", err)
-		}
-	}
 }
 
-// checkExit probes through the active node with the exit probe peer, expecting the default exit's EgressIp.
-// It is informational only and never triggers a failover. shortcut: only the first server interface with
-// probe peers is checked, like the node probe; check every interface when multi-interface HA is needed.
-func (m *Manager) checkExit(ctx context.Context, state domain.HaState, nodes []domain.HaNode) {
-	var active *domain.HaNode
-	for i := range nodes {
-		if nodes[i].NodeId == state.ActiveNodeId {
-			active = &nodes[i]
-		}
-	}
-	var exit *domain.ExitCandidate
-	target, ifaceId, err := m.probeTarget(ctx,
-		func(p domain.HaProbePeer) domain.PeerIdentifier { return p.ExitPeerIdentifier })
-	if err == nil && m.exits != nil {
-		exit, err = m.exits.ActiveExit(ctx, ifaceId)
-	}
-	if err != nil || exit == nil || active == nil {
-		if state.ExitCheckAt == nil && state.ExitCheckExpectedIp == "" {
-			return // already cleared
-		}
-		err = m.repo.SaveHaState(ctx, func(s *domain.HaState) error {
-			s.ExitCheckAt, s.ExitCheckOk, s.ExitCheckResult, s.ExitCheckExpectedIp = nil, false, "", ""
-			return nil
-		})
-		if err != nil {
-			slog.Warn("ha: failed to clear exit check", "error", err)
-		}
-		return
-	}
-
-	ok, result := m.probeVia(ctx, target, active.PublicIp, exit.EgressIp)
-	if !ok {
-		slog.Warn("ha: exit check failed", "exit", exit.PeerIdentifier, "via", active.NodeId, "result", result)
-	}
-	now := m.now()
-	err = m.repo.SaveHaState(ctx, func(s *domain.HaState) error {
-		s.ExitCheckAt, s.ExitCheckOk, s.ExitCheckResult, s.ExitCheckExpectedIp = &now, ok, result, exit.EgressIp
-		return nil
-	})
-	if err != nil {
-		slog.Warn("ha: failed to store exit check", "error", err)
-	}
-}
-
-// probeVia requests the probe URL through the node at nodeIp and compares the egress IP with expected.
-func (m *Manager) probeVia(ctx context.Context, target ProbeTarget, nodeIp, expected string) (bool, string) {
+// probeVia requests the probe URL through the node at nodeIp and expects the node's own IP as egress: the probe
+// peer never uses an exit (rule 5210).
+func (m *Manager) probeVia(ctx context.Context, target ProbeTarget, nodeIp string) (bool, string) {
 	target.Endpoint = net.JoinHostPort(nodeIp, target.Endpoint)
 	ctx, cancel := context.WithTimeout(ctx, m.cfg.Ha.ProbeTimeout)
 	defer cancel()
@@ -330,8 +233,8 @@ func (m *Manager) probeVia(ctx context.Context, target ProbeTarget, nodeIp, expe
 	switch {
 	case err != nil:
 		return false, err.Error()
-	case got != expected:
-		return false, fmt.Sprintf("egress %s, expected %s", got, expected)
+	case got != nodeIp:
+		return false, fmt.Sprintf("egress %s, expected %s", got, nodeIp)
 	default:
 		return true, got
 	}
@@ -339,25 +242,21 @@ func (m *Manager) probeVia(ctx context.Context, target ProbeTarget, nodeIp, expe
 
 // probeTarget builds the probe parameters from the first server interface that has the picked probe peer.
 // Endpoint only holds the listen port, probeVia prefixes the node IP.
-func (m *Manager) probeTarget(ctx context.Context, pick func(domain.HaProbePeer) domain.PeerIdentifier) (
-	ProbeTarget,
-	domain.InterfaceIdentifier,
-	error,
-) {
+func (m *Manager) probeTarget(ctx context.Context) (ProbeTarget, error) {
 	probes, err := m.repo.GetHaProbePeers(ctx)
 	if err != nil {
-		return ProbeTarget{}, "", err
+		return ProbeTarget{}, err
 	}
 	interfaces, err := m.repo.GetAllInterfaces(ctx)
 	if err != nil {
-		return ProbeTarget{}, "", err
+		return ProbeTarget{}, err
 	}
 	for _, probe := range probes {
 		for _, iface := range interfaces {
-			if iface.Identifier != probe.InterfaceIdentifier || iface.IsDisabled() || pick(probe) == "" {
+			if iface.Identifier != probe.InterfaceIdentifier || iface.IsDisabled() || probe.PeerIdentifier == "" {
 				continue
 			}
-			peer, err := m.repo.GetPeer(ctx, pick(probe))
+			peer, err := m.repo.GetPeer(ctx, probe.PeerIdentifier)
 			if err != nil || len(peer.Interface.Addresses) == 0 {
 				continue
 			}
@@ -372,10 +271,10 @@ func (m *Manager) probeTarget(ctx context.Context, pick func(domain.HaProbePeer)
 				PresharedKey:    peer.PresharedKey,
 				ClientAddress:   addr,
 				ProbeUrl:        m.cfg.Ha.ProbeUrl,
-			}, iface.Identifier, nil
+			}, nil
 		}
 	}
-	return ProbeTarget{}, "", errors.New("no enabled server interface with a probe peer")
+	return ProbeTarget{}, errors.New("no enabled server interface with a probe peer")
 }
 
 // probePort is the port clients connect to: the one in the peers' default endpoint, which differs from the
@@ -387,8 +286,8 @@ func probePort(iface domain.Interface) string {
 	return strconv.Itoa(iface.ListenPort)
 }
 
-// ensureProbePeers creates the node probe peer and the exit probe peer for every server interface that
-// misses one.
+// ensureProbePeers creates the node probe peer for every server interface that misses one, and deletes the probe
+// peer of the removed exit check.
 func (m *Manager) ensureProbePeers(ctx context.Context) error {
 	probes, err := m.repo.GetHaProbePeers(ctx)
 	if err != nil {
@@ -409,18 +308,21 @@ func (m *Manager) ensureProbePeers(ctx context.Context) error {
 		probe := byIface[iface.Identifier]
 		probe.InterfaceIdentifier = iface.Identifier
 		changed := false
-		for _, p := range []struct {
-			id   *domain.PeerIdentifier
-			name string
-		}{{&probe.PeerIdentifier, probePeerName}, {&probe.ExitPeerIdentifier, exitProbePeerName}} {
-			missing, err := m.peerMissing(ctx, *p.id)
-			if err != nil {
-				return err // a DB error must not create duplicate probe peers
+		if probe.ExitPeerIdentifier != "" {
+			err := m.peers.DeletePeer(ctx, probe.ExitPeerIdentifier)
+			if err != nil && !errors.Is(err, domain.ErrNotFound) {
+				return fmt.Errorf("delete exit probe peer %s: %w", probe.ExitPeerIdentifier, err)
 			}
-			if !missing {
-				continue
-			}
-			if *p.id, err = m.createProbePeer(ctx, iface.Identifier, p.name); err != nil {
+			slog.Info("ha: deleted the exit check probe peer", "interface", iface.Identifier,
+				"peer", probe.ExitPeerIdentifier)
+			probe.ExitPeerIdentifier, changed = "", true
+		}
+		missing, err := m.peerMissing(ctx, probe.PeerIdentifier)
+		if err != nil {
+			return err // a DB error must not create duplicate probe peers
+		}
+		if missing {
+			if probe.PeerIdentifier, err = m.createProbePeer(ctx, iface.Identifier, probePeerName); err != nil {
 				return err
 			}
 			changed = true
@@ -464,78 +366,13 @@ func (m *Manager) createProbePeer(ctx context.Context, id domain.InterfaceIdenti
 	return peer.Identifier, nil
 }
 
-// Promote makes nodeId the active node: DNS first, so a failed DNS update leaves the state unchanged
-// and the next automatic run retries.
-func (m *Manager) Promote(ctx context.Context, nodeId, actor string) error {
-	m.promoteMu.Lock()
-	defer m.promoteMu.Unlock()
-	return m.promoteLocked(ctx, nodeId, actor)
-}
-
-func (m *Manager) promoteLocked(ctx context.Context, nodeId, actor string) error {
-	node, err := m.repo.GetHaNode(ctx, nodeId)
-	if err != nil {
-		return fmt.Errorf("node %s: %w", nodeId, err)
-	}
-	nodes, err := m.repo.GetHaNodes(ctx)
-	if err != nil {
-		return err
-	}
-	var oldIps []string
-	for _, n := range nodes {
-		if n.NodeId != nodeId {
-			oldIps = append(oldIps, n.PublicIp)
-		}
-	}
-
-	if m.dns != nil {
-		err := m.dns.SetA(ctx, node.PublicIp, oldIps)
-		var partial *PartialDnsError
-		switch {
-		case errors.As(err, &partial):
-			slog.Warn("ha: new A record added, but old records remain", "error", err)
-		case err != nil:
-			return fmt.Errorf("dns update: %w", err)
-		}
-	}
-
-	var previous string
-	err = m.repo.SaveHaState(ctx, func(s *domain.HaState) error {
-		previous = s.ActiveNodeId
-		s.ActiveNodeId = nodeId
-		s.ChangedAt = m.now()
-		s.ChangedBy = actor
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("save state: %w", err)
-	}
-
-	if m.cfg.Ha.OnPromote != "" {
-		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", m.cfg.Ha.OnPromote)
-		cmd.Env = append(os.Environ(), "NODE_ID="+nodeId, "NODE_IP="+node.PublicIp, "PREVIOUS_NODE_ID="+previous)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			slog.Error("ha: on_promote hook failed", "error", err, "output", string(out))
-		}
-	}
-
-	_ = m.repo.SaveAuditEntry(ctx, &domain.AuditEntry{
-		CreatedAt:   m.now(),
-		ContextUser: actor,
-		Severity:    domain.AuditSeverityLevelHigh,
-		Origin:      "ha",
-		Message:     fmt.Sprintf("HA: promoted node %s (%s), previous active: %q", nodeId, node.PublicIp, previous),
-	})
-	slog.Info("ha: node promoted", "node", nodeId, "ip", node.PublicIp, "previous", previous, "by", actor)
-	return nil
-}
-
 // endregion orchestrator
 
 // region admin api
 
 type Status struct {
-	State  domain.HaState
+	State domain.HaState
+	// Nodes carry their effective Endpoint: the admin's, else PublicIp:<port of the first server interface>.
 	Nodes  []domain.HaNode
 	Tokens []domain.HaJoinToken
 	// ConnectedPeers counts the fresh, connected sessions per node id, HA probe peers excluded.
@@ -559,7 +396,44 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 	if err != nil {
 		return nil, err
 	}
+	interfaces, err := m.repo.GetAllInterfaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, iface := range interfaces {
+		if iface.Type == domain.InterfaceTypeServer && !iface.IsDisabled() {
+			port, _ := strconv.Atoi(probePort(iface))
+			for i := range nodes {
+				nodes[i].Endpoint = nodes[i].EffectiveEndpoint(port)
+			}
+			break
+		}
+	}
 	return &Status{State: *state, Nodes: nodes, Tokens: tokens, ConnectedPeers: connected}, nil
+}
+
+// SetNode sets the endpoint ("" = PublicIp:<port>) and the draining flag of a node.
+func (m *Manager) SetNode(ctx context.Context, nodeId, endpoint string, draining bool, actor string) error {
+	if endpoint != "" {
+		host, port, err := net.SplitHostPort(endpoint)
+		if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p < 1 || p > 65535 {
+			return fmt.Errorf("%w: endpoint must be host:port, got %q", domain.ErrInvalidData, endpoint)
+		}
+	}
+	if _, err := m.repo.GetHaNode(ctx, nodeId); err != nil {
+		return fmt.Errorf("node %s: %w", nodeId, err)
+	}
+	if err := m.repo.UpdateHaNodeSettings(ctx, nodeId, endpoint, draining); err != nil {
+		return err
+	}
+	_ = m.repo.SaveAuditEntry(ctx, &domain.AuditEntry{
+		CreatedAt:   m.now(),
+		ContextUser: actor,
+		Severity:    domain.AuditSeverityLevelHigh,
+		Origin:      "ha",
+		Message:     fmt.Sprintf("HA: node %s endpoint %q, draining %v", nodeId, endpoint, draining),
+	})
+	return nil
 }
 
 func (m *Manager) connectedPeers(ctx context.Context) (map[string]int, error) {
@@ -584,13 +458,14 @@ func (m *Manager) connectedPeers(ctx context.Context) (map[string]int, error) {
 	return connected, nil
 }
 
+// RemoveNode removes a draining node, so a serving jumper is never removed by accident.
 func (m *Manager) RemoveNode(ctx context.Context, nodeId string) error {
-	state, err := m.repo.GetHaState(ctx)
+	node, err := m.repo.GetHaNode(ctx, nodeId)
 	if err != nil {
 		return err
 	}
-	if state.ActiveNodeId == nodeId {
-		return fmt.Errorf("%w: promote another node before removing the active one", domain.ErrInvalidData)
+	if !node.Draining {
+		return fmt.Errorf("%w: drain the node before removing it", domain.ErrInvalidData)
 	}
 	if err := m.repo.DeleteHaNode(ctx, nodeId); err != nil {
 		return err
@@ -639,7 +514,6 @@ func hashToken(token string) string {
 type RegisterRequest struct {
 	NodeId   string `json:"NodeId"`
 	PublicIp string `json:"PublicIp"`
-	Priority int    `json:"Priority"`
 }
 
 type RegisterResponse struct {
@@ -693,7 +567,6 @@ func (m *Manager) Register(ctx context.Context, token string, req RegisterReques
 	err = m.repo.SaveHaNode(ctx, &domain.HaNode{
 		NodeId:       req.NodeId,
 		PublicIp:     req.PublicIp,
-		Priority:     req.Priority,
 		RegisteredAt: m.now(),
 	})
 	if err != nil {

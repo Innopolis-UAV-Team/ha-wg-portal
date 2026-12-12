@@ -11,8 +11,9 @@ type Jumper struct {
 	NodeId    string
 	MeshIndex int // 1-63, names the exit's wgpj<MeshIndex>; 0: not allocated yet
 	Ip        string
-	Port      int // the port clients connect to
-	Healthy   bool
+	Port      int  // the port clients connect to
+	Healthy   bool // the coordinator's last probe through this jumper succeeded
+	Draining  bool // being decommissioned: still serves, but managed clients move away and pick it last
 }
 
 type Exit struct {
@@ -32,7 +33,7 @@ type SetExitRequest struct {
 	Exit string // "" = interface default, ExitNone, or an exit peer id
 }
 
-// PollResponse answers the poll and a set exit. Draining follows in phase 4.
+// PollResponse answers the poll and a set exit.
 type PollResponse struct {
 	Mode            string // ModeExit if the peer is an exit candidate, else ModeClient
 	Jumpers         []Jumper

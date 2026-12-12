@@ -1,5 +1,6 @@
 #!/bin/bash
-# Fake ipify (:8080) + fake reg.ru API (:8081) on .50, CoreDNS for lab.test and policy.test on .53.
+# Fake ipify (:8080) on .50 (the fake reg.ru API on :8081 is unused since phase 4), CoreDNS for lab.test
+# (static lab.hosts) and policy.test on .53.
 # .57-.61 are extra targets for the routing scenario; the fakes listen on all addresses.
 set -euo pipefail
 LAB=/repo/test/ha-vagrant
@@ -24,7 +25,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now lab-fakes
 
-cp "$LAB/Corefile" "$LAB/policy.hosts" /srv/dns/
+cp "$LAB/Corefile" "$LAB/policy.hosts" "$LAB/lab.hosts" /srv/dns/
 docker rm -f coredns >/dev/null 2>&1 || true
 docker run -d --name coredns --restart unless-stopped --network host -v /srv/dns:/dns:ro \
   coredns/coredns:1.11.3 -conf /dns/Corefile

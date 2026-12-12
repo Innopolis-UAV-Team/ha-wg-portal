@@ -232,36 +232,24 @@ func defaultConfig() *Config {
 
 	hostname, _ := os.Hostname()
 	cfg.Ha = HaConfig{
-		Role:                HaRole(getEnvStr("WG_PORTAL_HA_ROLE", string(HaRoleStandalone))),
-		NodeId:              getEnvStr("WG_PORTAL_HA_NODE_ID", hostname),
-		PublicIp:            getEnvStr("WG_PORTAL_HA_PUBLIC_IP", ""),
-		Priority:            getEnvInt("WG_PORTAL_HA_PRIORITY", 0),
-		DataDir:             getEnvStr("WG_PORTAL_HA_DATA_DIR", "data/ha"),
-		HeartbeatInterval:   getEnvDuration("WG_PORTAL_HA_HEARTBEAT_INTERVAL", 10*time.Second),
-		ReconcileInterval:   getEnvDuration("WG_PORTAL_HA_RECONCILE_INTERVAL", 30*time.Second),
-		ProbeInterval:       getEnvDuration("WG_PORTAL_HA_PROBE_INTERVAL", 30*time.Second),
-		ProbeTimeout:        getEnvDuration("WG_PORTAL_HA_PROBE_TIMEOUT", 15*time.Second),
-		ProbeUrl:            getEnvStr("WG_PORTAL_HA_PROBE_URL", ""), // default set in GetConfig
-		FailThreshold:       getEnvInt("WG_PORTAL_HA_FAIL_THRESHOLD", 3),
-		HeartbeatTimeout:    getEnvDuration("WG_PORTAL_HA_HEARTBEAT_TIMEOUT", 60*time.Second),
-		MinFailoverInterval: getEnvDuration("WG_PORTAL_HA_MIN_FAILOVER_INTERVAL", 5*time.Minute),
-		AutoFailover:        getEnvBool("WG_PORTAL_HA_AUTO_FAILOVER", true),
-		OnPromote:           getEnvStr("WG_PORTAL_HA_ON_PROMOTE", ""),
-		OrchestratorUrl:     getEnvStr("WG_PORTAL_HA_ORCHESTRATOR_URL", ""),
-		JoinToken:           getEnvStr("WG_PORTAL_HA_JOIN_TOKEN", ""),
-		CoordinatorIps:      getEnvStrSlice("WG_PORTAL_HA_COORDINATOR_IPS", nil),
+		Role:              HaRole(getEnvStr("WG_PORTAL_HA_ROLE", string(HaRoleStandalone))),
+		NodeId:            getEnvStr("WG_PORTAL_HA_NODE_ID", hostname),
+		PublicIp:          getEnvStr("WG_PORTAL_HA_PUBLIC_IP", ""),
+		DataDir:           getEnvStr("WG_PORTAL_HA_DATA_DIR", "data/ha"),
+		HeartbeatInterval: getEnvDuration("WG_PORTAL_HA_HEARTBEAT_INTERVAL", 10*time.Second),
+		ReconcileInterval: getEnvDuration("WG_PORTAL_HA_RECONCILE_INTERVAL", 30*time.Second),
+		ProbeInterval:     getEnvDuration("WG_PORTAL_HA_PROBE_INTERVAL", 30*time.Second),
+		ProbeTimeout:      getEnvDuration("WG_PORTAL_HA_PROBE_TIMEOUT", 15*time.Second),
+		ProbeUrl:          getEnvStr("WG_PORTAL_HA_PROBE_URL", ""), // default set in GetConfig
+		HeartbeatTimeout:  getEnvDuration("WG_PORTAL_HA_HEARTBEAT_TIMEOUT", 60*time.Second),
+		OrchestratorUrl:   getEnvStr("WG_PORTAL_HA_ORCHESTRATOR_URL", ""),
+		JoinToken:         getEnvStr("WG_PORTAL_HA_JOIN_TOKEN", ""),
+		CoordinatorIps:    getEnvStrSlice("WG_PORTAL_HA_COORDINATOR_IPS", nil),
 		Galera: HaGaleraConfig{
 			ClusterName: getEnvStr("WG_PORTAL_HA_GALERA_CLUSTER_NAME", "wg-portal"),
 			SstUser:     getEnvStr("WG_PORTAL_HA_GALERA_SST_USER", "mariabackup"),
 			SstPassword: getEnvStr("WG_PORTAL_HA_GALERA_SST_PASSWORD", ""),
 		},
-		Dns: HaDnsConfig{RegRu: HaRegRuConfig{
-			ApiUrl:    getEnvStr("WG_PORTAL_HA_DNS_REGRU_API_URL", "https://api.reg.ru/api/regru2/"),
-			Username:  getEnvStr("WG_PORTAL_HA_DNS_REGRU_USERNAME", ""),
-			Password:  getEnvStr("WG_PORTAL_HA_DNS_REGRU_PASSWORD", ""),
-			Zone:      getEnvStr("WG_PORTAL_HA_DNS_REGRU_ZONE", ""),
-			Subdomain: getEnvStr("WG_PORTAL_HA_DNS_REGRU_SUBDOMAIN", ""),
-		}},
 	}
 
 	cfg.Auth.WebAuthn.Enabled = getEnvBool("WG_PORTAL_AUTH_WEBAUTHN_ENABLED", true)

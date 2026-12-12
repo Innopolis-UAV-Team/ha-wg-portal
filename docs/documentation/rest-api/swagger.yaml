@@ -14,7 +14,11 @@ definitions:
         type: object
     clientapi.Jumper:
         properties:
+            Draining:
+                description: 'being decommissioned: still serves, but managed clients move away and pick it last'
+                type: boolean
             Healthy:
+                description: the coordinator's last probe through this jumper succeeded
                 type: boolean
             Ip:
                 type: string
@@ -96,6 +100,12 @@ definitions:
         properties:
             ConsecutiveFails:
                 type: integer
+            Draining:
+                description: keeps serving, but managed clients move away and pick it last (decommissioning)
+                type: boolean
+            Endpoint:
+                description: host:port for plain clients' configs, set by the admin; "" = PublicIp:<port>
+                type: string
             LastHeartbeat:
                 type: string
             LastProbeAt:
@@ -108,9 +118,13 @@ definitions:
             MeshIndex:
                 description: 1-63, allocated by the node on start; NULL until then
                 type: integer
+            MeshPublicKey:
+                description: 'of <ha.data_dir>/mesh.key, written with the heartbeat: the peer key of its wgm links'
+                type: string
             NodeId:
                 type: string
             Priority:
+                description: unused since all jumpers are active; kept for old binaries during the upgrade
                 type: integer
             PublicIp:
                 type: string
@@ -122,25 +136,8 @@ definitions:
         type: object
     domain.HaState:
         properties:
-            ActiveNodeId:
-                type: string
-            ChangedAt:
-                type: string
-            ChangedBy:
-                type: string
             CoordinatorPublicKey:
                 description: X25519 keypair of the coordinator client API, see docs/design/jumpers.md
-                type: string
-            ExitCheckAt:
-                description: informational check of the active exit node, through the active node; never triggers a failover
-                type: string
-            ExitCheckExpectedIp:
-                description: EgressIp of the active exit candidate at check time
-                type: string
-            ExitCheckOk:
-                type: boolean
-            ExitCheckResult:
-                description: observed egress IP or the probe error
                 type: string
             Id:
                 type: integer
@@ -149,8 +146,6 @@ definitions:
         properties:
             NodeId:
                 type: string
-            Priority:
-                type: integer
             PublicIp:
                 type: string
         type: object
@@ -191,6 +186,7 @@ definitions:
                 description: ConnectedPeers counts the fresh, connected sessions per node id, HA probe peers excluded.
                 type: object
             Nodes:
+                description: 'Nodes carry their effective Endpoint: the admin''s, else PublicIp:<port of the first server interface>.'
                 items:
                     $ref: '#/definitions/domain.HaNode'
                 type: array
@@ -207,6 +203,15 @@ definitions:
                 type: integer
             ValidHours:
                 type: integer
+        type: object
+    handlers.haNodeRequest:
+        properties:
+            Draining:
+                description: keeps serving, managed clients move away and pick it last
+                type: boolean
+            Endpoint:
+                description: host:port for plain clients' configs, "" = PublicIp:port
+                type: string
         type: object
     models.ConfigOption-array_string:
         properties:
@@ -914,21 +919,27 @@ paths:
             summary: Create a node join token.
             tags:
                 - HA
-    /ha/promote/{id}:
-        post:
-            operationId: ha_handlePromotePost
+    /ha/nodes/{id}:
+        put:
+            operationId: ha_handleNodePut
             parameters:
                 - description: The node id
                   in: path
                   name: id
                   required: true
                   type: string
+                - description: Endpoint and Draining
+                  in: body
+                  name: request
+                  required: true
+                  schema:
+                    $ref: '#/definitions/handlers.haNodeRequest'
             responses:
                 "204":
                     description: No content
             security:
                 - BasicAuth: []
-            summary: Promote a node to be the active node.
+            summary: Set a node's endpoint and draining flag.
             tags:
                 - HA
     /ha/register:

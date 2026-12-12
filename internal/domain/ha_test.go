@@ -30,3 +30,18 @@ func TestPeerLocations(t *testing.T) {
 	assert.Equal(t, map[PeerIdentifier]string{"moved": "b", "stays": "a", "tie": "a", "roamed": "a",
 		"localonly": "a"}, got)
 }
+
+func TestStatsLeader(t *testing.T) {
+	now := time.Now()
+	fresh, stale := now.Add(-5*time.Second), now.Add(-5*time.Minute)
+	nodes := []HaNode{{NodeId: "c", LastHeartbeat: &fresh}, {NodeId: "a", LastHeartbeat: &stale},
+		{NodeId: "b", LastHeartbeat: &fresh}, {NodeId: "0"}}
+	assert.Equal(t, "b", StatsLeader(nodes, now, time.Minute)) // a is the lowest, but its heartbeat is stale
+	assert.Equal(t, "", StatsLeader(nodes[1:2], now, time.Minute))
+}
+
+func TestEffectiveEndpoint(t *testing.T) {
+	assert.Equal(t, "203.0.113.1:51820", HaNode{PublicIp: "203.0.113.1"}.EffectiveEndpoint(51820))
+	assert.Equal(t, "b.vpn.example.com:51820",
+		HaNode{PublicIp: "203.0.113.1", Endpoint: "b.vpn.example.com:51820"}.EffectiveEndpoint(51821))
+}

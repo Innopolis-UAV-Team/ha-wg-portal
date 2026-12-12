@@ -499,7 +499,7 @@ func (e PeerEndpoint) handleEmailPost() http.HandlerFunc {
 // @Summary Get peer stats for the given interface.
 // @Produce json
 // @Param iface path string true "The interface identifier"
-// @Param node query string false "HA node id: the sessions that node's kernel sees instead of the active node's"
+// @Param node query string false "HA node id: the sessions that node's kernel sees instead of the combined statuses"
 // @Success 200 {object} model.PeerStats
 // @Failure 400 {object} model.Error
 // @Failure 500 {object} model.Error

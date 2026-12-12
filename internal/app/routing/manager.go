@@ -98,6 +98,8 @@ type Manager struct {
 	locMu        sync.Mutex
 	locations    map[domain.PeerIdentifier]string // peers located on another node -> its node id
 	locationsKey string
+	here         map[domain.PeerIdentifier]bool // peers located on this node
+	statsLeader  bool                           // this node writes the statistics of peers located nowhere
 }
 
 func NewManager(cfg *config.Config, bus EventBus, repo Repo, peers PeerUpdater, policy PolicyController) *Manager {

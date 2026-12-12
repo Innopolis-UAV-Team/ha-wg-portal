@@ -184,10 +184,9 @@ A Pi-hole (or any other filtering resolver) can serve as upstream when it is a p
 The server's own queries reach the Pi-hole through the tunnel route; they never use the exit. Caveats:
 
 - The Pi-hole sees all queries as coming from the VPN server, not from the individual clients.
-- **HA:** the Pi-hole is connected to the active node only. After a failover, DNS through the new active node
-  waits until the Pi-hole re-resolves the VPN name (install the re-resolve timer on it as well). A second
-  upstream, for example a public resolver, serves as fallback, at the cost of bypassing the Pi-hole's filtering
-  while it is used.
+- **HA:** the Pi-hole is a client like any other and connects to one node; the other nodes reach it through the
+  mesh. While its node is down, the Pi-hole is unreachable. A second upstream, for example a public resolver,
+  serves as fallback, at the cost of bypassing the Pi-hole's filtering while it is used.
 
 ## Troubleshooting
 

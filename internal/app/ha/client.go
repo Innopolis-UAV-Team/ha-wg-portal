@@ -138,7 +138,9 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 			return nil, err
 		}
 		for _, n := range nodes {
-			j := clientapi.Jumper{NodeId: n.NodeId, Ip: n.PublicIp, Port: port, Healthy: n.LastProbeOk}
+			// always the IP, never Endpoint: resolving a name fails while the tunnel is down
+			j := clientapi.Jumper{NodeId: n.NodeId, Ip: n.PublicIp, Port: port, Healthy: n.LastProbeOk,
+				Draining: n.Draining}
 			if n.MeshIndex != nil {
 				j.MeshIndex = *n.MeshIndex
 			}

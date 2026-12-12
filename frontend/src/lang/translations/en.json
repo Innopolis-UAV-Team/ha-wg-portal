@@ -115,7 +115,7 @@
     "headline-endpoints": "Current Endpoints",
     "stats-node": {
       "label": "Connections seen by",
-      "active": "Active node (default)"
+      "active": "All nodes (default)"
     },
     "no-interface": {
       "default-selection": "No Interface available",

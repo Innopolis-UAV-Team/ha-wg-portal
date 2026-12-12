@@ -1,0 +1,5 @@
+# static records since phase 4 (all jumpers active, no DNS failover): one name per jumper, plus the legacy
+# shared name kept on node-a so configs from before keep working
+192.168.77.11 a.lab.test
+192.168.77.12 b.lab.test
+192.168.77.11 vpn.lab.test

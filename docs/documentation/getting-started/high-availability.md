@@ -1,47 +1,49 @@
-WireGuard Portal can run as a high availability (HA) cluster: two or three WireGuard **nodes** at different
-sites serve the users, and a separate **orchestrator** runs the web UI and the control plane. Clients connect
-to a DNS name (for example `vpn.example.com`) that always points at the **active** node. All other nodes are
-hot standbys. Each party keeps a full copy of the database, replicated with MariaDB Galera.
+WireGuard Portal can run as a high availability (HA) cluster: two or three WireGuard **nodes** (jumpers) at
+different sites serve the users, and a separate **orchestrator** (the coordinator) runs the web UI, the control
+plane and the client API. **All nodes serve users at the same time.** Each node has its own static DNS record (for
+example `a.vpn.example.com`, `b.vpn.example.com`), and a client connects to one of them. Each party keeps a full
+copy of the database, replicated with MariaDB Galera.
 
-The design and its rationale are documented in [docs/design/ha.md](https://github.com/h44z/wg-portal/blob/master/docs/design/ha.md).
+The design and its rationale are documented in [docs/design/ha.md](https://github.com/h44z/wg-portal/blob/master/docs/design/ha.md)
+and [docs/design/jumpers.md](https://github.com/h44z/wg-portal/blob/master/docs/design/jumpers.md).
 
 ```
-admin ──https──> portal.example.com ──> ORCHESTRATOR  (UI, API, probes, failover, DNS updates)
+admin ──https──> portal.example.com ──> ORCHESTRATOR  (UI, API, client API, probes)
                                               │ Galera (mutual TLS)
               ┌───────────────────────────────┼───────────────────────────────┐
-users ─udp─> vpn.example.com ──> NODE A (active)        NODE B (standby)        NODE C (standby)
+users ─udp─> a.vpn.example.com ──> NODE A    b.vpn ──> NODE B    c.vpn ──> NODE C
+                                   └══════ wgm mesh between all nodes ══════┘
 ```
 
 ## How it works
 
 - **Roles.** The same binary runs in one of three roles (`ha.role`):
     - `standalone`: today's single instance, the default.
-    - `orchestrator`: web UI, peer expiry and LDAP sync, health probes, failover and DNS updates. It never
-      touches WireGuard.
+    - `orchestrator`: web UI, peer expiry and LDAP sync, health probes and the client API. It never touches
+      WireGuard.
     - `node`: applies the replicated database to its kernel every `reconcile_interval` and has no public UI.
-- **Every node is hot.** All nodes run the interface with the same key, port and peers, so a promotion only
-  changes the DNS record and which node writes statistics.
+- **Every node serves.** All nodes run the interface with the same key, port and peers, so a client can connect to
+  any of them with the same config. There is no active node, no promotion and no DNS failover: a client's
+  endpoint decides its node. Plain WireGuard clients keep the endpoint of their config; the managed client
+  `wgp-client` switches nodes itself.
+- **Endpoint.** Every node has an `Endpoint` (`host:port`, default `<public IP>:<client port>`), set on the
+  *High Availability* page to the node's static DNS record. It is what plain clients' configs can use. The client
+  API always hands out the public IP, because a name cannot be resolved while the tunnel is down.
+- **Draining.** A draining node keeps serving, but managed clients move away from it and pick it last. Drain a node
+  before you remove it (the UI and the API refuse to remove a node that is not draining).
 - **Health probe.** The orchestrator connects to every node's *public IP* with an in-process WireGuard client
   (the probe peer it creates per server interface) and requests `ha.probe_url` (by default the orchestrator's own `/api/v1/client/ip`) through the tunnel.
-  The node is healthy when the observed egress IP equals the **node's own public IP**.
+  The node is healthy when the observed egress IP equals the **node's own public IP**. The result is information:
+  it is shown on the *High Availability* page and sent to managed clients (`Healthy`), and never changes routing.
     - The probe connects to the port of the interface's default peer endpoint (what users connect to), or to
       the listen port when the endpoint has no port. A port forward in front of WireGuard is therefore probed
       through, like a user would connect.
     - Place the orchestrator in the same network region as your users, so a node that is blacklisted for them
-      also fails the probe.
+      also shows as failing.
     - The node must NAT the tunnel traffic (for example a `PostUp` masquerade rule).
     - The probe peer never uses an [exit](routing-policy.md), so a node is judged by its own reachability only.
-- **Exit check.** When a default exit is set, the orchestrator also probes through the *active* node with a
-  second probe peer (`ha-probe-exit ...`) that is routed like a normal client (through `wgx<slot>` of the
-  effective default exit), and compares the egress IP with the egress IP the default exit reported in its last
-  poll. The result is shown on the *High Availability* page (`ExitCheck` in `GET /ha/status`). It is
-  informational only and never triggers a failover. Only the first server interface is checked.
-- **Failover.**
-    - When the active node fails `fail_threshold` probes in a row, the orchestrator promotes the healthy
-      standby with the highest priority and rewrites the reg.ru A record.
-    - A healthy standby has a passing probe and a fresh heartbeat.
-    - Fail-back is never automatic, and `min_failover_interval` prevents flapping.
-    - Admins can promote any node in the UI (*High Availability* in the user menu) or through the API.
+- **Exit health** is per node and shown under *Routing*. The old exit check through the active node is gone; the
+  orchestrator deletes its probe peer (`ha-probe-exit ...`).
 - **Mesh.** Every node has one WireGuard interface `wgm<j>` per other node j, a point-to-point link without
   addresses that carries traffic between clients on different nodes:
     - key: `<ha.data_dir>/mesh.key`, created on the node's first start (mode 600); the public key is published
@@ -59,8 +61,13 @@ users ─udp─> vpn.example.com ──> NODE A (active)        NODE B (standby)
   again after about 5–10 s; on its new node at once, because a node treats a peer whose own handshake is newer
   than the database's as local. Idle clients without keepalive are located nowhere until they send traffic.
   The node clocks must be in sync (NTP), because handshake times of different nodes are compared.
-- **Orchestrator down.** Nodes keep serving users from their local database copy, and the active node keeps
-  writing statistics. Only admin work, peer expiry, LDAP sync and failover pause.
+- **Statistics.** A peer's status, metrics and ping checks are written by the node it is located on, so nodes never
+  overwrite each other. Peers located nowhere and the interface statuses are written by the node with the lowest
+  node id among those with a heartbeat younger than `heartbeat_timeout`. Traffic rates come from the writer's own
+  previous reading, so a client moving between nodes shows no traffic spike. The interface traffic is that one
+  node's kernel. *Connections seen by* on the Interfaces page shows one node's kernel view.
+- **Orchestrator down.** Nodes keep serving users from their local database copy and keep writing statistics.
+  Only admin work, peer expiry, LDAP sync and the client API pause.
 
 ## Requirements
 
@@ -70,8 +77,8 @@ users ─udp─> vpn.example.com ──> NODE A (active)        NODE B (standby)
   must be reachable between the nodes' public IPs.
 - Galera ports open between all parties: `4567/tcp+udp`, `4568/tcp` and `4444/tcp`. The traffic is
   authenticated and encrypted with certificates from the cluster CA.
-- A low TTL (30–60s) on the VPN record. The zone must be hosted on reg.ru DNS servers, and API access must be
-  allowed from the orchestrator's IP in the reg.ru account settings.
+- One static DNS record per node (for example `a.vpn.example.com` → node A's public IP), created once by hand at
+  any DNS provider. No DNS API is needed, and the TTL does not matter.
 - The orchestrator plus at least two nodes, so Galera keeps quorum (3 members) when one party fails.
 
 ## Setup
@@ -88,10 +95,6 @@ DB_ROOT_PASSWORD=...
 SST_PASSWORD=...
 ENCRYPTION_PASSPHRASE=...             # encrypts keys in the database, handed to the nodes when they join
 EXTERNAL_URL=https://portal.example.com
-REGRU_USERNAME=...
-REGRU_PASSWORD=...
-REGRU_ZONE=example.com
-REGRU_SUBDOMAIN=vpn
 UI_BIND=127.0.0.1:8888                # optional, this is the default
 ```
 
@@ -112,7 +115,8 @@ chain.
 
 Create the WireGuard server interface in the UI as usual:
 
-- Set the peer default endpoint to the VPN DNS name, for example `vpn.example.com:51820`.
+- Set the peer default endpoint to the DNS record of the node new clients should use, for example
+  `a.vpn.example.com:51820`. A peer's own endpoint can name another node.
 - Add NAT and forwarding rules to `PostUp`/`PostDown`. The masquerade rule is required: on the nodes, the
   interface lives in a container network namespace, and Docker only NATs traffic from the container's own
   address. The `FORWARD` rules keep the same rules working on hosts whose `FORWARD` policy is `DROP`. Without
@@ -123,8 +127,7 @@ Create the WireGuard server interface in the UI as usual:
   PostDown: iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -j ACCEPT; iptables -t nat -D POSTROUTING -s 10.11.12.0/24 ! -d 10.11.12.0/24 -j MASQUERADE
   ```
 
-The orchestrator creates the health probe peers (`ha-probe ...` and `ha-probe-exit ...`) on its own. Do not
-delete them.
+The orchestrator creates the health probe peer (`ha-probe ...`) on its own. Do not delete it.
 
 ### 2. Nodes
 
@@ -136,7 +139,6 @@ On each node, copy `deploy/ha/docker-compose.ha-node.yml` and run:
 ```
 WG_PORTAL_HA_ORCHESTRATOR_URL=https://portal.example.com \
 WG_PORTAL_HA_JOIN_TOKEN=<token> \
-WG_PORTAL_HA_PRIORITY=10 \
 docker compose -f docker-compose.ha-node.yml up -d
 ```
 
@@ -160,7 +162,7 @@ upgrades of both services. What this means:
   The ranges are fixed, so adding exits never recreates `net`.
   List every listen port of the cluster's server interfaces as one range, for example `WG_PORTS=51820-51829`.
   A node without the port of an interface fails its health probes. Changing `WG_PORTS` recreates the
-  containers, so the node's tunnels drop for a moment: change standbys first. Ports that Docker publishes
+  containers, so the node's tunnels drop for a moment: change one node at a time. Ports that Docker publishes
   bypass host firewalls such as ufw; use the `DOCKER-USER` chain to restrict them.
 - **Restarts.** Restart the node with `docker compose restart` or `up -d`, never the `net` container alone with
   `docker restart`: the other containers would keep running in its old, unreachable namespace.
@@ -180,30 +182,24 @@ upgrades of both services. What this means:
 !!! note "Nodes joined with host networking"
     A node that joined with an older compose file keeps its config and database. Stop it with
     `docker compose down`, delete its old interfaces on the host (`ip link del wg0`, or reboot the host), then
-    start it with the new compose file. The old interface would block the WireGuard port otherwise. Upgrade
-    the standbys first and promote one of them before you switch the active node.
+    start it with the new compose file. The old interface would block the WireGuard port otherwise. Switch
+    one node at a time.
 
-The first healthy node becomes active automatically. The orchestrator then points the DNS record at it.
+The node serves users as soon as it is up. Create its static DNS record and set it as the node's endpoint on the
+*High Availability* page.
 
 ### 3. Clients
 
-Clients have to resolve the DNS name again after a failover. Desktop WireGuard clients resolve it once, when
-the tunnel starts.
+A plain WireGuard client connects to the node its config's endpoint names, and stays there. To move it, change
+its endpoint to another node's record (or switch the tunnel to a second config). Clients of other nodes reach it
+through the mesh.
 
-- **Linux.** Install `deploy/ha/clients/wg-reresolve.sh` as `/usr/local/bin/wg-reresolve.sh`. Copy the
-  `wg-reresolve@.service` and `wg-reresolve@.timer` files to `/etc/systemd/system`, then run
-  `systemctl enable --now wg-reresolve@wg0.timer`. Every 30s, the script re-resolves the endpoint of peers
-  whose last handshake is older than 135s.
-- **Windows.** As administrator, run
-  `deploy\ha\clients\Install-WgReresolve.ps1 -Tunnel <tunnel name> -Endpoint vpn.example.com:51820`.
-  This registers a scheduled task that does the same every minute, running as SYSTEM.
-- **Mobile.** Toggling the tunnel off and on resolves the name again.
-
-Expected client downtime after a node fails:
-
-> probe interval × fail threshold + DNS TTL + re-resolve interval + handshake
-
-That is about 2–4 minutes with the defaults. Clients that cache DNS longer than the TTL take longer.
+- **Spread clients** by giving them different endpoints, for example with the interface's peer default endpoint
+  when you create them, or per peer.
+- **When a node fails**, its plain clients are down until the node is back or they switch endpoint. The managed
+  client `wgp-client` will do this switch on its own.
+- The re-resolve helpers in `deploy/ha/clients/` (`wg-reresolve*`) belonged to the DNS failover and are no longer
+  needed: the records are static. They do no harm where installed.
 
 ### Client API
 
@@ -226,12 +222,13 @@ comment lines; wg-quick ignores them.
 ## Migrating an existing installation
 
 An existing standalone installation (SQLite) is imported into the cluster database. Server keys and peers
-stay the same, so clients keep their configs. They only need to reach the server through the VPN DNS name.
+stay the same, so clients keep their configs. They keep connecting to the endpoint in their config.
 
-1. **Check the client endpoint.** If the interface's peer default endpoint is an IP address, change it to the
-   VPN DNS name and click *Apply peer defaults*, then hand out new client configs. Existing peers keep the
-   endpoint they were created with. If it is already the DNS name, clients need no change.
-2. **Lower the TTL.** A day before the migration, set the TTL of the VPN record to 60s.
+1. **Check the client endpoint.** If the interface's peer default endpoint is an IP address, change it to a DNS
+   name and click *Apply peer defaults*, then hand out new client configs. Existing peers keep the endpoint they
+   were created with. If it is already a DNS name, clients need no change.
+2. **Lower the TTL.** A day before the migration, set the TTL of that record to 60s, so it can follow the
+   migration to the node that should serve the existing clients.
 3. **Prepare the orchestrator.** Set up the orchestrator as above, but **do not start wg-portal yet**.
     - Use the `encryption_passphrase` of the old installation. If it never had one, keep
       `ENCRYPTION_PASSPHRASE=` empty, or set a new passphrase to encrypt the keys from now on: the import
@@ -250,12 +247,12 @@ stay the same, so clients keep their configs. They only need to reach the server
    Once the UI shows the interfaces and peers, **delete `./data/sqlite.db`** from the orchestrator. The import
    never changes the source file: if the old installation had no passphrase, it holds every private key in
    plain text, and `./data/` is the directory you back up for the cluster CA.
-6. **Join the nodes.** They come up with the old server key, port and peers. The first healthy node becomes
-   active and the VPN DNS record is pointed at it.
+6. **Join the nodes.** They come up with the old server key, port and peers and serve at once. Point the old
+   record at one of them (it stays a static record from then on) and create one record per node.
 7. **Reuse the old server, if you want.** Stop its old wg-portal and move `sqlite.db` off the server into a
-   protected backup, or delete it (it may hold all keys in plain text). Then join it as a node with the
-   highest priority. Delete its old interface before the first start (`ip link del wg0`): the node brings
-   up its own copy in the container, and the old one would block the port.
+   protected backup, or delete it (it may hold all keys in plain text). Then join it as a node. Delete its old
+   interface before the first start (`ip link del wg0`): the node brings up its own copy in the container, and the
+   old one would block the port.
 
 !!! note
     If the portal URL changes, passkeys (WebAuthn) registered under the old domain stop working. Users can
@@ -268,11 +265,26 @@ that database's own tools.
 
 | Task | How |
 |------|-----|
-| Promote a node | UI → High Availability → Promote, or `POST /api/v1/ha/promote/{nodeId}` |
+| Set a node's endpoint | UI → High Availability → pen icon, or `PUT /api/v1/ha/nodes/{nodeId}` with `{"Endpoint": "b.vpn.example.com:51820", "Draining": false}` (`""` = public IP and client port) |
+| Decommission a node | **Drain**, wait until its clients moved, then **Remove** (only a draining node can be removed). The API takes `{"Draining": true}` on the same endpoint. |
 | Route clients through an exit | UI → Routing, see [Exit nodes and routing policy](routing-policy.md). Exits run `wgp-client`; their egress IP is the source address of their poll. |
-| Remove a standby | UI → Remove (promote another node before removing the active one) |
 | Upgrade | One party at a time: orchestrator first, then the nodes. Never restart all parties at once. |
 | Full cluster restart | Standard Galera procedure: start the member with the most recent state first, with `safe_to_bootstrap: 1` in `grastate.dat` |
+
+### Upgrading to all nodes active
+
+The DNS failover is gone. Upgrade the orchestrator first, then the nodes one at a time:
+
+1. **Orchestrator.** From now on nobody updates the VPN record: it keeps pointing at the node that was active last,
+   and existing configs keep working through that node. Make it a plain static record at your DNS provider (you
+   can delete the reg.ru API access), and create one static record per node. The `ha.dns.regru.*`,
+   `priority`, `fail_threshold`, `min_failover_interval`, `auto_failover` and `on_promote` keys are ignored;
+   remove them from your config and `.env`. The orchestrator deletes the exit check's `ha-probe-exit` peer.
+2. **The nodes.** Until a node is upgraded it still writes statistics only if it was the active one; upgraded
+   nodes write the peers located on them. Statistics settle once all nodes run the new version.
+3. Set every node's endpoint on the *High Availability* page, and hand out configs with the per-node records to
+   spread new clients. To move the old record to another node, change it at your DNS provider; clients follow
+   within its TTL.
 
 ### Upgrading to exits over `wgx`
 
@@ -303,8 +315,7 @@ node has published its key, the others have no `wgm` link to it and route its cl
    `docker compose -f docker-compose.ha-node.yml run --rm wg-portal -ha-export-ca /app/data/ca-export`.
 2. On the new orchestrator host, copy `ca.pem` and `ca-key.pem` into `./data/ha/` and write the node IPs into
    `./data/ha/members` (one per line), so it joins the existing cluster instead of creating a new one.
-3. Start the orchestrator compose with the same `.env`. Point `portal.example.com` at the new host and allow
-   its IP in the reg.ru API settings.
+3. Start the orchestrator compose with the same `.env`. Point `portal.example.com` at the new host.
 
 ## Configuration reference (`ha` section)
 
@@ -313,21 +324,16 @@ node has published its key, the others have no `wgm` link to it and route its cl
 | `role` | `standalone` | `standalone`, `orchestrator` or `node` |
 | `node_id` | hostname | Unique name of this party |
 | `public_ip` | | Galera address; for nodes also the address users and probes connect to (required on the orchestrator) |
-| `priority` | `0` | Higher wins when a standby is promoted |
 | `data_dir` | `data/ha` | CA, certificates, `galera.cnf`, generated node config |
 | `heartbeat_interval` | `10s` | Node heartbeat |
-| `heartbeat_timeout` | `60s` | A standby with an older heartbeat is not promoted |
+| `heartbeat_timeout` | `60s` | A node with an older heartbeat does not write the statistics of peers located nowhere |
 | `reconcile_interval` | `30s` | How often nodes apply database changes to the kernel |
-| `probe_interval` / `probe_timeout` | `30s` / `15s` | Health probes |
+| `probe_interval` / `probe_timeout` | `30s` / `15s` | Health probes (information for the UI and managed clients) |
 | `probe_url` | `<web.external_url><web.base_path>/api/v1/client/ip` | Returns the caller IP as plain text |
 | `coordinator_ips` | `public_ip` | Orchestrator addresses pinned in managed client configs (list) |
-| `fail_threshold` | `3` | Failed probes in a row before failover |
-| `min_failover_interval` | `5m` | Flap guard |
-| `auto_failover` | `true` | `false`: only manual promotion |
-| `on_promote` | | Shell command run on the orchestrator after a promotion (`NODE_ID`, `NODE_IP`, `PREVIOUS_NODE_ID`) |
 | `orchestrator_url`, `join_token` | | Node only, used by `-ha-init` |
 | `galera.cluster_name`, `galera.sst_user`, `galera.sst_password` | `wg-portal`, `mariabackup`, | Orchestrator; handed to nodes on join |
-| `dns.regru.api_url`, `username`, `password`, `zone`, `subdomain` | | reg.ru API v2 credentials and the record to update |
 
 All keys can be set with environment variables named `WG_PORTAL_HA_<KEY>`, for example
-`WG_PORTAL_HA_DNS_REGRU_ZONE`.
+`WG_PORTAL_HA_PROBE_INTERVAL`. The keys of the removed DNS failover (`priority`, `fail_threshold`,
+`min_failover_interval`, `auto_failover`, `on_promote`, `dns.regru.*`) are ignored.

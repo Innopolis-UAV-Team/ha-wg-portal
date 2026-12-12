@@ -18,7 +18,7 @@ import (
 
 type HaService interface {
 	GetStatus(ctx context.Context) (*ha.Status, error)
-	Promote(ctx context.Context, nodeId, actor string) error
+	SetNode(ctx context.Context, nodeId, endpoint string, draining bool, actor string) error
 	RemoveNode(ctx context.Context, nodeId string) error
 	CreateJoinToken(ctx context.Context, validFor time.Duration, uses int) (string, error)
 	DeleteJoinToken(ctx context.Context, id string) error
@@ -44,7 +44,7 @@ func (e HaEndpoint) RegisterRoutes(g *routegroup.Bundle) {
 	apiGroup.Use(e.authenticator.RequireNonDefaultPassword())
 
 	apiGroup.HandleFunc("GET /status", e.handleStatusGet())
-	apiGroup.HandleFunc("POST /promote/{id}", e.handlePromotePost())
+	apiGroup.HandleFunc("PUT /nodes/{id}", e.handleNodePut())
 	apiGroup.HandleFunc("DELETE /nodes/{id}", e.handleNodeDelete())
 	apiGroup.HandleFunc("POST /join-tokens", e.handleJoinTokenPost())
 	apiGroup.HandleFunc("DELETE /join-tokens/{id}", e.handleJoinTokenDelete())
@@ -75,7 +75,7 @@ func haError(w http.ResponseWriter, err error) {
 //
 // @ID ha_handleStatusGet
 // @Tags HA
-// @Summary Get the HA cluster status (nodes, active node, join tokens).
+// @Summary Get the HA cluster status (nodes, join tokens).
 // @Produce json
 // @Success 200 {object} model.HaStatus
 // @Router /ha/status [get]
@@ -91,26 +91,31 @@ func (e HaEndpoint) handleStatusGet() http.HandlerFunc {
 			return
 		}
 		respond.JSON(w, http.StatusOK,
-			model.NewHaStatus(string(e.cfg.Ha.Role), status.State, status.Nodes, status.Tokens,
-				status.ConnectedPeers))
+			model.NewHaStatus(string(e.cfg.Ha.Role), status.Nodes, status.Tokens, status.ConnectedPeers))
 	}
 }
 
-// handlePromotePost makes a node the active one and updates DNS.
+// handleNodePut sets the endpoint and the draining flag of a node.
 //
-// @ID ha_handlePromotePost
+// @ID ha_handleNodePut
 // @Tags HA
-// @Summary Promote a node to be the active node and point DNS at it.
+// @Summary Set a node's endpoint for plain clients ("" = PublicIp:port) and its draining flag.
 // @Param id path string true "The node id"
+// @Param request body model.HaNodeRequest true "Endpoint and Draining"
 // @Success 204 "No content"
-// @Router /ha/promote/{id} [post]
-func (e HaEndpoint) handlePromotePost() http.HandlerFunc {
+// @Router /ha/nodes/{id} [put]
+func (e HaEndpoint) handleNodePut() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !e.orchestratorOnly(w) {
 			return
 		}
+		var req model.HaNodeRequest
+		if err := request.BodyJson(r, &req); err != nil {
+			respond.JSON(w, http.StatusBadRequest, model.Error{Code: http.StatusBadRequest, Message: err.Error()})
+			return
+		}
 		actor := string(domain.GetUserInfo(r.Context()).Id)
-		if err := e.ha.Promote(r.Context(), request.Path(r, "id"), actor); err != nil {
+		if err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.Draining, actor); err != nil {
 			haError(w, err)
 			return
 		}
@@ -118,11 +123,11 @@ func (e HaEndpoint) handlePromotePost() http.HandlerFunc {
 	}
 }
 
-// handleNodeDelete removes a standby node from the cluster.
+// handleNodeDelete removes a draining node from the cluster.
 //
 // @ID ha_handleNodeDelete
 // @Tags HA
-// @Summary Remove a (non-active) node from the cluster.
+// @Summary Remove a draining node from the cluster.
 // @Param id path string true "The node id"
 // @Success 204 "No content"
 // @Router /ha/nodes/{id} [delete]

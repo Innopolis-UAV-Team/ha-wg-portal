@@ -41,7 +41,7 @@ func (r *SqlRepo) SaveHaState(ctx context.Context, updateFunc func(s *domain.HaS
 
 func (r *SqlRepo) GetHaNodes(ctx context.Context) ([]domain.HaNode, error) {
 	var nodes []domain.HaNode
-	err := r.db.WithContext(ctx).Order("priority desc, node_id").Find(&nodes).Error
+	err := r.db.WithContext(ctx).Order("node_id").Find(&nodes).Error
 	return nodes, err
 }
 
@@ -118,6 +118,12 @@ func (r *SqlRepo) UpdateHaNodeProbe(ctx context.Context, id string, ok bool, res
 		"last_probe_result": result,
 		"consecutive_fails": fails,
 	}).Error
+}
+
+// UpdateHaNodeSettings only updates the admin's columns, so heartbeats and probe results are never overwritten.
+func (r *SqlRepo) UpdateHaNodeSettings(ctx context.Context, id, endpoint string, draining bool) error {
+	return r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).
+		Updates(map[string]any{"endpoint": endpoint, "draining": draining}).Error
 }
 
 func (r *SqlRepo) DeleteHaNode(ctx context.Context, id string) error {

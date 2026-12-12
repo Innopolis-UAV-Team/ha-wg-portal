@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -225,31 +225,67 @@ func TestStatisticsRollbackDoesNotPublish(t *testing.T) {
 	}
 }
 
-// HA sessions are written by the location loop; the collector only writes peer_statuses, on the active node.
-func TestStatisticsHaNodeGating(t *testing.T) {
-	for _, active := range []bool{false, true} {
-		t.Run(map[bool]string{false: "standby", true: "active"}[active], func(t *testing.T) {
-			collector, db, _ := newStatisticsTestCollector(t)
-			collector.cfg.Ha.Role = config.HaRoleNode
-			collector.cfg.Ha.NodeId = "n1"
-			var checks atomic.Int32
-			passed := make(chan struct{})
-			collector.SetActiveCheck(func() bool {
-				if checks.Add(1) == 2 { // the first pass is complete
-					close(passed)
-				}
-				return active
-			})
-			collector.bus = statisticsTestBus{publish: func(string, ...any) {}}
-			startStatisticsTestCollector(t, collector, "peer")
-			receiveStatisticsTest(t, passed)
+type statisticsTestOwner struct {
+	peer, iface bool
+	once        sync.Once
+	decided     chan struct{}
+}
 
-			var status domain.PeerStatus
-			require.NoError(t, db.First(&status, "identifier = ?", "peer").Error)
-			require.Equal(t, active, status.BytesReceived == 42, "peer_statuses written only by the active node")
-			var sessions int64
-			require.NoError(t, db.Model(&domain.HaPeerSession{}).Count(&sessions).Error)
-			require.Zero(t, sessions)
-		})
+func (o *statisticsTestOwner) WritesPeerStats(domain.PeerIdentifier) bool {
+	o.once.Do(func() { close(o.decided) })
+	return o.peer
+}
+
+func (o *statisticsTestOwner) WritesInterfaceStats() bool {
+	o.once.Do(func() { close(o.decided) })
+	return o.iface
+}
+
+// HA: a peer's status is written only by the node it is located on, interface statuses by the stats leader. Traffic
+// deltas come from the writer's own previous reading, never from counters another node stored.
+func TestStatisticsWriterByLocation(t *testing.T) {
+	for _, kind := range []string{"peer", "interface"} {
+		for _, writes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/writes=%v", kind, writes), func(t *testing.T) {
+				collector, db, _ := newStatisticsTestCollector(t)
+				collector.cfg.Ha.Role = config.HaRoleNode
+				owner := &statisticsTestOwner{peer: writes, iface: writes, decided: make(chan struct{})}
+				collector.SetOwner(owner)
+				// stored counters another node wrote a second ago would give a delta of 40 B/s
+				recent := time.Now().Add(-2 * time.Second)
+				require.NoError(t, db.Model(&domain.PeerStatus{}).Where("identifier = ?", "peer").
+					Update("updated_at", recent).Error)
+				require.NoError(t, db.Model(&domain.InterfaceStatus{}).Where("identifier = ?", "wg0").
+					Update("updated_at", recent).Error)
+				deltas := make(chan domain.TrafficDelta, 4)
+				collector.bus = statisticsTestBus{publish: func(topic string, args ...any) {
+					if td, ok := args[0].(domain.TrafficDelta); ok {
+						deltas <- td
+					}
+				}}
+				startStatisticsTestCollector(t, collector, kind)
+				receiveStatisticsTest(t, owner.decided) // the only pass: the test repo returns interfaces once
+				if writes {
+					td := receiveStatisticsTest(t, deltas) // published after the commit
+					require.Zero(t, td.BytesReceivedPerSecond, "no previous reading of its own: delta 0")
+					require.Zero(t, td.BytesTransmittedPerSecond)
+				}
+
+				var received uint64
+				if kind == "peer" {
+					var status domain.PeerStatus
+					require.NoError(t, db.First(&status, "identifier = ?", "peer").Error)
+					received = status.BytesReceived
+				} else {
+					var status domain.InterfaceStatus
+					require.NoError(t, db.First(&status, "identifier = ?", "wg0").Error)
+					received = status.BytesReceived
+				}
+				require.Equal(t, writes, received != 2, "the stored row changes only on the writer")
+				var sessions int64
+				require.NoError(t, db.Model(&domain.HaPeerSession{}).Count(&sessions).Error)
+				require.Zero(t, sessions)
+			})
+		}
 	}
 }

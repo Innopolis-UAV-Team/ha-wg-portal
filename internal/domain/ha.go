@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"net"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -9,7 +11,7 @@ import (
 type HaNode struct {
 	NodeId           string `gorm:"primaryKey"`
 	PublicIp         string
-	Priority         int
+	Priority         int // unused since all jumpers are active; kept for old binaries during the upgrade
 	RegisteredAt     time.Time
 	LastHeartbeat    *time.Time
 	LastProbeAt      *time.Time
@@ -19,26 +21,41 @@ type HaNode struct {
 	MeshIndex        *int   `gorm:"uniqueIndex"` // 1-63, allocated by the node on start; NULL until then
 	Version          string // wg-portal version, written with the heartbeat (empty: too old for exits over wgx)
 	MeshPublicKey    string // of <ha.data_dir>/mesh.key, written with the heartbeat: the peer key of its wgm links
+	Endpoint         string // host:port for plain clients' configs, set by the admin; "" = PublicIp:<port>
+	Draining         bool   // keeps serving, but managed clients move away and pick it last (decommissioning)
 }
 
-// HaState is the single-row cluster state (Id is always 1).
+// EffectiveEndpoint returns Endpoint, or PublicIp:port when the admin set none.
+func (n HaNode) EffectiveEndpoint(port int) string {
+	if n.Endpoint != "" {
+		return n.Endpoint
+	}
+	return net.JoinHostPort(n.PublicIp, strconv.Itoa(port))
+}
+
+// StatsLeader returns the lowest node id among the nodes with a heartbeat younger than timeout, "" if none. It
+// writes the statistics of peers located nowhere and the interface statuses.
+func StatsLeader(nodes []HaNode, now time.Time, timeout time.Duration) string {
+	leader := ""
+	for _, n := range nodes {
+		if n.LastHeartbeat != nil && now.Sub(*n.LastHeartbeat) < timeout && (leader == "" || n.NodeId < leader) {
+			leader = n.NodeId
+		}
+	}
+	return leader
+}
+
+// HaState is the single-row cluster state (Id is always 1). The columns of the removed DNS failover (active_node_id,
+// changed_at, changed_by, exit_check_*) stay in old databases, unused; old nodes read a frozen active_node_id
+// during the upgrade.
 type HaState struct {
-	Id           int `gorm:"primaryKey"`
-	ActiveNodeId string
-	ChangedAt    time.Time
-	ChangedBy    string
-	CaCertPem    string `json:"-"`
-	CaKeyPem     string `gorm:"serializer:encstr" json:"-"`
+	Id        int    `gorm:"primaryKey"`
+	CaCertPem string `json:"-"`
+	CaKeyPem  string `gorm:"serializer:encstr" json:"-"`
 
 	// X25519 keypair of the coordinator client API, see docs/design/jumpers.md
 	CoordinatorPublicKey  string
 	CoordinatorPrivateKey string `gorm:"serializer:encstr" json:"-"`
-
-	// informational check of the active exit node, through the active node; never triggers a failover
-	ExitCheckAt         *time.Time
-	ExitCheckOk         bool
-	ExitCheckResult     string // observed egress IP or the probe error
-	ExitCheckExpectedIp string // EgressIp of the active exit candidate at check time
 }
 
 const HaStateId = 1
@@ -57,14 +74,7 @@ type HaJoinToken struct {
 type HaProbePeer struct {
 	InterfaceIdentifier InterfaceIdentifier `gorm:"primaryKey"`
 	PeerIdentifier      PeerIdentifier      // node health probe, never routed through the exit
-	ExitPeerIdentifier  PeerIdentifier      // exit check probe, routed like a normal peer
-}
-
-// ExpectedEgressIp returns the IP a probe through the given node must observe. The node probe skips the
-// exit node: an exit host only has a tunnel to the active node, so probes through standbys would never
-// pass and failover would deadlock.
-func (s HaState) ExpectedEgressIp(node HaNode) string {
-	return node.PublicIp
+	ExitPeerIdentifier  PeerIdentifier      // the removed exit check's probe peer; the coordinator deletes it
 }
 
 // HaPeerSession is a connected peer as seen by the kernel of one HA node. The location loop of each node upserts

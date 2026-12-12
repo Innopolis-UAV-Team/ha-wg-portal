@@ -35,8 +35,15 @@ async function run(title, fn) {
   }
 }
 
-const promote = (node) => run(`Promoted ${node.NodeId}`,
-    () => apiWrapper.post(`/ha/promote/${encodeURIComponent(node.NodeId)}`))
+const setNode = (node, title, change) => run(title, () => apiWrapper.put(`/ha/nodes/${encodeURIComponent(node.NodeId)}`,
+    {Endpoint: node.Endpoint, Draining: node.Draining, ...change}))
+const editEndpoint = (node) => {
+  const endpoint = window.prompt(`Endpoint (host:port) of ${node.NodeId} for plain clients' configs, empty for the public IP:`,
+      node.Endpoint)
+  if (endpoint !== null) setNode(node, `Endpoint of ${node.NodeId} saved`, {Endpoint: endpoint.trim()})
+}
+const toggleDrain = (node) => setNode(node, node.Draining ? `${node.NodeId} serves again` : `${node.NodeId} is draining`,
+    {Draining: !node.Draining})
 const removeNode = (node) => run(`Removed ${node.NodeId}`,
     () => apiWrapper.delete(`/ha/nodes/${encodeURIComponent(node.NodeId)}`))
 const revokeToken = (t) => run("Join token revoked", () => apiWrapper.delete(`/ha/join-tokens/${t.Id}`))
@@ -74,8 +81,8 @@ onUnmounted(() => clearInterval(timer))
 
   <template v-if="isOrchestrator">
     <p class="lead">
-      WireGuard nodes and the active node that the VPN DNS name points to. The orchestrator probes every node through
-      the tunnel and promotes a healthy standby when the active node fails.
+      WireGuard nodes (jumpers). All of them serve clients at the same time; each has its own static DNS record. The
+      coordinator probes every node through the tunnel; the result is shown here and sent to managed clients.
     </p>
 
     <h3 class="mt-4">Nodes</h3>
@@ -86,7 +93,7 @@ onUnmounted(() => clearInterval(timer))
         <tr>
           <th scope="col">Node</th>
           <th scope="col">Public IP</th>
-          <th scope="col" class="text-center">Priority</th>
+          <th scope="col" title="What plain clients' configs can use; the public IP and client port unless set">Endpoint</th>
           <th scope="col">Probe</th>
           <th scope="col">Heartbeat</th>
           <th scope="col" class="text-center" title="Clients with a recent handshake on this node's kernel">Connected</th>
@@ -97,10 +104,17 @@ onUnmounted(() => clearInterval(timer))
         <tr v-for="node in status.Nodes" :key="node.NodeId">
           <td>
             {{ node.NodeId }}
-            <span v-if="node.IsActive" class="badge bg-success ms-1">active</span>
+            <span v-if="node.Draining" class="badge bg-warning text-dark ms-1"
+                  title="Still serves, but managed clients move away and pick it last">draining</span>
           </td>
           <td><code>{{ node.PublicIp }}</code></td>
-          <td class="text-center">{{ node.Priority }}</td>
+          <td>
+            <code>{{ node.Endpoint }}</code>
+            <button class="btn btn-sm btn-link" :disabled="busy" @click="editEndpoint(node)"
+                    :aria-label="`Edit the endpoint of ${node.NodeId}`" title="Edit endpoint">
+              <i class="fa-solid fa-pen"></i>
+            </button>
+          </td>
           <td>
             <span class="badge" :class="node.LastProbeOk ? 'bg-success' : 'bg-danger'">
               {{ node.LastProbeOk ? 'ok' : (node.LastProbeAt ? `failing (${node.ConsecutiveFails})` : 'pending') }}
@@ -108,18 +122,14 @@ onUnmounted(() => clearInterval(timer))
             <small class="text-muted ms-1">{{ node.LastProbeResult }} · {{ age(node.LastProbeAt) }}</small>
           </td>
           <td>{{ age(node.LastHeartbeat) }}</td>
-          <td class="text-center">
-            {{ node.ConnectedPeers }}
-            <span v-if="!node.IsActive && node.ConnectedPeers > 0" class="badge bg-warning text-dark ms-1"
-                  title="These clients did not follow DNS to the active node yet">clients stuck on this node</span>
-          </td>
+          <td class="text-center">{{ node.ConnectedPeers }}</td>
           <td class="text-end text-nowrap">
-            <button class="btn btn-sm btn-primary me-1" :disabled="busy || node.IsActive" @click="promote(node)"
-                    title="Make this the active node and point DNS at it">
-              <i class="fa-solid fa-arrow-up"></i> Promote
+            <button class="btn btn-sm btn-outline-secondary me-1" :disabled="busy" @click="toggleDrain(node)"
+                    :title="node.Draining ? 'Let managed clients pick this node again' : 'Move managed clients away (decommission)'">
+              {{ node.Draining ? 'Undrain' : 'Drain' }}
             </button>
-            <button class="btn btn-sm btn-outline-danger" :disabled="busy || node.IsActive" @click="removeNode(node)"
-                    title="Remove this standby from the cluster">
+            <button class="btn btn-sm btn-outline-danger" :disabled="busy || !node.Draining" @click="removeNode(node)"
+                    :aria-label="`Remove ${node.NodeId}`" title="Remove this node from the cluster (drain it first)">
               <i class="fa-solid fa-trash"></i>
             </button>
           </td>
@@ -127,25 +137,9 @@ onUnmounted(() => clearInterval(timer))
         </tbody>
       </table>
     </div>
-    <p class="text-muted small" v-if="status.ChangedBy">
-      Last change: {{ new Date(status.ChangedAt).toLocaleString() }} by {{ status.ChangedBy }}
+    <p class="text-muted small">
+      Exit health per node is shown under <RouterLink :to="{ name: 'routing' }">Routing</RouterLink>.
     </p>
-
-    <template v-if="status.ExitCheck?.ExpectedIp">
-      <h3 class="mt-4">Exit check</h3>
-      <p class="mb-1">
-        Expected egress IP <code>{{ status.ExitCheck.ExpectedIp }}</code>
-        <span class="badge ms-1" :class="status.ExitCheck.Ok ? 'bg-success' : (status.ExitCheck.At ? 'bg-danger' : 'bg-secondary')">
-          {{ status.ExitCheck.Ok ? 'ok' : (status.ExitCheck.At ? 'failed' : 'pending') }}
-        </span>
-        <small class="text-muted ms-1">{{ status.ExitCheck.Result }} · {{ age(status.ExitCheck.At) }}</small>
-      </p>
-      <p class="text-muted small">
-        Informational only, does not trigger failover: traffic from the active node is sent through the active exit
-        node and its egress IP is compared. Exit nodes are managed under
-        <RouterLink :to="{ name: 'routing' }">Routing</RouterLink>.
-      </p>
-    </template>
 
     <h3 class="mt-4">Join tokens</h3>
     <form class="row g-2 align-items-end" @submit.prevent="createToken">

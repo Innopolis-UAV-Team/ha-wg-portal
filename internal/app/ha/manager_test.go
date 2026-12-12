@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +40,7 @@ func newTestManager(t *testing.T) (*Manager, *adapters.SqlRepo, *config.Config) 
 	cfg.Database.EncryptionPassphrase = "test-passphrase"
 	cfg.Ha = config.HaConfig{Role: config.HaRoleOrchestrator, NodeId: "orch", PublicIp: "198.51.100.1",
 		DataDir: t.TempDir(), Galera: config.HaGaleraConfig{ClusterName: "test"}}
-	return NewManager(cfg, repo, nil, nil), repo, cfg
+	return NewManager(cfg, repo, nil), repo, cfg
 }
 
 func TestRegister(t *testing.T) {
@@ -66,7 +63,7 @@ func TestRegister(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := RegisterRequest{NodeId: "node-a", PublicIp: "203.0.113.10", Priority: 5}
+	req := RegisterRequest{NodeId: "node-a", PublicIp: "203.0.113.10"}
 	if _, err := m.Register(ctx, "wrong", req); !errors.Is(err, ErrInvalidJoinToken) {
 		t.Fatalf("wrong token: got %v", err)
 	}
@@ -130,17 +127,6 @@ func TestRegister(t *testing.T) {
 	}
 }
 
-type fakeDns struct {
-	ip     string
-	oldIps []string
-	err    error
-}
-
-func (f *fakeDns) SetA(_ context.Context, ip string, oldIps []string) error {
-	f.ip, f.oldIps = ip, oldIps
-	return f.err
-}
-
 func TestNodeRefreshesMembers(t *testing.T) {
 	m, repo, cfg := newTestManager(t)
 	cfg.Ha.Role, cfg.Ha.NodeId, cfg.Ha.PublicIp = config.HaRoleNode, "a", "203.0.113.1"
@@ -166,100 +152,6 @@ func TestNodeRefreshesMembers(t *testing.T) {
 	}
 }
 
-func TestPromote(t *testing.T) {
-	m, repo, _ := newTestManager(t)
-	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
-	for _, n := range []domain.HaNode{{NodeId: "a", PublicIp: "203.0.113.1"}, {NodeId: "b", PublicIp: "203.0.113.2"}} {
-		if err := repo.SaveHaNode(ctx, &n); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	dns := &fakeDns{err: errors.New("api down")}
-	m.dns = dns
-	if err := m.Promote(ctx, "b", "test"); err == nil {
-		t.Fatal("expected dns error")
-	}
-	if s, _ := repo.GetHaState(ctx); s.ActiveNodeId != "" {
-		t.Fatal("state must not change when DNS fails")
-	}
-
-	dns.err = nil
-	if err := m.Promote(ctx, "b", "test"); err != nil {
-		t.Fatal(err)
-	}
-	if dns.ip != "203.0.113.2" || len(dns.oldIps) != 1 || dns.oldIps[0] != "203.0.113.1" {
-		t.Fatalf("unexpected dns call %+v", dns)
-	}
-	if s, _ := repo.GetHaState(ctx); s.ActiveNodeId != "b" || s.ChangedBy != "test" {
-		t.Fatalf("unexpected state %+v", s)
-	}
-	if err := m.RemoveNode(ctx, "b"); !errors.Is(err, domain.ErrInvalidData) {
-		t.Fatalf("removing the active node must fail, got %v", err)
-	}
-}
-
-func TestRegRuDns(t *testing.T) {
-	var calls []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		if r.Form.Get("input_format") != "json" {
-			t.Errorf("missing input_format")
-		}
-		var in map[string]any
-		_ = json.Unmarshal([]byte(r.Form.Get("input_data")), &in)
-		calls = append(calls, strings.TrimPrefix(r.URL.Path, "/api/regru2/")+" "+
-			url.Values{"ip": {toStr(in["ipaddr"])}, "content": {toStr(in["content"])}}.Encode())
-		listing := strings.HasSuffix(r.URL.Path, "get_resource_records")
-		if in["username"] != "user" || (in["subdomain"] != "vpn" && !listing) {
-			t.Errorf("unexpected input %v", in)
-		}
-		if listing {
-			_, _ = w.Write([]byte(`{"result":"success","answer":{"domains":[{"dname":"example.com",` +
-				`"result":"success",` +
-				`"rrs":[{"subname":"vpn","rectype":"A","content":"203.0.113.1"},` +
-				`{"subname":"vpn","rectype":"A","content":"203.0.113.9"},` +
-				`{"subname":"www","rectype":"A","content":"203.0.113.3"}]}]}}`))
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "remove_record") && in["content"] == "203.0.113.9" {
-			_, _ = w.Write([]byte(`{"result":"success","answer":{"domains":[{"dname":"example.com","result":"error","error_code":"NO_RECORD"}]}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"result":"success","answer":{"domains":[{"dname":"example.com","result":"success"}]}}`))
-	}))
-	defer srv.Close()
-
-	d := NewRegRuDns(config.HaRegRuConfig{ApiUrl: srv.URL + "/api/regru2/", Username: "user", Password: "pw",
-		Zone: "example.com", Subdomain: "vpn"})
-	err := d.SetA(context.Background(), "203.0.113.2",
-		[]string{"203.0.113.1", "203.0.113.2", "203.0.113.9", "203.0.113.3"})
-	var partial *PartialDnsError
-	if !errors.As(err, &partial) {
-		t.Fatalf("expected partial error, got %v", err)
-	}
-	want := []string{
-		"zone/get_resource_records content=&ip=",
-		"zone/add_alias content=&ip=203.0.113.2",
-		"zone/remove_record content=203.0.113.1&ip=",
-		"zone/remove_record content=203.0.113.9&ip=",
-		"zone/remove_record content=203.0.113.3&ip=",
-	}
-	if strings.Join(calls, "|") != strings.Join(want, "|") {
-		t.Fatalf("calls %v, want %v", calls, want)
-	}
-
-	// fail-back to an IP that still has its record: nothing to add, old records are still removed
-	calls = nil
-	if err := d.SetA(context.Background(), "203.0.113.1", []string{"203.0.113.2"}); err != nil {
-		t.Fatal(err)
-	}
-	want = []string{"zone/get_resource_records content=&ip=", "zone/remove_record content=203.0.113.2&ip="}
-	if strings.Join(calls, "|") != strings.Join(want, "|") {
-		t.Fatalf("calls %v", calls)
-	}
-}
-
 func TestProbePort(t *testing.T) {
 	for endpoint, want := range map[string]string{
 		"vpn.example.com:41489": "41489", // port forward 41489 -> listen port 41488
@@ -270,11 +162,6 @@ func TestProbePort(t *testing.T) {
 			t.Errorf("%q: got %s, want %s", endpoint, got, want)
 		}
 	}
-}
-
-func toStr(v any) string {
-	s, _ := v.(string)
-	return s
 }
 
 func TestGetStatus_ConnectedPeers(t *testing.T) {
@@ -312,6 +199,9 @@ func TestGetStatus_ConnectedPeers(t *testing.T) {
 		t.Fatalf("unexpected connected peers %v", s.ConnectedPeers)
 	}
 
+	if err := repo.SaveHaNode(ctx, &domain.HaNode{NodeId: "b", Draining: true}); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.RemoveNode(ctx, "b"); err != nil {
 		t.Fatal(err)
 	}
@@ -343,5 +233,88 @@ func TestNodeMeshKey(t *testing.T) {
 	node, err := repo.GetHaNode(context.Background(), "a")
 	if err != nil || node.MeshPublicKey != again.PublicKey().String() {
 		t.Fatalf("heartbeat must publish the mesh public key: %+v %v", node, err)
+	}
+}
+
+// Draining: an admin setting next to the node's own columns; only a draining node can be removed.
+func TestSetNodeAndRemove(t *testing.T) {
+	m, repo, _ := newTestManager(t)
+	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
+	if err := repo.SaveHaNode(ctx, &domain.HaNode{NodeId: "a", PublicIp: "203.0.113.1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"a.vpn.example.com", ":51820", "a.vpn.example.com:0", "a.vpn.example.com:x"} {
+		if err := m.SetNode(ctx, "a", bad, false, "test"); !errors.Is(err, domain.ErrInvalidData) {
+			t.Fatalf("%q: got %v", bad, err)
+		}
+	}
+	if err := m.SetNode(ctx, "x", "", true, "test"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unknown node: got %v", err)
+	}
+	if err := m.RemoveNode(ctx, "a"); !errors.Is(err, domain.ErrInvalidData) {
+		t.Fatalf("removing a serving node must fail, got %v", err)
+	}
+	if err := m.SetNode(ctx, "a", "a.vpn.example.com:51820", true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.TouchHaNodeHeartbeat(ctx, "a", time.Now(), "v", "key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateHaNodeProbe(ctx, "a", true, "203.0.113.1", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := m.GetStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := s.Nodes[0]; !n.Draining || n.Endpoint != "a.vpn.example.com:51820" || !n.LastProbeOk {
+		t.Fatalf("heartbeat or probe overwrote the settings: %+v", n)
+	}
+	if err := m.RemoveNode(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type fakePeers struct{ deleted []domain.PeerIdentifier }
+
+func (f *fakePeers) PreparePeer(_ context.Context, id domain.InterfaceIdentifier) (*domain.Peer, error) {
+	return &domain.Peer{InterfaceIdentifier: id}, nil
+}
+func (f *fakePeers) CreatePeer(_ context.Context, p *domain.Peer) (*domain.Peer, error) {
+	p.Identifier = "new-probe"
+	return p, nil
+}
+func (f *fakePeers) DeletePeer(_ context.Context, id domain.PeerIdentifier) error {
+	f.deleted = append(f.deleted, id)
+	return nil
+}
+
+// The exit check is gone: its probe peer is deleted, the node probe peer stays.
+func TestEnsureProbePeersDeletesExitProbe(t *testing.T) {
+	m, repo, _ := newTestManager(t)
+	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
+	peers := &fakePeers{}
+	m.peers = peers
+	if err := repo.SaveInterface(ctx, "wg0", func(*domain.Interface) (*domain.Interface, error) {
+		return &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SavePeer(ctx, "probe", func(*domain.Peer) (*domain.Peer, error) {
+		return &domain.Peer{Identifier: "probe", InterfaceIdentifier: "wg0"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveHaProbePeer(ctx, &domain.HaProbePeer{InterfaceIdentifier: "wg0", PeerIdentifier: "probe",
+		ExitPeerIdentifier: "exit-probe"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ensureProbePeers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	probes, _ := repo.GetHaProbePeers(ctx)
+	if len(peers.deleted) != 1 || peers.deleted[0] != "exit-probe" || len(probes) != 1 ||
+		probes[0].PeerIdentifier != "probe" || probes[0].ExitPeerIdentifier != "" {
+		t.Fatalf("deleted %v, probes %+v", peers.deleted, probes)
 	}
 }

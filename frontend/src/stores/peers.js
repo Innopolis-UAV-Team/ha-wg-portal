@@ -13,7 +13,7 @@ export const peerStore = defineStore('peers', {
     peers: [],
     stats: {},
     statsEnabled: false,
-    statsNode: "", // HA node whose kernel sessions are shown, empty for the active node's statuses
+    statsNode: "", // HA node whose kernel sessions are shown, empty for the statuses each peer's node writes
     peer: freshPeer(),
     prepared: freshPeer(),
     configuration: "",

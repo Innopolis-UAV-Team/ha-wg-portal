@@ -381,6 +381,33 @@ jumper and the mesh carries client↔client traffic.
      `galera_recovery` first; the lab kills all three members at once and checks the cluster state UUID.
 4. **All jumpers active:** remove DNS failover and promotion; `HaNode.Endpoint` and `Draining`; statistics by
    location; per-node CoreDNS records in the lab.
+
+   Implemented (phase 4), where it differs from the text above:
+   - Removed: `regru.go`, `failover.go`, `Promote`, the exit check, `IsActiveNode`/`SetActiveCheck`, the config
+     keys `priority`, `fail_threshold`, `min_failover_interval`, `auto_failover`, `on_promote`, `dns.regru.*` (the
+     YAML loader ignores unknown keys, so old configs still load) and `POST /ha/promote/{id}` (v0 and v1).
+     `heartbeat_timeout` stays, for the stats leader. The probe loop only records `LastProbe*`.
+   - Old columns stay in the database unused: `HaState.active_node_id`, `changed_at`, `changed_by`, `exit_check_*`
+     and `HaNode.priority` (still in the struct, so rows stay readable). An old node reads a frozen
+     `active_node_id` during the upgrade and keeps its old statistics gating until it is upgraded. `GetHaNodes`
+     orders by node id.
+   - The coordinator deletes the exit check's probe peer and clears `HaProbePeer.ExitPeerIdentifier`; the column
+     stays.
+   - `PUT /ha/nodes/{id}` `{Endpoint, Draining}` (v0 for the UI, v1 with basic auth) sets both; `Endpoint` must be
+     `host:port` or `""`. The status returns the effective `Endpoint` (`PublicIp:<port>` from the first enabled
+     server interface, the port as for the probe). The endpoint is not written into downloaded configs: a peer's
+     endpoint stays the interface default or its own.
+   - Draining only changes what the coordinator says (the HA page and the poll's `Draining`); acting on it is the
+     managed client's job (phase 5). New guard: only a draining node can be removed, replacing "not the active
+     node".
+   - Statistics: the location loop also keeps the peers located here and whether this node is the stats leader
+     (`domain.StatsLeader`: lowest node id with a heartbeat younger than `ha.heartbeat_timeout`); the collector
+     asks `routing.Manager.WritesPeerStats`/`WritesInterfaceStats` per peer and per tick. Before the first location
+     tick a node writes nothing. Ping checks are queued only for the peers this node writes. The in-memory
+     traffic deltas apply to standalone servers too (the first tick after a start reports 0).
+   - shortcut: a node's Prometheus keeps the last values of a peer that moved to another node; drop them on a
+     location change if per-node scraping becomes important.
+   - The `wg-reresolve*` client helpers stay in `deploy/ha/clients/`, documented as no longer needed.
 5. **Linux managed client:** run, health loop, endpoint pinning, failover, auto-heal, poll, state cache, exit-set.
 6. **Windows managed client.**
 

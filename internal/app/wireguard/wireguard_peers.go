@@ -464,7 +464,7 @@ func (m Manager) DeletePeer(ctx context.Context, id domain.PeerIdentifier) error
 }
 
 // GetPeerStats returns the status of the peers of the given interface. With a HA node id, the statuses are
-// built from the sessions that node's kernel reported, instead of the active node's peer_statuses.
+// built from the sessions that node's kernel reported, instead of peer_statuses (written by the node each peer is on).
 func (m Manager) GetPeerStats(
 	ctx context.Context,
 	id domain.InterfaceIdentifier,

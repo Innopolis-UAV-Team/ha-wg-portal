@@ -439,12 +439,12 @@
             }
         },
         "/ha/nodes/{id}": {
-            "delete": {
+            "put": {
                 "tags": [
                     "HA"
                 ],
-                "summary": "Remove a (non-active) node from the cluster.",
-                "operationId": "ha_handleNodeDelete",
+                "summary": "Set a node's endpoint for plain clients (\"\" = PublicIp:port) and its draining flag.",
+                "operationId": "ha_handleNodePut",
                 "parameters": [
                     {
                         "type": "string",
@@ -452,6 +452,15 @@
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "Endpoint and Draining",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.HaNodeRequest"
+                        }
                     }
                 ],
                 "responses": {
@@ -459,15 +468,13 @@
                         "description": "No content"
                     }
                 }
-            }
-        },
-        "/ha/promote/{id}": {
-            "post": {
+            },
+            "delete": {
                 "tags": [
                     "HA"
                 ],
-                "summary": "Promote a node to be the active node and point DNS at it.",
-                "operationId": "ha_handlePromotePost",
+                "summary": "Remove a draining node from the cluster.",
+                "operationId": "ha_handleNodeDelete",
                 "parameters": [
                     {
                         "type": "string",
@@ -492,7 +499,7 @@
                 "tags": [
                     "HA"
                 ],
-                "summary": "Get the HA cluster status (nodes, active node, join tokens).",
+                "summary": "Get the HA cluster status (nodes, join tokens).",
                 "operationId": "ha_handleStatusGet",
                 "responses": {
                     "200": {
@@ -1427,7 +1434,7 @@
                     },
                     {
                         "type": "string",
-                        "description": "HA node id: the sessions that node's kernel sees instead of the active node's",
+                        "description": "HA node id: the sessions that node's kernel sees instead of the combined statuses",
                         "name": "node",
                         "in": "query"
                     }
@@ -2647,23 +2654,6 @@
                 }
             }
         },
-        "model.HaExitCheck": {
-            "type": "object",
-            "properties": {
-                "At": {
-                    "type": "string"
-                },
-                "ExpectedIp": {
-                    "type": "string"
-                },
-                "Ok": {
-                    "type": "boolean"
-                },
-                "Result": {
-                    "type": "string"
-                }
-            }
-        },
         "model.HaJoinToken": {
             "type": "object",
             "properties": {
@@ -2713,8 +2703,12 @@
                 "ConsecutiveFails": {
                     "type": "integer"
                 },
-                "IsActive": {
+                "Draining": {
                     "type": "boolean"
+                },
+                "Endpoint": {
+                    "description": "effective: the admin's, else PublicIp:port",
+                    "type": "string"
                 },
                 "LastHeartbeat": {
                     "type": "string"
@@ -2731,9 +2725,6 @@
                 "NodeId": {
                     "type": "string"
                 },
-                "Priority": {
-                    "type": "integer"
-                },
                 "PublicIp": {
                     "type": "string"
                 },
@@ -2742,21 +2733,21 @@
                 }
             }
         },
+        "model.HaNodeRequest": {
+            "type": "object",
+            "properties": {
+                "Draining": {
+                    "type": "boolean"
+                },
+                "Endpoint": {
+                    "description": "host:port, \"\" = PublicIp:port",
+                    "type": "string"
+                }
+            }
+        },
         "model.HaStatus": {
             "type": "object",
             "properties": {
-                "ActiveNodeId": {
-                    "type": "string"
-                },
-                "ChangedAt": {
-                    "type": "string"
-                },
-                "ChangedBy": {
-                    "type": "string"
-                },
-                "ExitCheck": {
-                    "$ref": "#/definitions/model.HaExitCheck"
-                },
                 "JoinTokens": {
                     "type": "array",
                     "items": {
