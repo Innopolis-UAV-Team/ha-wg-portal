@@ -357,6 +357,13 @@ stay the same, so clients keep their configs. They keep connecting to the endpoi
    Once the UI shows the interfaces and peers, **delete `./data/sqlite.db`** from the orchestrator. The import
    never changes the source file: if the old installation had no passphrase, it holds every private key in
    plain text, and `./data/` is the directory you back up for the cluster CA.
+   **Before the first node joins**, check the interface (hooks run on every node, in the node's container):
+    - **Listen port.** If Docker published the old server under another port (`41489:41488`), set the
+      interface's listen port to the port in the client configs and `WG_PORTS` on the nodes to the same value.
+    - **Hooks.** An `ip rule add` without a priority lands before the overlay rule 5100 and breaks the mesh on
+      every node that starts after it: give it `priority` above 5220, or drop it. Rules for the interface's own
+      table are added by wg-portal. Replace host-specific parts (another Docker network's gateway, `ipset`
+      sidecars) with [routing policy](routing-policy.md) lists and the DNS forwarder.
 6. **Join the nodes.** They come up with the old server key, port and peers and serve at once. Point the old
    record at one of them (it stays a static record from then on) and create one record per node.
 7. **Reuse the old server, if you want.** Stop its old wg-portal and move `sqlite.db` off the server into a
