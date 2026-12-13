@@ -72,3 +72,21 @@ services:
     volumes:
       - /etc/wireguard:/etc/wireguard
       - ./data:/app/data
+
+  # Optional Pi-hole behind the DNS forwarder: COMPOSE_PROFILES=pihole in .env on every node, then put 127.0.0.1:5335
+  # first in the forwarder's upstreams. Its web UI listens on port 80 of the node's interface address (VPN only).
+  pihole:
+    image: pihole/pihole:${PIHOLE_TAG:-latest}
+    profiles: [pihole]
+    restart: unless-stopped
+    network_mode: service:net
+    environment:
+      FTLCONF_dns_port: "5335" # 53 belongs to the forwarder
+      FTLCONF_dns_listeningMode: SINGLE
+      FTLCONF_dns_interface: lo
+      FTLCONF_dns_rateLimit_count: "0" # every query comes from the forwarder, as one client
+      FTLCONF_dns_upstreams: ${PIHOLE_UPSTREAMS:-1.1.1.1;1.0.0.1}
+      FTLCONF_misc_etc_dnsmasq_d: "true"
+    volumes:
+      - ./pihole/etc:/etc/pihole
+      - ./pihole/dnsmasq.d:/etc/dnsmasq.d

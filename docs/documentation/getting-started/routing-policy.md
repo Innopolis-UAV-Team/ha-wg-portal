@@ -183,10 +183,29 @@ A Pi-hole (or any other filtering resolver) can serve as upstream when it is a p
 
 The server's own queries reach the Pi-hole through the tunnel route; they never use the exit. Caveats:
 
-- The Pi-hole sees all queries as coming from the VPN server, not from the individual clients.
+- The Pi-hole sees all queries as coming from the VPN server, not from the individual clients. Turn off its rate
+  limit (*Settings → DNS → Rate-limiting*, `0`): its default of 1000 queries a minute per client then counts the
+  whole VPN as one client.
 - **HA:** the Pi-hole is a client like any other and connects to one node; the other nodes reach it through the
   mesh. While its node is down, the Pi-hole is unreachable. A second upstream, for example a public resolver,
   serves as fallback, at the cost of bypassing the Pi-hole's filtering while it is used.
+
+### HA: a Pi-hole on every node
+
+The node compose file has an optional Pi-hole in the node's network namespace, so every node filters its own
+clients' queries and no node depends on another:
+
+1. On every node, add `COMPOSE_PROFILES=pihole` (and `PIHOLE_UPSTREAMS`, default `1.1.1.1;1.0.0.1`) to `.env`
+   and run `docker compose up -d`. It listens on `127.0.0.1:5335` only, with the rate limit off.
+2. Set the forwarder upstreams to `127.0.0.1:5335` and a public resolver as fallback.
+3. To take over an existing Pi-hole, export it under *Settings → Teleporter* (or `pihole-FTL --teleporter`)
+   and import the archive on every node: `docker compose cp <archive> pihole:/tmp/tp.zip`, then
+   `docker compose exec pihole pihole-FTL --teleporter /tmp/tp.zip`. The import skips `/etc/dnsmasq.d`: copy those
+   files to `pihole/dnsmasq.d/` on the node and restart the Pi-hole.
+
+Each node's Pi-hole keeps its own settings: make later changes (local DNS records, lists) on every node, or
+import a new export. Its web UI listens on port 80 of the node's tunnel address, so from the VPN you reach the
+UI of the node you are connected to.
 
 ## Troubleshooting
 
