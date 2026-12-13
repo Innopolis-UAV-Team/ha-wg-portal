@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/h44z/wg-portal/internal/app/routing"
 	"github.com/h44z/wg-portal/internal/clientapi"
@@ -177,12 +178,33 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 // ClientDnsQuery relays the DNS query of a registered node, identified by its public IP, to ha.doh_upstream over
 // TCP (no truncation). Other callers get ErrNoPermission: the endpoint is no open resolver.
 func (m *Manager) ClientDnsQuery(ctx context.Context, clientIp string, query []byte) ([]byte, error) {
-	nodes, err := m.repo.GetHaNodes(ctx)
+	ok, err := m.isNodeIp(ctx, clientIp)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(nodes, func(n domain.HaNode) bool { return n.PublicIp == clientIp }) {
+	if !ok {
 		return nil, domain.ErrNoPermission
 	}
 	return routing.Exchange(query, "tcp", m.cfg.Ha.DohUpstream)
+}
+
+// isNodeIp reports whether ip is a registered node's public IP. Every DNS query of every user asks, so the IPs are
+// cached for 30 s; an unknown IP reloads them (at most once a second), so a node that just joined is let in.
+func (m *Manager) isNodeIp(ctx context.Context, ip string) (bool, error) {
+	m.nodeIpsMu.Lock()
+	defer m.nodeIpsMu.Unlock()
+	age := m.now().Sub(m.nodeIpsLoaded)
+	if age < 30*time.Second && (m.nodeIps[ip] || age < time.Second) {
+		return m.nodeIps[ip], nil
+	}
+	nodes, err := m.repo.GetHaNodes(ctx)
+	if err != nil {
+		return false, err
+	}
+	m.nodeIps = make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		m.nodeIps[n.PublicIp] = true
+	}
+	m.nodeIpsLoaded = m.now()
+	return m.nodeIps[ip], nil
 }

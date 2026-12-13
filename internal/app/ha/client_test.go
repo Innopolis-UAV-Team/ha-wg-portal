@@ -173,22 +173,34 @@ func TestClientDnsQuery(t *testing.T) {
 	require.NoError(t, err)
 	defer ln.Close()
 	go func() {
-		c, err := ln.Accept()
-		if err != nil {
-			return
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var size uint16
+			_ = binary.Read(c, binary.BigEndian, &size)
+			msg := make([]byte, size)
+			_, _ = io.ReadFull(c, msg)
+			_, _ = c.Write(append(binary.BigEndian.AppendUint16(nil, size), msg...))
+			_ = c.Close()
 		}
-		defer c.Close()
-		var size uint16
-		_ = binary.Read(c, binary.BigEndian, &size)
-		msg := make([]byte, size)
-		_, _ = io.ReadFull(c, msg)
-		_, _ = c.Write(append(binary.BigEndian.AppendUint16(nil, size), msg...))
 	}()
 	cfg.Ha.DohUpstream = ln.Addr().String()
+	now := time.Now()
+	m.now = func() time.Time { return now }
 
 	_, err = m.ClientDnsQuery(ctx, "198.51.100.9", []byte("q"))
 	require.ErrorIs(t, err, domain.ErrNoPermission)
 	resp, err := m.ClientDnsQuery(ctx, "203.0.113.7", []byte("q"))
 	require.NoError(t, err)
 	assert.Equal(t, "q", string(resp))
+
+	// a node that just joined is let in after at most a second, a removed one is cached for up to 30 s
+	require.NoError(t, repo.RegisterHaNode(ctx, &domain.HaNode{NodeId: "node-b", PublicIp: "198.51.100.9"}))
+	_, err = m.ClientDnsQuery(ctx, "198.51.100.9", []byte("q"))
+	require.ErrorIs(t, err, domain.ErrNoPermission)
+	now = now.Add(2 * time.Second)
+	_, err = m.ClientDnsQuery(ctx, "198.51.100.9", []byte("q"))
+	require.NoError(t, err)
 }

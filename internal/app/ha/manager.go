@@ -75,6 +75,10 @@ type Manager struct {
 	meshIndex int    // node role: allocated on the first heartbeat that reaches the DB
 	meshKey   string // node role: private key of the wgm links, <ha.data_dir>/mesh.key
 	meshPub   string
+
+	nodeIpsMu     sync.Mutex // coordinator role: public IPs of the nodes, see isNodeIp
+	nodeIps       map[string]bool
+	nodeIpsLoaded time.Time
 }
 
 func NewManager(cfg *config.Config, repo Repo, peers PeerCreator) *Manager {

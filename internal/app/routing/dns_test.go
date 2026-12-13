@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -130,4 +132,62 @@ func TestExchangeDoh(t *testing.T) {
 	srv.Config.Handler = http.NotFoundHandler() // a non-200 status is a failed upstream
 	_, err = Exchange([]byte("q"), "udp", srv.URL+"/dns-query")
 	assert.Error(t, err)
+}
+
+func TestFitUdp(t *testing.T) {
+	query := func(ednsSize int) []byte {
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7})
+		require.NoError(t, b.StartQuestions())
+		require.NoError(t, b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName("big.example."),
+			Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}))
+		if ednsSize > 0 {
+			require.NoError(t, b.StartAdditionals())
+			var h dnsmessage.ResourceHeader
+			require.NoError(t, h.SetEDNS0(ednsSize, dnsmessage.RCodeSuccess, false))
+			require.NoError(t, b.OPTResource(h, dnsmessage.OPTResource{}))
+		}
+		msg, err := b.Finish()
+		require.NoError(t, err)
+		return msg
+	}
+	var answers []testRR
+	for i := 1; i <= 30; i++ { // about 840 bytes: over 512, under 1232
+		answers = append(answers, testRR{name: "big.example.", ttl: 60, addr: netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}).String()})
+	}
+	big := buildResponse(t, "big.example.", dnsmessage.RCodeSuccess, answers...)
+	require.Greater(t, len(big), 512)
+
+	assert.Equal(t, big, fitUdp(query(1232), big)) // fits the client's EDNS size
+	short := fitUdp(query(0), big)                 // no EDNS: 512 bytes at most
+	var m dnsmessage.Message
+	require.NoError(t, m.Unpack(short))
+	assert.True(t, m.Truncated)
+	assert.Equal(t, uint16(7), m.ID)
+	assert.Equal(t, "big.example.", m.Questions[0].Name.String())
+	assert.Empty(t, m.Answers)
+}
+
+func TestForwardTriesFailedUpstreamLast(t *testing.T) {
+	var deadHits int
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		deadHits++
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer dead.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("a")) }))
+	defer good.Close()
+
+	f := newDnsForwarder(nil, &atomic.Pointer[domainMatcher]{})
+	f.upstreams.Store(&[]string{dead.URL, good.URL})
+	assert.Equal(t, "a", string(f.forward([]byte("q"), "udp")))
+	assert.Equal(t, "a", string(f.forward([]byte("q"), "udp")))
+	assert.Equal(t, 1, deadHits, "a failed upstream is skipped while another answers")
+
+	f.failed.Store(dead.URL, time.Now().Add(-time.Second)) // retry time reached
+	f.forward([]byte("q"), "udp")
+	assert.Equal(t, 2, deadHits)
+
+	f.upstreams.Store(&[]string{dead.URL}) // the only upstream is still tried
+	assert.Nil(t, f.forward([]byte("q"), "udp"))
+	assert.Equal(t, 3, deadHits)
 }

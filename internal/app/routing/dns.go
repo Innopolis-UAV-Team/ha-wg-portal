@@ -23,6 +23,7 @@ import (
 
 const (
 	upstreamTimeout = 2 * time.Second
+	upstreamRetry   = 10 * time.Second // short: a single lost UDP packet also moves queries off the Pi-hole
 	minDnsTimeout   = 60
 	maxDnsTimeout   = 24 * 60 * 60
 )
@@ -138,6 +139,7 @@ type dnsForwarder struct {
 	sets      DnsEntryAdder
 	matcher   *atomic.Pointer[domainMatcher]
 	upstreams atomic.Pointer[[]string]
+	failed    sync.Map // upstream -> time.Time until which it is tried last
 
 	mu        sync.Mutex
 	listeners map[netip.Addr]*dnsListener
@@ -214,7 +216,7 @@ func (f *dnsForwarder) serveUdp(conn net.PacketConn) {
 		// shortcut: one goroutine per query and no rate limit, peers are trusted; add a worker pool if abused
 		go func() {
 			if resp := f.forward(query, "udp"); resp != nil {
-				_, _ = conn.WriteTo(resp, client)
+				_, _ = conn.WriteTo(fitUdp(query, resp), client)
 			}
 		}()
 	}
@@ -243,18 +245,65 @@ func (f *dnsForwarder) serveTcp(l net.Listener) {
 	}
 }
 
-// forward tries the upstreams in order and returns the first answer, or nil if all failed.
+// forward tries the upstreams in order and returns the first answer, or nil if all failed. An upstream that failed
+// in the last upstreamRetry goes last, so an unreachable one does not cost every query the timeout.
 func (f *dnsForwarder) forward(query []byte, network string) []byte {
-	for _, upstream := range *f.upstreams.Load() {
-		resp, err := Exchange(query, network, upstream)
-		if err != nil {
-			slog.Debug("routing: dns upstream failed", "upstream", upstream, "error", err)
-			continue
+	upstreams := *f.upstreams.Load()
+	now := time.Now()
+	for _, failedPass := range []bool{false, true} {
+		for _, upstream := range upstreams {
+			until, failed := f.failed.Load(upstream)
+			if (failed && now.Before(until.(time.Time))) != failedPass {
+				continue
+			}
+			resp, err := Exchange(query, network, upstream)
+			if err != nil {
+				if _, was := f.failed.Swap(upstream, time.Now().Add(upstreamRetry)); !was {
+					slog.Warn("routing: dns upstream failed, using the next one", "upstream", upstream, "error", err)
+				}
+				continue
+			}
+			if _, was := f.failed.LoadAndDelete(upstream); was {
+				slog.Info("routing: dns upstream answers again", "upstream", upstream)
+			}
+			f.learn(resp)
+			return resp
 		}
-		f.learn(resp)
-		return resp
 	}
 	return nil
+}
+
+// fitUdp returns resp if it fits the size the query allows over UDP (512 bytes, or its EDNS size), otherwise its
+// header and question with TC set, so the client asks again over TCP. A DNS over HTTPS upstream never truncates.
+func fitUdp(query, resp []byte) []byte {
+	var q dnsmessage.Message
+	if len(resp) <= 512 || q.Unpack(query) != nil {
+		return resp
+	}
+	limit := 512
+	for _, a := range q.Additionals {
+		if a.Header.Type == dnsmessage.TypeOPT {
+			limit = max(limit, int(a.Header.Class)) // the OPT record's class is the client's UDP payload size
+		}
+	}
+	if len(resp) <= limit {
+		return resp
+	}
+	var p dnsmessage.Parser
+	h, err := p.Start(resp)
+	if err != nil {
+		return resp
+	}
+	questions, err := p.AllQuestions()
+	if err != nil {
+		return resp
+	}
+	h.Truncated = true
+	short, err := (&dnsmessage.Message{Header: h, Questions: questions}).Pack()
+	if err != nil {
+		return resp
+	}
+	return short
 }
 
 func (f *dnsForwarder) learn(resp []byte) {
@@ -279,8 +328,9 @@ func Exchange(query []byte, network, upstream string) ([]byte, error) {
 			return nil, err
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("doh upstream: %s", resp.Status)
+		if resp.StatusCode != http.StatusOK { // the body says why, e.g. "not a cluster node" from the coordinator
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
+			return nil, fmt.Errorf("doh upstream: %s: %s", resp.Status, strings.TrimSpace(string(body)))
 		}
 		return io.ReadAll(io.LimitReader(resp.Body, 65535))
 	}

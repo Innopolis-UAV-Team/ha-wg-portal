@@ -157,7 +157,9 @@ even if a bypass list contains it or one of its parents.
 Domains work through the built-in DNS forwarder:
 
 1. Enable it under *DNS forwarder* and enter one or more **upstreams** (`host[:port]` or a DNS over HTTPS URL
-   such as `https://dns.example/dns-query`, tried in order with a 2 second timeout each).
+   such as `https://dns.example/dns-query`, tried in order with a 2 second timeout each). An upstream that fails
+   is tried last for the next 10 seconds, so an unreachable one does not delay every lookup; the switch is logged
+   as a warning.
 2. Set the interface's **peer DNS** to the server's tunnel address, for example `10.11.12.1`, and hand out new
    client configs (or *Apply peer defaults*).
 
