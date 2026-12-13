@@ -24,6 +24,7 @@ type ClientService interface {
 	ClientPoll(ctx context.Context, id domain.PeerIdentifier, version, clientIp string) (*clientapi.PollResponse,
 		error)
 	ClientSetExit(ctx context.Context, id domain.PeerIdentifier, exit string) (*clientapi.PollResponse, error)
+	ClientDnsQuery(ctx context.Context, clientIp string, query []byte) ([]byte, error)
 }
 
 // ClientEndpoint is the coordinator client API used by wgp-client. Requests are signed with a key derived from
@@ -49,6 +50,38 @@ func (e ClientEndpoint) RegisterRoutes(g *routegroup.Bundle) {
 	g.HandleFunc("GET /client/ip", e.handleIpGet())
 	g.HandleFunc("POST /client/poll", e.withClientAuth(e.handlePollPost))
 	g.HandleFunc("PUT /client/exit", e.withClientAuth(e.handleExitPut))
+	if e.cfg.Ha.DohUpstream != "" {
+		g.HandleFunc("POST /client/dns-query", e.handleDnsQueryPost)
+	}
+}
+
+// handleDnsQueryPost relays a DNS over HTTPS query (RFC 8484, POST) of a registered node to ha.doh_upstream.
+//
+// @ID client_handleDnsQueryPost
+// @Tags Client
+// @Summary DNS over HTTPS for the nodes' DNS forwarders (only callers with a registered node's public IP).
+// @Accept application/dns-message
+// @Produce application/dns-message
+// @Success 200 {string} string
+// @Failure 403 {string} string
+// @Router /client/dns-query [post]
+func (e ClientEndpoint) handleDnsQueryPost(w http.ResponseWriter, r *http.Request) {
+	query, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 65535))
+	if err != nil || r.Header.Get("Content-Type") != "application/dns-message" {
+		http.Error(w, "expected an application/dns-message body", http.StatusBadRequest)
+		return
+	}
+	ctx := domain.SetUserInfo(r.Context(), domain.SystemAdminContextUserInfo())
+	resp, err := e.clients.ClientDnsQuery(ctx, request.ClientIp(r, e.cfg.Web.TrustedProxies...), query)
+	switch {
+	case errors.Is(err, domain.ErrNoPermission):
+		http.Error(w, "not a cluster node", http.StatusForbidden)
+	case err != nil:
+		slog.Warn("client api: dns query failed", "upstream", e.cfg.Ha.DohUpstream, "error", err)
+		http.Error(w, "upstream failed", http.StatusBadGateway)
+	default:
+		respond.Data(w, http.StatusOK, "application/dns-message", resp)
+	}
 }
 
 // handleIpGet returns the caller's IP.

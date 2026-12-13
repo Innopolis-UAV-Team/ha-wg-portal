@@ -48,10 +48,18 @@ func (s *stubClientService) ClientSetExit(_ context.Context, _ domain.PeerIdenti
 	return &clientapi.PollResponse{Mode: clientapi.ModeClient, AssignedExit: exit}, nil
 }
 
+func (s *stubClientService) ClientDnsQuery(_ context.Context, clientIp string, query []byte) ([]byte, error) {
+	if clientIp != "203.0.113.7" {
+		return nil, domain.ErrNoPermission
+	}
+	return append([]byte("answer to "), query...), nil
+}
+
 func newClientTestServer(role config.HaRole, now time.Time) (*http.ServeMux, *stubClientService) {
 	cfg := &config.Config{}
 	cfg.Ha.Role = role
 	cfg.Web.TrustedProxies = []string{"10.0.0.1"}
+	cfg.Ha.DohUpstream = "pihole:53"
 	svc := &stubClientService{peer: "client-key", key: bytes.Repeat([]byte{7}, 32)}
 	e := NewClientEndpoint(cfg, svc)
 	e.now = func() time.Time { return now }
@@ -155,5 +163,27 @@ func TestClientApiNotOnNodes(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/client/ip", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("node serves the client api: %d", rec.Code)
+	}
+}
+
+func TestClientDnsQuery(t *testing.T) {
+	mux, _ := newClientTestServer(config.HaRoleOrchestrator, time.Now())
+	for _, tc := range []struct {
+		remote, contentType string
+		code                int
+	}{
+		{"10.0.0.1:4000", "application/dns-message", http.StatusOK},        // via the proxy, from the node's IP
+		{"10.0.0.2:4000", "application/dns-message", http.StatusForbidden}, // not a node
+		{"10.0.0.1:4000", "text/plain", http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/client/dns-query", strings.NewReader("q"))
+		req.RemoteAddr = tc.remote
+		req.Header.Set("X-Forwarded-For", "203.0.113.7")
+		req.Header.Set("Content-Type", tc.contentType)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != tc.code || (tc.code == http.StatusOK && rec.Body.String() != "answer to q") {
+			t.Errorf("%+v: %d %q", tc, rec.Code, rec.Body.String())
+		}
 	}
 }

@@ -2,7 +2,10 @@ package ha
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
+	"net"
 	"testing"
 	"time"
 
@@ -159,4 +162,33 @@ func TestAllocateMeshIndex(t *testing.T) {
 	assert.Equal(t, 1, idx) // a's index is free again
 	_, err = repo.AllocateHaNodeMeshIndex(ctx, "unknown")
 	assert.True(t, errors.Is(err, domain.ErrNotFound), err)
+}
+
+func TestClientDnsQuery(t *testing.T) {
+	m, repo, cfg := newTestManager(t)
+	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
+	require.NoError(t, repo.RegisterHaNode(ctx, &domain.HaNode{NodeId: "node-a", PublicIp: "203.0.113.7"}))
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // a DNS upstream over TCP that echoes the query
+	require.NoError(t, err)
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var size uint16
+		_ = binary.Read(c, binary.BigEndian, &size)
+		msg := make([]byte, size)
+		_, _ = io.ReadFull(c, msg)
+		_, _ = c.Write(append(binary.BigEndian.AppendUint16(nil, size), msg...))
+	}()
+	cfg.Ha.DohUpstream = ln.Addr().String()
+
+	_, err = m.ClientDnsQuery(ctx, "198.51.100.9", []byte("q"))
+	require.ErrorIs(t, err, domain.ErrNoPermission)
+	resp, err := m.ClientDnsQuery(ctx, "203.0.113.7", []byte("q"))
+	require.NoError(t, err)
+	assert.Equal(t, "q", string(resp))
 }

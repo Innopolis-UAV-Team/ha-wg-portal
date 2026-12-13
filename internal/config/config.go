@@ -245,6 +245,7 @@ func defaultConfig() *Config {
 		OrchestratorUrl:   getEnvStr("WG_PORTAL_HA_ORCHESTRATOR_URL", ""),
 		JoinToken:         getEnvStr("WG_PORTAL_HA_JOIN_TOKEN", ""),
 		CoordinatorIps:    getEnvStrSlice("WG_PORTAL_HA_COORDINATOR_IPS", nil),
+		DohUpstream:       getEnvStr("WG_PORTAL_HA_DOH_UPSTREAM", ""),
 		Galera: HaGaleraConfig{
 			ClusterName: getEnvStr("WG_PORTAL_HA_GALERA_CLUSTER_NAME", "wg-portal"),
 			SstUser:     getEnvStr("WG_PORTAL_HA_GALERA_SST_USER", "mariabackup"),

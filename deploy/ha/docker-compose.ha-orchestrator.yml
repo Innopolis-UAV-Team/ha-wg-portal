@@ -55,6 +55,24 @@ services:
       WG_PORTAL_DATABASE_DSN: "wgportal:${DB_PASSWORD}@tcp(mariadb:3306)/wgportal?charset=utf8mb4&parseTime=True&loc=Local"
       WG_PORTAL_DATABASE_ENCRYPTION_PASSPHRASE: ${ENCRYPTION_PASSPHRASE?}
       WG_PORTAL_WEB_EXTERNAL_URL: ${EXTERNAL_URL:?}
+      WG_PORTAL_HA_DOH_UPSTREAM: ${DOH_UPSTREAM:-} # pihole:53 with the pihole profile: DNS over HTTPS for the nodes
     volumes:
       - ./data:/app/data
       - ./config:/app/config
+
+  # Optional Pi-hole for all nodes: COMPOSE_PROFILES=pihole and DOH_UPSTREAM=pihole:53 in .env, then set the DNS
+  # forwarder upstream to <EXTERNAL_URL>/api/v1/client/dns-query. No DNS port is published: only wg-portal reaches it.
+  pihole:
+    image: pihole/pihole:${PIHOLE_TAG:-latest}
+    profiles: [pihole]
+    restart: unless-stopped
+    ports:
+      - "${PIHOLE_UI_BIND:-127.0.0.1:8053}:80" # web UI
+    environment:
+      FTLCONF_dns_listeningMode: ALL # queries come from wg-portal over the compose network
+      FTLCONF_dns_rateLimit_count: "0" # every query comes from wg-portal, as one client
+      FTLCONF_dns_upstreams: ${PIHOLE_UPSTREAMS:-1.1.1.1;1.0.0.1}
+      FTLCONF_misc_etc_dnsmasq_d: "true"
+    volumes:
+      - ./pihole/etc:/etc/pihole
+      - ./pihole/dnsmasq.d:/etc/dnsmasq.d

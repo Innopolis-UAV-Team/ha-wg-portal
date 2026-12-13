@@ -1,6 +1,9 @@
 package routing
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"testing"
 
@@ -100,8 +103,31 @@ func TestNormalizeUpstream(t *testing.T) {
 		"[2001:db8::53]:5": "[2001:db8::53]:5",
 		"":                 "",
 		"host:notaport":    "",
+		"https://portal.example/api/v1/client/dns-query": "https://portal.example/api/v1/client/dns-query",
+		"https:///dns-query":                             "",
+		"https://a.example/q,b":                          "",
 	} {
 		got, _ := normalizeUpstream(in)
 		assert.Equal(t, want, got, in)
 	}
+}
+
+func TestExchangeDoh(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/dns-message" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write(append([]byte("answer to "), body...))
+	}))
+	defer srv.Close()
+
+	resp, err := Exchange([]byte("q"), "udp", srv.URL+"/dns-query")
+	assert.NoError(t, err)
+	assert.Equal(t, "answer to q", string(resp))
+
+	srv.Config.Handler = http.NotFoundHandler() // a non-200 status is a failed upstream
+	_, err = Exchange([]byte("q"), "udp", srv.URL+"/dns-query")
+	assert.Error(t, err)
 }

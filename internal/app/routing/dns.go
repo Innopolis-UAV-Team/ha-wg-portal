@@ -1,12 +1,16 @@
 package routing
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -242,7 +246,7 @@ func (f *dnsForwarder) serveTcp(l net.Listener) {
 // forward tries the upstreams in order and returns the first answer, or nil if all failed.
 func (f *dnsForwarder) forward(query []byte, network string) []byte {
 	for _, upstream := range *f.upstreams.Load() {
-		resp, err := exchange(query, network, upstream)
+		resp, err := Exchange(query, network, upstream)
 		if err != nil {
 			slog.Debug("routing: dns upstream failed", "upstream", upstream, "error", err)
 			continue
@@ -265,7 +269,21 @@ func (f *dnsForwarder) learn(resp []byte) {
 	}
 }
 
-func exchange(query []byte, network, upstream string) ([]byte, error) {
+var dohClient = &http.Client{Timeout: upstreamTimeout} // shared: keeps the TLS connection to the upstream open
+
+// Exchange sends the query to the upstream: host:port over the network (udp or tcp), or a DNS over HTTPS URL.
+func Exchange(query []byte, network, upstream string) ([]byte, error) {
+	if strings.Contains(upstream, "://") {
+		resp, err := dohClient.Post(upstream, "application/dns-message", bytes.NewReader(query))
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("doh upstream: %s", resp.Status)
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, 65535))
+	}
 	conn, err := net.DialTimeout(network, upstream, upstreamTimeout)
 	if err != nil {
 		return nil, err
@@ -304,11 +322,17 @@ func writeTcpMsg(w io.Writer, msg []byte) error {
 	return err
 }
 
-// normalizeUpstream validates host[:port] and adds the default port 53.
+// normalizeUpstream validates host[:port], adding the default port 53, or a DNS over HTTPS URL.
 func normalizeUpstream(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return "", false
+	}
+	if u, err := url.Parse(s); err == nil && (u.Scheme == "https" || u.Scheme == "http") {
+		if u.Host == "" || strings.Contains(s, ",") { // the upstreams are stored comma separated
+			return "", false
+		}
+		return s, true
 	}
 	if host, port, err := net.SplitHostPort(s); err == nil {
 		p, err := net.LookupPort("udp", port)

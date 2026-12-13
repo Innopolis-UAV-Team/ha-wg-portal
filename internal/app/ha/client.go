@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/h44z/wg-portal/internal/app/routing"
 	"github.com/h44z/wg-portal/internal/clientapi"
 	"github.com/h44z/wg-portal/internal/domain"
 )
@@ -171,4 +172,17 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 		}
 	}
 	return resp, nil
+}
+
+// ClientDnsQuery relays the DNS query of a registered node, identified by its public IP, to ha.doh_upstream over
+// TCP (no truncation). Other callers get ErrNoPermission: the endpoint is no open resolver.
+func (m *Manager) ClientDnsQuery(ctx context.Context, clientIp string, query []byte) ([]byte, error) {
+	nodes, err := m.repo.GetHaNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(nodes, func(n domain.HaNode) bool { return n.PublicIp == clientIp }) {
+		return nil, domain.ErrNoPermission
+	}
+	return routing.Exchange(query, "tcp", m.cfg.Ha.DohUpstream)
 }

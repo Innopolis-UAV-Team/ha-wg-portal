@@ -825,6 +825,25 @@ info:
     title: WireGuard Portal Public API
     version: "1.0"
 paths:
+    /client/dns-query:
+        post:
+            consumes:
+                - application/dns-message
+            operationId: client_handleDnsQueryPost
+            produces:
+                - application/dns-message
+            responses:
+                "200":
+                    description: OK
+                    schema:
+                        type: string
+                "403":
+                    description: Forbidden
+                    schema:
+                        type: string
+            summary: DNS over HTTPS for the nodes' DNS forwarders (only callers with a registered node's public IP).
+            tags:
+                - Client
     /client/exit:
         put:
             operationId: client_handleExitPut

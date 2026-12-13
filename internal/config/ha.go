@@ -41,6 +41,10 @@ type HaConfig struct {
 	// CoordinatorIps are pinned in managed client configs and returned by the client poll. Default: PublicIp.
 	CoordinatorIps []string `yaml:"coordinator_ips"`
 
+	// Orchestrator only: host:port of a resolver (e.g. Pi-hole) that POST /api/v1/client/dns-query relays the DNS
+	// over HTTPS queries of registered nodes to. Empty: the endpoint is off.
+	DohUpstream string `yaml:"doh_upstream"`
+
 	// Orchestrator only: credentials handed to joining nodes.
 	Galera HaGaleraConfig `yaml:"galera"`
 }

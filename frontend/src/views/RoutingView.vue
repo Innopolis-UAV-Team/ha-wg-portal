@@ -405,7 +405,8 @@ onUnmounted(() => clearInterval(timer))
   <h3 class="mt-4">DNS forwarder</h3>
   <p class="text-muted small">
     Answers peer DNS queries on the tunnel address and learns the IPs of listed domains. Peers must use the interface's
-    tunnel address as their DNS server. A Pi-hole can be a VPN peer and serve as upstream through its tunnel IP.
+    tunnel address as their DNS server. A Pi-hole can serve as upstream: a VPN peer (single server) or the coordinator's
+    (HA, DNS over HTTPS).
   </p>
   <form @submit.prevent="saveSettings">
     <div class="form-check form-switch mb-2">
@@ -413,7 +414,7 @@ onUnmounted(() => clearInterval(timer))
       <label class="form-check-label" for="dnsEnabled">Enable DNS forwarder</label>
     </div>
     <div class="col-12 col-md-6 mb-2">
-      <label class="form-label" for="dnsUpstreams">Upstream servers (one <code>host[:port]</code> per line)</label>
+      <label class="form-label" for="dnsUpstreams">Upstream servers (one <code>host[:port]</code> or DNS over HTTPS URL per line)</label>
       <textarea id="dnsUpstreams" v-model="upstreams" class="form-control" rows="3" placeholder="10.11.12.5&#10;1.1.1.1:53"></textarea>
     </div>
     <button class="btn btn-primary" :disabled="busy" type="submit">Save</button>

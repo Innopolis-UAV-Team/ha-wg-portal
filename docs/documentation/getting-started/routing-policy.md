@@ -156,8 +156,8 @@ even if a bypass list contains it or one of its parents.
 
 Domains work through the built-in DNS forwarder:
 
-1. Enable it under *DNS forwarder* and enter one or more **upstreams** (`host[:port]`, tried in order with a
-   2 second timeout each).
+1. Enable it under *DNS forwarder* and enter one or more **upstreams** (`host[:port]` or a DNS over HTTPS URL
+   such as `https://dns.example/dns-query`, tried in order with a 2 second timeout each).
 2. Set the interface's **peer DNS** to the server's tunnel address, for example `10.11.12.1`, and hand out new
    client configs (or *Apply peer defaults*).
 
@@ -186,26 +186,27 @@ The server's own queries reach the Pi-hole through the tunnel route; they never 
 - The Pi-hole sees all queries as coming from the VPN server, not from the individual clients. Turn off its rate
   limit (*Settings → DNS → Rate-limiting*, `0`): its default of 1000 queries a minute per client then counts the
   whole VPN as one client.
-- **HA:** the Pi-hole is a client like any other and connects to one node; the other nodes reach it through the
-  mesh. While its node is down, the Pi-hole is unreachable. A second upstream, for example a public resolver,
-  serves as fallback, at the cost of bypassing the Pi-hole's filtering while it is used.
+- **HA:** a Pi-hole peer is only reachable from the node it is connected to (the nodes share the tunnel
+  address, so replies to the other nodes go astray). Use the coordinator's Pi-hole below instead.
 
-### HA: a Pi-hole on every node
+### HA: one Pi-hole on the coordinator
 
-The node compose file has an optional Pi-hole in the node's network namespace, so every node filters its own
-clients' queries and no node depends on another:
+The nodes' forwarders reach a Pi-hole next to the orchestrator over DNS over HTTPS, through the portal's own URL and
+reverse proxy. The coordinator only answers callers with the public IP of a registered node, so it is no open
+resolver (behind a reverse proxy, `web.trusted_proxies` must be set, as for the client API).
 
-1. On every node, add `COMPOSE_PROFILES=pihole` (and `PIHOLE_UPSTREAMS`, default `1.1.1.1;1.0.0.1`) to `.env`
-   and run `docker compose up -d`. It listens on `127.0.0.1:5335` only, with the rate limit off.
-2. Set the forwarder upstreams to `127.0.0.1:5335` and a public resolver as fallback.
-3. To take over an existing Pi-hole, export it under *Settings → Teleporter* (or `pihole-FTL --teleporter`)
-   and import the archive on every node: `docker compose cp <archive> pihole:/tmp/tp.zip`, then
-   `docker compose exec pihole pihole-FTL --teleporter /tmp/tp.zip`. The import skips `/etc/dnsmasq.d`: copy those
-   files to `pihole/dnsmasq.d/` on the node and restart the Pi-hole.
+1. In the orchestrator's `.env`: `COMPOSE_PROFILES=pihole`, `DOH_UPSTREAM=pihole:53` and optionally
+   `PIHOLE_UPSTREAMS` (default `1.1.1.1;1.0.0.1`), then `docker compose up -d`. The Pi-hole has no published DNS
+   port and its rate limit is off (every query comes from the coordinator). Its web UI listens on
+   `127.0.0.1:8053` (`PIHOLE_UI_BIND`).
+2. Set the forwarder upstreams to `<external URL>/api/v1/client/dns-query` and a public resolver as fallback.
+3. To take over an existing Pi-hole, export it under *Settings → Teleporter* and import it under the same menu
+   in the new one. The import skips `/etc/dnsmasq.d`: copy those files to `pihole/dnsmasq.d/` and restart the
+   Pi-hole.
 
-Each node's Pi-hole keeps its own settings: make later changes (local DNS records, lists) on every node, or
-import a new export. Its web UI listens on port 80 of the node's tunnel address, so from the VPN you reach the
-UI of the node you are connected to.
+Every lookup a client makes takes a round trip from its node to the coordinator. While the coordinator or its
+Pi-hole is down, the nodes use the fallback: names only the Pi-hole knows (local DNS records) do not resolve and
+nothing is filtered until it is back.
 
 ## Troubleshooting
 

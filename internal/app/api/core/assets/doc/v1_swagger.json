@@ -15,6 +15,35 @@
     },
     "basePath": "/api/v1",
     "paths": {
+        "/client/dns-query": {
+            "post": {
+                "consumes": [
+                    "application/dns-message"
+                ],
+                "produces": [
+                    "application/dns-message"
+                ],
+                "tags": [
+                    "Client"
+                ],
+                "summary": "DNS over HTTPS for the nodes' DNS forwarders (only callers with a registered node's public IP).",
+                "operationId": "client_handleDnsQueryPost",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/client/exit": {
             "put": {
                 "produces": [
