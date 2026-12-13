@@ -59,6 +59,10 @@ func (c *Controller) applyMeshLinks(spec domain.PolicySpec, links map[string]net
 			if err := netlink.LinkSetUp(link); err != nil {
 				return nil, fmt.Errorf("ip link set %s up: %w", name, err)
 			}
+			src := &netlink.Addr{IPNet: hostNet(domain.MeshSourceIp(spec.MeshIndex))}
+			if err := netlink.AddrReplace(link, src); err != nil {
+				return nil, fmt.Errorf("ip addr replace %s dev %s: %w", src.IPNet, name, err)
+			}
 			meshLinks[l.Index] = link
 		}
 	}

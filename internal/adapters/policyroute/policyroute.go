@@ -285,8 +285,11 @@ func (c *Controller) applyChains(ctx context.Context, f family, spec domain.Poli
 		return nil
 	}
 	// traffic into exits and the mesh is never NATed, whatever the PostUp hook does
-	err := c.fillChain(ctx, f, "nat", "POSTROUTING", chainNat, []string{"-o", exitLinkPrefix + "+", "-j", "ACCEPT"},
-		[]string{"-o", meshLinkPrefix + "+", "-j", "ACCEPT"})
+	nat := [][]string{{"-o", exitLinkPrefix + "+", "-j", "ACCEPT"}, {"-o", meshLinkPrefix + "+", "-j", "ACCEPT"}}
+	if f.nl == netlink.FAMILY_V4 { // another jumper's own traffic leaves with this jumper's interface address
+		nat = append(nat, []string{"-s", domain.MeshSourceNet, "-j", "MASQUERADE"})
+	}
+	err := c.fillChain(ctx, f, "nat", "POSTROUTING", chainNat, nat...)
 	if err != nil {
 		return err
 	}
@@ -583,7 +586,13 @@ func desiredRoutes(spec domain.PolicySpec, links map[string]netlink.Link,
 			}
 			remote[r.Dst] = true
 			_, dst, _ := net.ParseCIDR(r.Dst.String())
-			routes = append(routes, overlay(dst, wgm.Attrs().Index, r.Dst.Addr()))
+			route := overlay(dst, wgm.Attrs().Index, r.Dst.Addr())
+			// shortcut: IPv6 keeps the shared interface source, so this node cannot reach IPv6 peers on other
+			// jumpers; add an IPv6 MeshSourceNet when IPv6 tunnels are used
+			if r.Dst.Addr().Is4() && spec.MeshIndex > 0 {
+				route.Src = domain.MeshSourceIp(spec.MeshIndex).AsSlice()
+			}
+			routes = append(routes, route)
 		}
 		for _, p := range pi.Addresses {
 			_, dst, _ := net.ParseCIDR(p.Masked().String())
@@ -611,6 +620,13 @@ func desiredRoutes(spec domain.PolicySpec, links map[string]netlink.Link,
 				routes = append(routes, netlink.Route{LinkIndex: idx, Dst: defaultDst(f),
 					Table: domain.ExitRoutingTable(idx), Scope: unix.RT_SCOPE_LINK, Type: unix.RTN_UNICAST, Family: f.nl})
 			}
+		}
+	}
+	if spec.HasOverlay() {
+		for idx, wgm := range meshLinks { // the replies to that jumper's own traffic, see domain.MeshSourceIp
+			routes = append(routes, netlink.Route{Table: domain.OverlayRoutingTable,
+				Dst: hostNet(domain.MeshSourceIp(idx)), LinkIndex: wgm.Attrs().Index, Scope: unix.RT_SCOPE_LINK,
+				Type: unix.RTN_UNICAST, Family: netlink.FAMILY_V4})
 		}
 	}
 	return routes

@@ -186,8 +186,8 @@ The server's own queries reach the Pi-hole through the tunnel route; they never 
 - The Pi-hole sees all queries as coming from the VPN server, not from the individual clients. Turn off its rate
   limit (*Settings → DNS → Rate-limiting*, `0`): its default of 1000 queries a minute per client then counts the
   whole VPN as one client.
-- **HA:** a Pi-hole peer is only reachable from the node it is connected to (the nodes share the tunnel
-  address, so replies to the other nodes go astray). Use the coordinator's Pi-hole below instead.
+- **HA:** the Pi-hole connects to one node; the other nodes reach it through the mesh (IPv4). Run `wgp-client`
+  on its host so it moves to another node when its node fails, or use the coordinator's Pi-hole below.
 
 ### HA: one Pi-hole on the coordinator
 

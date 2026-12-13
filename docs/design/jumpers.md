@@ -111,7 +111,7 @@ the remote `/32`s.
 
 | pref | rule | purpose |
 |------|------|---------|
-| 5100 | `lookup <overlay>` | every server interface subnet `dev <that interface>`; the non-default allowed IPs of its non-exit peers (`GetAllowedIPs`, e.g. site-to-site networks) `dev <that interface>`; the `/32` of clients located on other jumpers `dev wgm<n>`; exit tunnel IPs `dev wgx<slot>`. Routes carry `src` = the interface's first address of the same family |
+| 5100 | `lookup <overlay>` | every server interface subnet `dev <that interface>`; the non-default allowed IPs of its non-exit peers (`GetAllowedIPs`, e.g. site-to-site networks) `dev <that interface>`; the `/32` of clients located on other jumpers `dev wgm<n>`; exit tunnel IPs `dev wgx<slot>`. Routes carry `src` = the interface's first address of the same family, except IPv4 routes `dev wgm<n>`: `src` = `169.254.87.<own mesh index>` (`domain.MeshSourceIp`, on every `wgm`), because the shared interface address would route the reply to the other jumper's own stack. That jumper masquerades `169.254.87.0/24` to its interface address (`WGP-NAT`) and routes `169.254.87.<n>/32 dev wgm<n>` here |
 | 5200 | `iif wg0 fwmark bypass lookup main` | bypass lists (unchanged) |
 | 5210 | `iif wg0 from <probe peer> lookup main` | the node probe never uses an exit (unchanged) |
 | 5215 | `iif wg0 from <client> lookup <exit table of slot>` or `lookup main` | per-client exit, or `none` |

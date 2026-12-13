@@ -171,14 +171,15 @@ func TestOverlayGateAndMeshRoutes(t *testing.T) {
 	assert.Empty(t, overlay(map[int]netlink.Link{2: wgm2}))
 	assert.Equal(t, []int{domain.RulePrefBypass}, rules())
 
-	spec.Mesh = true
+	spec.Mesh, spec.MeshIndex = true, 1
 	assert.True(t, spec.HasOverlay())
 	assert.Equal(t, []int{domain.RulePrefOverlay, domain.RulePrefBypass}, rules())
 	assert.Equal(t, []string{
-		"10.11.12.3/32 dev 9 src 10.11.12.1",
-		"192.168.60.0/24 dev 9 src 10.11.12.1", // replaces the dev wg0 route
+		"10.11.12.3/32 dev 9 src 169.254.87.1",   // this jumper's own source: replies come back over the mesh
+		"192.168.60.0/24 dev 9 src 169.254.87.1", // replaces the dev wg0 route
 		"10.11.12.0/24 dev 5 src 10.11.12.1",
 		"192.168.70.0/24 dev 5 src 10.11.12.1",
+		"169.254.87.2/32 dev 9 src <nil>", // the replies to jumper 2's own traffic
 	}, overlay(map[int]netlink.Link{2: wgm2}))
 
 	// without wgm2 the subnet route covers its peer, and its network stays on wg0

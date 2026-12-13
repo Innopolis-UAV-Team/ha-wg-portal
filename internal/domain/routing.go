@@ -37,7 +37,13 @@ const (
 const (
 	ExitLinkPrefix = "wgx" // wgx<slot>, one per exit, see docs/design/jumpers.md
 	MeshLinkPrefix = "wgm" // wgm<MeshIndex of the other jumper>
+	MeshSourceNet  = "169.254.87.0/24"
 )
+
+// MeshSourceIp is the source of jumper index's own traffic to peers on other jumpers. The jumpers share the
+// interface addresses, so a reply to those would stay on the peer's jumper; the peer's jumper masquerades this
+// address to its interface address and routes the replies back over the mesh.
+func MeshSourceIp(index int) netip.Addr { return netip.AddrFrom4([4]byte{169, 254, 87, byte(index)}) }
 
 // PolicyLinkNumber returns n if name is exactly prefix<n> with n in 1..MaxExitSlot (no sign, no leading zero): the
 // names of the routing policy's exit and mesh links.
