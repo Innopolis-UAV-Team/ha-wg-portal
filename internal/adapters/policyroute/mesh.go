@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	meshLinkPrefix = "wgm" // wgm<MeshIndex of the other jumper>, see docs/design/jumpers.md
+	meshLinkPrefix = domain.MeshLinkPrefix
 	meshDefaultMtu = 1420
 	meshKeepalive  = 25 * time.Second
 )
@@ -62,7 +62,7 @@ func (c *Controller) applyMeshLinks(spec domain.PolicySpec, links map[string]net
 			meshLinks[l.Index] = link
 		}
 	}
-	return meshLinks, deleteLinks(meshLinkPrefix, meshLinks)
+	return meshLinks, deleteLinks(meshLinkPrefix, domain.MeshPortBase, meshLinks)
 }
 
 // meshMtu is the smallest MTU of the server interfaces, 1420 if none is present.
@@ -121,7 +121,7 @@ func (c *Controller) KernelSessions(_ context.Context, interfaces []string) ([]d
 	}
 	var sessions []domain.HaPeerSession
 	for _, d := range devices {
-		if _, wgx := linkNumber(exitLinkPrefix, d.Name); !wgx && !slices.Contains(interfaces, d.Name) {
+		if _, wgx := domain.PolicyLinkNumber(exitLinkPrefix, d.Name); !wgx && !slices.Contains(interfaces, d.Name) {
 			continue
 		}
 		for _, p := range d.Peers {

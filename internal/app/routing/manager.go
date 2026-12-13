@@ -100,12 +100,14 @@ type Manager struct {
 	locationsKey string
 	here         map[domain.PeerIdentifier]bool // peers located on this node
 	statsLeader  bool                           // this node writes the statistics of peers located nowhere
+	writerClock  domain.WriterClock             // location loop only
+	skewWarned   bool
 }
 
 func NewManager(cfg *config.Config, bus EventBus, repo Repo, peers PeerUpdater, policy PolicyController) *Manager {
 	m := &Manager{cfg: cfg, bus: bus, repo: repo, peers: peers, policy: policy, now: time.Now,
 		kick: make(chan struct{}, 1), exitModes: map[domain.InterfaceIdentifier]bool{},
-		warnedDetected: map[domain.PeerIdentifier]bool{}}
+		warnedDetected: map[domain.PeerIdentifier]bool{}, writerClock: domain.WriterClock{}}
 	m.dns = newDnsForwarder(policy, &m.matcher)
 	_ = bus.Subscribe(app.TopicPeerIdentifierUpdated, m.handlePeerIdentifierUpdated)
 	return m

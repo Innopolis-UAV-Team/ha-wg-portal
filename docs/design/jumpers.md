@@ -363,6 +363,12 @@ jumper and the mesh carries client↔client traffic.
      not by timestamp, so `DATETIME` precision cannot delete fresh rows). Probe and exit peer rows are written too.
    - `HaPeerSession.Fresh()` is now 3 location ticks (15 s) instead of 3 statistics intervals, so the HA page and
      per-node stats follow the new writer. `connectedPeers` now also counts exits' `wgx` sessions on each node.
+   - Review fix: the location loop judges freshness (the session rows and the stats leader's heartbeats) by when
+     it saw a node's newest timestamp change, on its own clock (`domain.WriterClock`), not by comparing clocks. A
+     DB clock (`SELECT CURRENT_TIMESTAMP`) would not help: every node reads its local Galera member, on its own
+     host's clock. A change that proves another node's clock is more than 5 s off logs one WARN (`the clock of
+     another HA node is off, check NTP`), because handshake times of different nodes are still compared.
+     `Fresh()` stays clock-based for the HA page and per-node stats on the coordinator (display only).
    - Overlay routes of a remote peer are its `GetAllowedIPs` without default routes (its addresses as host routes
      and its extra allowed IPs). Without `wgm<j>`, its addresses get no route (the subnet route applies) and its
      networks keep `dev <iface>`.
@@ -394,9 +400,11 @@ jumper and the mesh carries client↔client traffic.
    - The coordinator deletes the exit check's probe peer and clears `HaProbePeer.ExitPeerIdentifier`; the column
      stays.
    - `PUT /ha/nodes/{id}` `{Endpoint, Draining}` (v0 for the UI, v1 with basic auth) sets both; `Endpoint` must be
-     `host:port` or `""`. The status returns the effective `Endpoint` (`PublicIp:<port>` from the first enabled
-     server interface, the port as for the probe). The endpoint is not written into downloaded configs: a peer's
-     endpoint stays the interface default or its own.
+     `host:port` or `""`. The status returns the stored `Endpoint` (`""` = automatic) and `EffectiveEndpoint`
+     (`Endpoint`, else `PublicIp:<port>` from the first enabled server interface, the port as for the probe). The UI
+     shows `EffectiveEndpoint` but sends back only `Endpoint`, so draining a node never pins the automatic endpoint
+     (review fix; before, the status returned the effective value as `Endpoint`). The endpoint is not written into
+     downloaded configs: a peer's endpoint stays the interface default or its own.
    - Draining only changes what the coordinator says (the HA page and the poll's `Draining`); acting on it is the
      managed client's job (phase 5). New guard: only a draining node can be removed, replacing "not the active
      node".
@@ -433,7 +441,10 @@ jumper and the mesh carries client↔client traffic.
    - **Exit health:** every exit's tunnel IP is pinged each tick (only VPN addresses are ever pinged), counted only
      while the jumper answers. "No usable exit" = every exit failed 3 times in a row, which also covers the
      jumper's fallback ending in unreachable (exit pings go over that jumper's `wgx`). One answer ends the split
-     tunnel. Exit failover is retried every 3 failed ticks; any failed `PUT /client/exit` logs
+     tunnel. Only a client that depends on an exit goes split: its own exit id, or `""` while the interface has a
+     default exit (the poll's `Exits[].IsDefault`). With `none`, or `""` without a default exit, its traffic never
+     uses an exit, so dead exits change nothing (review fix). Exit failover is retried every 3 failed ticks; any
+     failed `PUT /client/exit` logs
      `exit failover impossible: coordinator unreachable`.
    - **Hysteresis:** a jumper that failed is skipped for 5 minutes; the client never moves back while its jumper
      works. A "full pass" = every jumper failed within those 5 minutes; then auto-heal deletes and recreates `wgp0`

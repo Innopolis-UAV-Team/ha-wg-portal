@@ -58,6 +58,15 @@ func (r *SqlRepo) SaveHaNode(ctx context.Context, node *domain.HaNode) error {
 	return r.db.WithContext(ctx).Save(node).Error
 }
 
+// RegisterHaNode inserts the node, or on a re-registration updates only its PublicIp and RegisteredAt, keeping
+// the admin's settings, the mesh index and key, the heartbeat and the probe state.
+func (r *SqlRepo) RegisterHaNode(ctx context.Context, node *domain.HaNode) error {
+	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "node_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"public_ip", "registered_at"}),
+	}).Create(node).Error
+}
+
 // TouchHaNodeHeartbeat only updates the heartbeat, version and mesh key columns, so it never overwrites probe
 // results written concurrently by the orchestrator on another Galera member.
 func (r *SqlRepo) TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string,

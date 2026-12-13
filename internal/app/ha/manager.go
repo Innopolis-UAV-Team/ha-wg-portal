@@ -30,7 +30,7 @@ type Repo interface {
 	SaveHaState(ctx context.Context, updateFunc func(s *domain.HaState) error) error
 	GetHaNodes(ctx context.Context) ([]domain.HaNode, error)
 	GetHaNode(ctx context.Context, id string) (*domain.HaNode, error)
-	SaveHaNode(ctx context.Context, node *domain.HaNode) error
+	RegisterHaNode(ctx context.Context, node *domain.HaNode) error
 	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string) error
 	AllocateHaNodeMeshIndex(ctx context.Context, id string) (int, error)
 	UpdateHaNodeProbe(ctx context.Context, id string, ok bool, result string, at time.Time) error
@@ -371,12 +371,18 @@ func (m *Manager) createProbePeer(ctx context.Context, id domain.InterfaceIdenti
 // region admin api
 
 type Status struct {
-	State domain.HaState
-	// Nodes carry their effective Endpoint: the admin's, else PublicIp:<port of the first server interface>.
-	Nodes  []domain.HaNode
+	State  domain.HaState
+	Nodes  []StatusNode
 	Tokens []domain.HaJoinToken
 	// ConnectedPeers counts the fresh, connected sessions per node id, HA probe peers excluded.
 	ConnectedPeers map[string]int
+}
+
+// StatusNode is a node with its stored Endpoint (the admin's, "" = auto) and the endpoint plain clients get.
+type StatusNode struct {
+	domain.HaNode
+	// EffectiveEndpoint is Endpoint, else PublicIp:<port of the first server interface>; read-only.
+	EffectiveEndpoint string
 }
 
 func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
@@ -400,16 +406,21 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 	if err != nil {
 		return nil, err
 	}
+	port := 0
 	for _, iface := range interfaces {
 		if iface.Type == domain.InterfaceTypeServer && !iface.IsDisabled() {
-			port, _ := strconv.Atoi(probePort(iface))
-			for i := range nodes {
-				nodes[i].Endpoint = nodes[i].EffectiveEndpoint(port)
-			}
+			port, _ = strconv.Atoi(probePort(iface))
 			break
 		}
 	}
-	return &Status{State: *state, Nodes: nodes, Tokens: tokens, ConnectedPeers: connected}, nil
+	statusNodes := make([]StatusNode, len(nodes))
+	for i, n := range nodes {
+		statusNodes[i] = StatusNode{HaNode: n, EffectiveEndpoint: n.Endpoint}
+		if port != 0 {
+			statusNodes[i].EffectiveEndpoint = n.EffectiveEndpoint(port)
+		}
+	}
+	return &Status{State: *state, Nodes: statusNodes, Tokens: tokens, ConnectedPeers: connected}, nil
 }
 
 // SetNode sets the endpoint ("" = PublicIp:<port>) and the draining flag of a node.
@@ -564,7 +575,7 @@ func (m *Manager) Register(ctx context.Context, token string, req RegisterReques
 		return nil, fmt.Errorf("sign node certificate: %w", err)
 	}
 
-	err = m.repo.SaveHaNode(ctx, &domain.HaNode{
+	err = m.repo.RegisterHaNode(ctx, &domain.HaNode{
 		NodeId:       req.NodeId,
 		PublicIp:     req.PublicIp,
 		RegisteredAt: m.now(),

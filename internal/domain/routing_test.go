@@ -18,3 +18,12 @@ func TestDefaultRouteHelpers(t *testing.T) {
 	assert.True(t, IsExitRoutingTable(ExitRoutingTable(3)))
 	assert.False(t, IsExitRoutingTable(20003))
 }
+
+func TestIsPolicyLinkName(t *testing.T) {
+	for _, name := range []string{"wgx1", "wgx63", "wgm7"} {
+		assert.True(t, IsPolicyLinkName(name), name)
+	}
+	for _, name := range []string{"wgx0", "wgx64", "wgx01", "wgx+1", "wgxtra", "wgmgmt", "wgm", "wg0"} {
+		assert.False(t, IsPolicyLinkName(name), name)
+	}
+}

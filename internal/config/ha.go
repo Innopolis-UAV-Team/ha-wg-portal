@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"time"
 )
 
@@ -55,6 +56,11 @@ func (h HaConfig) IsNode() bool         { return h.Role == HaRoleNode }
 func (h HaConfig) IsOrchestrator() bool { return h.Role == HaRoleOrchestrator }
 
 func (h HaConfig) Validate() error {
+	for _, ip := range h.CoordinatorIps { // pinned in managed clients' configs, also on a standalone server
+		if _, err := netip.ParseAddr(ip); err != nil {
+			return fmt.Errorf("ha.coordinator_ips (default: ha.public_ip) must be IP addresses, got %q", ip)
+		}
+	}
 	switch h.Role {
 	case "", HaRoleStandalone:
 		return nil

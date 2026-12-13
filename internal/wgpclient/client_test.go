@@ -271,6 +271,24 @@ func TestNoExitSplitTunnel(t *testing.T) {
 	assert.True(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"))
 }
 
+// A client on the interface default ("") only depends on an exit if the interface has a default exit.
+func TestNoExitSplitOnlyWhenDependingOnExit(t *testing.T) {
+	l := newLab(t, false)
+	resp := pollResp()
+	resp.AssignedExit = ""
+	l.c.update(resp)
+	l.down["10.11.12.20"], l.down["10.11.12.21"] = true, true
+	l.tick(3)
+	assert.True(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"), "no default exit: never split for dead exits")
+
+	resp = pollResp()
+	resp.AssignedExit = ""
+	resp.Exits[1].IsDefault = true
+	l.c.update(resp)
+	l.tick(1)
+	assert.False(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"), "the default exit is dead: split tunnel")
+}
+
 func TestExitFailover(t *testing.T) {
 	l := newLab(t, false)
 	l.c.update(pollResp())

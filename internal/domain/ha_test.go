@@ -45,3 +45,31 @@ func TestEffectiveEndpoint(t *testing.T) {
 	assert.Equal(t, "b.vpn.example.com:51820",
 		HaNode{PublicIp: "203.0.113.1", Endpoint: "b.vpn.example.com:51820"}.EffectiveEndpoint(51821))
 }
+
+// A writer whose clock is an hour behind is fresh while its timestamp keeps changing and dead once it stops; the
+// change proves the offset.
+func TestWriterClock(t *testing.T) {
+	c := WriterClock{}
+	now := time.Now()
+	behind := now.Add(-time.Hour)
+	local, skew := c.Observe("b", behind, now)
+	assert.Equal(t, behind, local, "first sight: the writer's clock")
+	assert.Zero(t, skew)
+
+	now, behind = now.Add(LocationInterval), behind.Add(LocationInterval)
+	local, skew = c.Observe("b", behind, now)
+	assert.Equal(t, now, local, "a change is seen on the local clock")
+	assert.Less(t, skew, -55*time.Minute)
+
+	later := now.Add(4 * LocationInterval)
+	local, skew = c.Observe("b", behind, later) // b stopped writing
+	assert.Equal(t, now, local)
+	assert.Zero(t, skew)
+	assert.Greater(t, later.Sub(local), 3*LocationInterval)
+
+	local, skew = c.Observe("a", now.Add(time.Minute), now) // ahead by a minute
+	assert.Equal(t, now, local, "first sight in the future: now, so a dead writer ages")
+	assert.Zero(t, skew)
+	_, skew = c.Observe("a", now.Add(time.Minute+LocationInterval), now.Add(LocationInterval))
+	assert.Equal(t, time.Minute, skew)
+}

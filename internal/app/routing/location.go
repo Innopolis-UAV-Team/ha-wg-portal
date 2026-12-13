@@ -93,7 +93,8 @@ func (m *Manager) locate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	own := ownSessions(kernel, self, m.now(), m.cfg.Backend.ReKeyTimeoutInterval)
+	now := m.now()
+	own := ownSessions(kernel, self, now, m.cfg.Backend.ReKeyTimeoutInterval)
 	if err := m.repo.SyncHaPeerSessions(ctx, self, own); err != nil {
 		return fmt.Errorf("save sessions: %w", err)
 	}
@@ -101,7 +102,7 @@ func (m *Manager) locate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load sessions: %w", err)
 	}
-	sessions = slices.DeleteFunc(sessions, func(s domain.HaPeerSession) bool { return !s.Fresh() })
+	sessions = m.freshSessions(sessions, now)
 	probes, err := m.repo.GetHaProbePeers(ctx)
 	if err != nil {
 		return fmt.Errorf("load probe peers: %w", err)
@@ -114,7 +115,13 @@ func (m *Manager) locate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load nodes: %w", err)
 	}
-	leader := domain.StatsLeader(nodes, m.now(), m.cfg.Ha.HeartbeatTimeout) == self
+	for i, n := range nodes {
+		if n.LastHeartbeat != nil {
+			local := m.observe("heartbeat/"+n.NodeId, *n.LastHeartbeat, now)
+			nodes[i].LastHeartbeat = &local
+		}
+	}
+	leader := domain.StatsLeader(nodes, now, m.cfg.Ha.HeartbeatTimeout) == self
 	probePeers, exitPeers := map[domain.PeerIdentifier]bool{}, map[domain.PeerIdentifier]bool{}
 	for _, p := range probes {
 		probePeers[p.PeerIdentifier], probePeers[p.ExitPeerIdentifier] = true, true
@@ -144,6 +151,35 @@ func (m *Manager) locate(ctx context.Context) error {
 		m.Kick()
 	}
 	return nil
+}
+
+// freshSessions returns the sessions of the nodes that refreshed them within 3 location ticks, judged on the local
+// clock by when their newest UpdatedAt changed, so a node with a skewed clock is neither dead nor immortal.
+func (m *Manager) freshSessions(sessions []domain.HaPeerSession, now time.Time) []domain.HaPeerSession {
+	newest := map[string]time.Time{}
+	for _, s := range sessions {
+		if s.UpdatedAt.After(newest[s.NodeId]) {
+			newest[s.NodeId] = s.UpdatedAt
+		}
+	}
+	shift := map[string]time.Duration{} // writer clock -> local clock
+	for node, v := range newest {
+		shift[node] = m.observe("session/"+node, v, now).Sub(v)
+	}
+	return slices.DeleteFunc(sessions, func(s domain.HaPeerSession) bool {
+		return now.Sub(s.UpdatedAt.Add(shift[s.NodeId])) > 3*domain.LocationInterval
+	})
+}
+
+// observe moves a timestamp another node wrote to the local clock and warns once about a clock offset.
+func (m *Manager) observe(writer string, value, now time.Time) time.Time {
+	local, skew := m.writerClock.Observe(writer, value, now)
+	if skew.Abs() > domain.MaxClockSkew && !m.skewWarned {
+		m.skewWarned = true
+		slog.Warn("routing: the clock of another HA node is off, check NTP on all nodes: handshake times of "+
+			"different nodes are compared", "writer", writer, "offset", skew.Round(time.Second))
+	}
+	return local
 }
 
 // WritesPeerStats reports whether this node writes the peer's PeerStatus and metrics and runs its ping checks: the

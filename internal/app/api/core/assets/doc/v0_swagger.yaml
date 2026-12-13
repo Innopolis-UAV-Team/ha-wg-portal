@@ -103,8 +103,11 @@ definitions:
         type: integer
       Draining:
         type: boolean
+      EffectiveEndpoint:
+        description: 'what plain clients get: Endpoint, else PublicIp:port'
+        type: string
       Endpoint:
-        description: 'effective: the admin''s, else PublicIp:port'
+        description: set by the admin, "" = PublicIp:port
         type: string
       LastHeartbeat:
         type: string

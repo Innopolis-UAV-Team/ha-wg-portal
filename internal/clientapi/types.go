@@ -17,10 +17,11 @@ type Jumper struct {
 }
 
 type Exit struct {
-	PeerId   string
-	Name     string
-	TunnelIp string
-	Healthy  bool // the exit polled within 3 poll intervals
+	PeerId    string
+	Name      string
+	TunnelIp  string
+	Healthy   bool // the exit polled within 3 poll intervals
+	IsDefault bool // the interface's default exit, used by clients whose AssignedExit is ""
 }
 
 // PollRequest is the body of POST /api/v1/client/poll.

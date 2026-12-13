@@ -117,3 +117,24 @@ func TestMeshGateAndLocation(t *testing.T) {
 	assert.True(t, m.WritesPeerStats("c1"))
 	assert.False(t, m.WritesPeerStats("c2"), "b writes the peers located on b, even with a as leader")
 }
+
+// Session freshness follows when a node's rows change, not its clock: b is an hour behind and alive, c an hour
+// ahead and dead.
+func TestFreshSessionsSkewedClocks(t *testing.T) {
+	m, _, _, _ := newTestManager(t)
+	now := time.Now()
+	rows := func(b, c time.Time) []domain.HaPeerSession {
+		return []domain.HaPeerSession{{NodeId: "b", PeerIdentifier: "p1", UpdatedAt: b},
+			{NodeId: "c", PeerIdentifier: "p2", UpdatedAt: c}}
+	}
+	cAt := now.Add(time.Hour)
+	m.freshSessions(rows(now.Add(-time.Hour), cAt), now)
+	for range 4 {
+		now = now.Add(domain.LocationInterval)
+		m.freshSessions(rows(now.Add(-time.Hour), cAt), now)
+	}
+	got := m.freshSessions(rows(now.Add(-time.Hour), cAt), now)
+	require.Len(t, got, 1)
+	assert.Equal(t, "b", got[0].NodeId)
+	assert.True(t, m.skewWarned, "b's offset is logged")
+}

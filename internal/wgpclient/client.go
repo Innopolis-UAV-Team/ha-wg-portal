@@ -234,7 +234,10 @@ func (c *client) checkExits(ctx context.Context) (string, bool) {
 		wg.Go(func() { ok[i] = c.ping(ctx, netip.MustParseAddr(e.TunnelIp)) })
 	}
 	wg.Wait()
-	usable := len(exits) == 0
+	// only a client whose traffic goes to an exit (its own, or the interface default) splits for lack of exits
+	dependsOnExit := c.resp.AssignedExit != "" ||
+		slices.ContainsFunc(c.resp.Exits, func(e clientapi.Exit) bool { return e.IsDefault })
+	usable := len(exits) == 0 || !dependsOnExit
 	for i, e := range exits {
 		if ok[i] {
 			c.exitFails[e.PeerId] = 0

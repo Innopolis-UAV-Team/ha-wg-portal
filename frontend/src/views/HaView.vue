@@ -109,7 +109,8 @@ onUnmounted(() => clearInterval(timer))
           </td>
           <td><code>{{ node.PublicIp }}</code></td>
           <td>
-            <code>{{ node.Endpoint }}</code>
+            <code>{{ node.EffectiveEndpoint }}</code>
+            <span v-if="!node.Endpoint" class="text-muted small ms-1" title="Not set: the public IP and client port">auto</span>
             <button class="btn btn-sm btn-link" :disabled="busy" @click="editEndpoint(node)"
                     :aria-label="`Edit the endpoint of ${node.NodeId}`" title="Edit endpoint">
               <i class="fa-solid fa-pen"></i>

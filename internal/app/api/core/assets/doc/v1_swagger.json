@@ -1784,6 +1784,10 @@
                     "description": "the exit polled within 3 poll intervals",
                     "type": "boolean"
                 },
+                "IsDefault": {
+                    "description": "the interface's default exit, used by clients whose AssignedExit is \"\"",
+                    "type": "boolean"
+                },
                 "Name": {
                     "type": "string"
                 },
@@ -1917,60 +1921,6 @@
                 }
             }
         },
-        "domain.HaNode": {
-            "type": "object",
-            "properties": {
-                "ConsecutiveFails": {
-                    "type": "integer"
-                },
-                "Draining": {
-                    "description": "keeps serving, but managed clients move away and pick it last (decommissioning)",
-                    "type": "boolean"
-                },
-                "Endpoint": {
-                    "description": "host:port for plain clients' configs, set by the admin; \"\" = PublicIp:\u003cport\u003e",
-                    "type": "string"
-                },
-                "LastHeartbeat": {
-                    "type": "string"
-                },
-                "LastProbeAt": {
-                    "type": "string"
-                },
-                "LastProbeOk": {
-                    "type": "boolean"
-                },
-                "LastProbeResult": {
-                    "description": "observed egress IP or the probe error",
-                    "type": "string"
-                },
-                "MeshIndex": {
-                    "description": "1-63, allocated by the node on start; NULL until then",
-                    "type": "integer"
-                },
-                "MeshPublicKey": {
-                    "description": "of \u003cha.data_dir\u003e/mesh.key, written with the heartbeat: the peer key of its wgm links",
-                    "type": "string"
-                },
-                "NodeId": {
-                    "type": "string"
-                },
-                "Priority": {
-                    "description": "unused since all jumpers are active; kept for old binaries during the upgrade",
-                    "type": "integer"
-                },
-                "PublicIp": {
-                    "type": "string"
-                },
-                "RegisteredAt": {
-                    "type": "string"
-                },
-                "Version": {
-                    "description": "wg-portal version, written with the heartbeat (empty: too old for exits over wgx)",
-                    "type": "string"
-                }
-            }
-        },
         "domain.HaState": {
             "type": "object",
             "properties": {
@@ -2049,10 +1999,9 @@
                     }
                 },
                 "Nodes": {
-                    "description": "Nodes carry their effective Endpoint: the admin's, else PublicIp:\u003cport of the first server interface\u003e.",
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/domain.HaNode"
+                        "$ref": "#/definitions/ha.StatusNode"
                     }
                 },
                 "State": {
@@ -2063,6 +2012,64 @@
                     "items": {
                         "$ref": "#/definitions/domain.HaJoinToken"
                     }
+                }
+            }
+        },
+        "ha.StatusNode": {
+            "type": "object",
+            "properties": {
+                "ConsecutiveFails": {
+                    "type": "integer"
+                },
+                "Draining": {
+                    "description": "keeps serving, but managed clients move away and pick it last (decommissioning)",
+                    "type": "boolean"
+                },
+                "EffectiveEndpoint": {
+                    "description": "EffectiveEndpoint is Endpoint, else PublicIp:\u003cport of the first server interface\u003e; read-only.",
+                    "type": "string"
+                },
+                "Endpoint": {
+                    "description": "host:port for plain clients' configs, set by the admin; \"\" = PublicIp:\u003cport\u003e",
+                    "type": "string"
+                },
+                "LastHeartbeat": {
+                    "type": "string"
+                },
+                "LastProbeAt": {
+                    "type": "string"
+                },
+                "LastProbeOk": {
+                    "type": "boolean"
+                },
+                "LastProbeResult": {
+                    "description": "observed egress IP or the probe error",
+                    "type": "string"
+                },
+                "MeshIndex": {
+                    "description": "1-63, allocated by the node on start; NULL until then",
+                    "type": "integer"
+                },
+                "MeshPublicKey": {
+                    "description": "of \u003cha.data_dir\u003e/mesh.key, written with the heartbeat: the peer key of its wgm links",
+                    "type": "string"
+                },
+                "NodeId": {
+                    "type": "string"
+                },
+                "Priority": {
+                    "description": "unused since all jumpers are active; kept for old binaries during the upgrade",
+                    "type": "integer"
+                },
+                "PublicIp": {
+                    "type": "string"
+                },
+                "RegisteredAt": {
+                    "type": "string"
+                },
+                "Version": {
+                    "description": "wg-portal version, written with the heartbeat (empty: too old for exits over wgx)",
+                    "type": "string"
                 }
             }
         },

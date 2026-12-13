@@ -2,6 +2,8 @@ package domain
 
 import (
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/h44z/wg-portal/internal/clientapi"
@@ -31,6 +33,29 @@ const (
 	ExitPollFresh      = 90 * time.Second
 	ExitHandshakeFresh = 180 * time.Second // a wgx handshake younger than this makes the exit usable on a jumper
 )
+
+const (
+	ExitLinkPrefix = "wgx" // wgx<slot>, one per exit, see docs/design/jumpers.md
+	MeshLinkPrefix = "wgm" // wgm<MeshIndex of the other jumper>
+)
+
+// PolicyLinkNumber returns n if name is exactly prefix<n> with n in 1..MaxExitSlot (no sign, no leading zero): the
+// names of the routing policy's exit and mesh links.
+func PolicyLinkNumber(prefix, name string) (int, bool) {
+	rest, ok := strings.CutPrefix(name, prefix)
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(rest)
+	return n, err == nil && n >= 1 && n <= MaxExitSlot && strconv.Itoa(n) == rest
+}
+
+// IsPolicyLinkName reports whether name is one of the routing policy's exit or mesh link names.
+func IsPolicyLinkName(name string) bool {
+	_, wgx := PolicyLinkNumber(ExitLinkPrefix, name)
+	_, wgm := PolicyLinkNumber(MeshLinkPrefix, name)
+	return wgx || wgm
+}
 
 // LowestFree returns the lowest number in 1..max that is not used, 0 if all are.
 func LowestFree(used map[int]bool, max int) int {

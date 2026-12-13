@@ -27,8 +27,10 @@ users ─udp─> a.vpn.example.com ──> NODE A    b.vpn ──> NODE B    c.v
   endpoint decides its node. Plain WireGuard clients keep the endpoint of their config; the managed client
   `wgp-client` switches nodes itself.
 - **Endpoint.** Every node has an `Endpoint` (`host:port`, default `<public IP>:<client port>`), set on the
-  *High Availability* page to the node's static DNS record. It is what plain clients' configs can use. The client
-  API always hands out the public IP, because a name cannot be resolved while the tunnel is down.
+  *High Availability* page to the node's static DNS record. It is what plain clients' configs can use. The page
+  shows the effective endpoint, marked *auto* while none is set; `GET /ha/status` returns the setting as `Endpoint`
+  (`""` when unset) and the effective one as `EffectiveEndpoint`. The client API always hands out the public IP,
+  because a name cannot be resolved while the tunnel is down.
 - **Draining.** A draining node keeps serving, but managed clients move away from it and pick it last. Drain a node
   before you remove it (the UI and the API refuse to remove a node that is not draining).
 - **Health probe.** The orchestrator connects to every node's *public IP* with an in-process WireGuard client
@@ -60,7 +62,8 @@ users ─udp─> a.vpn.example.com ──> NODE A    b.vpn ──> NODE B    c.v
   other clients reach it through the mesh. A client that moves to another node is reachable from everywhere
   again after about 5–10 s; on its new node at once, because a node treats a peer whose own handshake is newer
   than the database's as local. Idle clients without keepalive are located nowhere until they send traffic.
-  The node clocks must be in sync (NTP), because handshake times of different nodes are compared.
+  The node clocks must be in sync (NTP), because handshake times of different nodes are compared. A node that
+  sees another node's clock more than 5 s off logs a warning once: `the clock of another HA node is off`.
 - **Statistics.** A peer's status, metrics and ping checks are written by the node it is located on, so nodes never
   overwrite each other. Peers located nowhere and the interface statuses are written by the node with the lowest
   node id among those with a heartbeat younger than `heartbeat_timeout`. Traffic rates come from the writer's own
@@ -245,7 +248,8 @@ What it does:
   healthy one at its first poll. When its exit fails 3 times while the node answers, it assigns the next answering
   exit (`PUT /client/exit`). When no exit answers, it drops the default routes (split tunnel): internet traffic
   leaves from the client's own connection until an exit answers again. A plain client in that situation is blocked
-  instead. Exit `none` is split tunnel too.
+  instead. Exit `none` is split tunnel too. This only applies while the client's traffic uses an exit: its own, or
+  the interface's default exit when it has none of its own. Without either, dead exits change nothing.
 - **`wgp-client exit-set --config /etc/wgp-client/wgp.conf <exit name|none|default>`** sets the exit; the service
   picks it up at its next poll.
 

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -16,19 +15,9 @@ import (
 	"github.com/h44z/wg-portal/internal/domain"
 )
 
-const exitLinkPrefix = "wgx" // wgx<slot>, one per exit, see docs/design/jumpers.md
+const exitLinkPrefix = domain.ExitLinkPrefix
 
 func exitLinkName(slot int) string { return exitLinkPrefix + strconv.Itoa(slot) }
-
-// linkNumber returns the slot or mesh index of a wgx or wgm interface name.
-func linkNumber(prefix, name string) (int, bool) {
-	rest, ok := strings.CutPrefix(name, prefix)
-	if !ok {
-		return 0, false
-	}
-	n, err := strconv.Atoi(rest)
-	return n, err == nil && n >= 1 && n <= domain.MaxExitSlot
-}
 
 // applyExitLinks creates and configures wgx<slot> for every exit of an interface that is present, and deletes the
 // other wgx interfaces. It returns the links by slot.
@@ -55,24 +44,46 @@ func (c *Controller) applyExitLinks(spec domain.PolicySpec, links map[string]net
 			}
 		}
 	}
-	return exitLinks, deleteLinks(exitLinkPrefix, exitLinks)
+	return exitLinks, deleteLinks(exitLinkPrefix, domain.ExitPortBase, exitLinks)
 }
 
-// deleteLinks deletes the WireGuard interfaces named prefix<n> that are not in keep.
-func deleteLinks(prefix string, keep map[int]netlink.Link) error {
+// deleteLinks deletes our WireGuard interfaces prefix<n> that are not in keep: ours listen on portBase+n. Another
+// interface with such a name, e.g. the admin's own, is left alone.
+func deleteLinks(prefix string, portBase int, keep map[int]netlink.Link) error {
 	all, err := netlink.LinkList()
 	if err != nil {
 		return fmt.Errorf("ip link list: %w", err)
 	}
+	var wg *wgctrl.Client
+	defer func() {
+		if wg != nil {
+			_ = wg.Close()
+		}
+	}()
 	for _, l := range all {
-		n, ok := linkNumber(prefix, l.Attrs().Name)
+		name := l.Attrs().Name
+		n, ok := domain.PolicyLinkNumber(prefix, name)
 		if !ok || l.Type() != "wireguard" || keep[n] != nil {
 			continue
 		}
-		if err := netlink.LinkDel(l); err != nil {
-			return fmt.Errorf("ip link del %s: %w", l.Attrs().Name, err)
+		if wg == nil {
+			if wg, err = wgctrl.New(); err != nil {
+				return fmt.Errorf("wgctrl: %w", err)
+			}
 		}
-		slog.Info("policyroute: removed interface", "interface", l.Attrs().Name)
+		dev, err := wg.Device(name)
+		if err != nil {
+			return fmt.Errorf("wg show %s: %w", name, err)
+		}
+		if dev.ListenPort != portBase+n {
+			slog.Warn("policyroute: not removing a WireGuard interface with a reserved name, it is not ours",
+				"interface", name, "listen_port", dev.ListenPort, "ours_listen_on", portBase+n)
+			continue
+		}
+		if err := netlink.LinkDel(l); err != nil {
+			return fmt.Errorf("ip link del %s: %w", name, err)
+		}
+		slog.Info("policyroute: removed interface", "interface", name)
 	}
 	return nil
 }
@@ -164,7 +175,7 @@ func (c *Controller) UsableExitSlots(context.Context) map[int]bool {
 		return usable
 	}
 	for _, d := range devices {
-		slot, ok := linkNumber(exitLinkPrefix, d.Name)
+		slot, ok := domain.PolicyLinkNumber(exitLinkPrefix, d.Name)
 		for _, p := range d.Peers {
 			if ok && !p.LastHandshakeTime.IsZero() && time.Since(p.LastHandshakeTime) < domain.ExitHandshakeFresh {
 				usable[slot] = true

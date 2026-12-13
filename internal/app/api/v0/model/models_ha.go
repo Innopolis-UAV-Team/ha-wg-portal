@@ -3,21 +3,23 @@ package model
 import (
 	"time"
 
+	"github.com/h44z/wg-portal/internal/app/ha"
 	"github.com/h44z/wg-portal/internal/domain"
 )
 
 type HaNode struct {
-	NodeId           string     `json:"NodeId"`
-	PublicIp         string     `json:"PublicIp"`
-	Endpoint         string     `json:"Endpoint"` // effective: the admin's, else PublicIp:port
-	Draining         bool       `json:"Draining"`
-	RegisteredAt     time.Time  `json:"RegisteredAt"`
-	LastHeartbeat    *time.Time `json:"LastHeartbeat"`
-	LastProbeAt      *time.Time `json:"LastProbeAt"`
-	LastProbeOk      bool       `json:"LastProbeOk"`
-	LastProbeResult  string     `json:"LastProbeResult"`
-	ConsecutiveFails int        `json:"ConsecutiveFails"`
-	ConnectedPeers   int        `json:"ConnectedPeers"` // fresh sessions seen by this node, HA probe peers excluded
+	NodeId            string     `json:"NodeId"`
+	PublicIp          string     `json:"PublicIp"`
+	Endpoint          string     `json:"Endpoint"`          // set by the admin, "" = PublicIp:port
+	EffectiveEndpoint string     `json:"EffectiveEndpoint"` // what plain clients get: Endpoint, else PublicIp:port
+	Draining          bool       `json:"Draining"`
+	RegisteredAt      time.Time  `json:"RegisteredAt"`
+	LastHeartbeat     *time.Time `json:"LastHeartbeat"`
+	LastProbeAt       *time.Time `json:"LastProbeAt"`
+	LastProbeOk       bool       `json:"LastProbeOk"`
+	LastProbeResult   string     `json:"LastProbeResult"`
+	ConsecutiveFails  int        `json:"ConsecutiveFails"`
+	ConnectedPeers    int        `json:"ConnectedPeers"` // fresh sessions seen by this node, HA probe peers excluded
 }
 
 type HaJoinToken struct {
@@ -52,7 +54,7 @@ type HaJoinTokenResponse struct {
 
 func NewHaStatus(
 	role string,
-	nodes []domain.HaNode,
+	nodes []ha.StatusNode,
 	tokens []domain.HaJoinToken,
 	connectedPeers map[string]int,
 ) HaStatus {
@@ -63,17 +65,18 @@ func NewHaStatus(
 	}
 	for i, n := range nodes {
 		s.Nodes[i] = HaNode{
-			NodeId:           n.NodeId,
-			PublicIp:         n.PublicIp,
-			Endpoint:         n.Endpoint,
-			Draining:         n.Draining,
-			RegisteredAt:     n.RegisteredAt,
-			LastHeartbeat:    n.LastHeartbeat,
-			LastProbeAt:      n.LastProbeAt,
-			LastProbeOk:      n.LastProbeOk,
-			LastProbeResult:  n.LastProbeResult,
-			ConsecutiveFails: n.ConsecutiveFails,
-			ConnectedPeers:   connectedPeers[n.NodeId],
+			NodeId:            n.NodeId,
+			PublicIp:          n.PublicIp,
+			Endpoint:          n.Endpoint,
+			EffectiveEndpoint: n.EffectiveEndpoint,
+			Draining:          n.Draining,
+			RegisteredAt:      n.RegisteredAt,
+			LastHeartbeat:     n.LastHeartbeat,
+			LastProbeAt:       n.LastProbeAt,
+			LastProbeOk:       n.LastProbeOk,
+			LastProbeResult:   n.LastProbeResult,
+			ConsecutiveFails:  n.ConsecutiveFails,
+			ConnectedPeers:    connectedPeers[n.NodeId],
 		}
 	}
 	for i, t := range tokens {

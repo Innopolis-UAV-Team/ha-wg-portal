@@ -105,9 +105,11 @@ func initOrchestrator(cfg *config.Config) error {
 		if err != nil {
 			return err
 		}
-		if err := writeFiles(map[string]string{caCertFile(dir): certPem, caKeyFile(dir): keyPem}); err != nil {
+		if err := writeCa(dir, certPem, keyPem); err != nil {
 			return err
 		}
+	} else if err := os.Chmod(caKeyFile(dir), 0o600); err != nil { // older versions wrote it 0640
+		return err
 	}
 	if _, err := os.Stat(filepath.Join(dir, "cert.pem")); errors.Is(err, os.ErrNotExist) {
 		certPem, err := os.ReadFile(caCertFile(dir))
@@ -292,7 +294,19 @@ func ExportCa(ctx context.Context, repo Repo, dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return writeFiles(map[string]string{caCertFile(dir): state.CaCertPem, caKeyFile(dir): state.CaKeyPem})
+	return writeCa(dir, state.CaCertPem, state.CaKeyPem)
+}
+
+// writeCa writes the cluster CA. Only wg-portal reads the key (MariaDB reads ca.pem, cert.pem and key.pem), so it
+// is 0600 and keeps its owner.
+func writeCa(dir, certPem, keyPem string) error {
+	if err := writeFiles(map[string]string{caCertFile(dir): certPem}); err != nil {
+		return err
+	}
+	if err := os.WriteFile(caKeyFile(dir), []byte(keyPem), 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", caKeyFile(dir), err)
+	}
+	return os.Chmod(caKeyFile(dir), 0o600) // WriteFile keeps the mode of an existing file
 }
 
 func readMembers(dir string) ([]string, error) {

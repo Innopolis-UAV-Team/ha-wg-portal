@@ -500,17 +500,22 @@ func TestMoveExitMarker(t *testing.T) {
 		{Identifier: "b", ExtraAllowedIPsStr: "10.0.0.0/24"},
 		{Identifier: "c", ExtraAllowedIPsStr: ""},
 		{Identifier: "d", ExtraAllowedIPsStr: "not a cidr"},
+		{Identifier: "gw", ExtraAllowedIPsStr: "0.0.0.0/0"}, // a site gateway, no candidate: never rewritten
 	}
-	changed := moveExitMarker(peers, "b", true)
+	var candidates []domain.ExitCandidate
+	for _, id := range []domain.PeerIdentifier{"a", "b", "c", "d"} {
+		candidates = append(candidates, domain.ExitCandidate{PeerIdentifier: id})
+	}
+	changed := moveExitMarker(peers, candidates, "b", true)
 	require.Len(t, changed, 2)
 	assert.Equal(t, domain.PeerIdentifier("a"), changed[0].Identifier) // loses first
 	assert.Equal(t, "", changed[0].ExtraAllowedIPsStr)
 	assert.Equal(t, "10.0.0.0/24,0.0.0.0/0,::/0", changed[1].ExtraAllowedIPsStr)
 
-	changed = moveExitMarker(peers, "c", false)
+	changed = moveExitMarker(peers, candidates, "c", false)
 	assert.Equal(t, "0.0.0.0/0", changed[len(changed)-1].ExtraAllowedIPsStr) // no ::/0 without IPv6
 
-	changed = moveExitMarker(peers, "", true)
+	changed = moveExitMarker(peers, candidates, "", true)
 	require.Len(t, changed, 1)
 	assert.Equal(t, domain.PeerIdentifier("a"), changed[0].Identifier)
 }

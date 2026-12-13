@@ -157,7 +157,8 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 		if err != nil {
 			return nil, err
 		}
-		e := clientapi.Exit{PeerId: string(c.PeerIdentifier), Name: exitPeer.DisplayName, Healthy: c.Healthy(now)}
+		e := clientapi.Exit{PeerId: string(c.PeerIdentifier), Name: exitPeer.DisplayName, Healthy: c.Healthy(now),
+			IsDefault: c.IsDefault}
 		if len(exitPeer.Interface.Addresses) > 0 {
 			e.TunnelIp = exitPeer.Interface.Addresses[0].Addr
 		}

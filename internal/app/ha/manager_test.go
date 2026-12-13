@@ -125,6 +125,55 @@ func TestRegister(t *testing.T) {
 	if _, err := m.Register(ctx, expired, req); !errors.Is(err, ErrInvalidJoinToken) {
 		t.Fatalf("expired token: got %v", err)
 	}
+
+	// re-registering a known node id (reinstall) only updates its IP and registration time
+	if err := m.SetNode(ctx, "node-a", "a.vpn.example.com:51820", true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AllocateHaNodeMeshIndex(ctx, "node-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.TouchHaNodeHeartbeat(ctx, "node-a", time.Now(), "v", "meshkey"); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := m.CreateJoinToken(ctx, time.Hour, 1)
+	if _, err := m.Register(ctx, again, RegisterRequest{NodeId: "node-a", PublicIp: "203.0.113.11"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := repo.GetHaNode(ctx, "node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.PublicIp != "203.0.113.11" || !n.Draining || n.Endpoint != "a.vpn.example.com:51820" ||
+		n.MeshIndex == nil || n.MeshPublicKey != "meshkey" || n.LastHeartbeat == nil {
+		t.Fatalf("re-registration overwrote the node: %+v", n)
+	}
+}
+
+// MariaDB never reads the CA key, so it is 0600, also when an export overwrites a 0640 one of an older version.
+func TestExportCaKeyMode(t *testing.T) {
+	_, repo, _ := newTestManager(t)
+	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
+	if err := repo.SaveHaState(ctx, func(s *domain.HaState) error {
+		s.CaCertPem, s.CaKeyPem = "cert", "key"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(caKeyFile(dir), []byte("old"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExportCa(ctx, repo, dir); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(caKeyFile(dir))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("ca-key.pem must be 0600: %v %v", info, err)
+	}
+	if cert, _ := os.ReadFile(caCertFile(dir)); string(cert) != "cert" {
+		t.Fatalf("ca.pem not written: %q", cert)
+	}
 }
 
 func TestNodeRefreshesMembers(t *testing.T) {
@@ -267,8 +316,24 @@ func TestSetNodeAndRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := s.Nodes[0]; !n.Draining || n.Endpoint != "a.vpn.example.com:51820" || !n.LastProbeOk {
+	if n := s.Nodes[0]; !n.Draining || n.Endpoint != "a.vpn.example.com:51820" || !n.LastProbeOk ||
+		n.EffectiveEndpoint != n.Endpoint {
 		t.Fatalf("heartbeat or probe overwrote the settings: %+v", n)
+	}
+	// an unset endpoint stays unset in the status, so a UI round trip (drain) does not pin the effective one
+	if err := repo.SaveInterface(ctx, "wg0", func(*domain.Interface) (*domain.Interface, error) {
+		return &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer, ListenPort: 51820}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetNode(ctx, "a", "", true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = m.GetStatus(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.Nodes[0]; n.Endpoint != "" || n.EffectiveEndpoint != "203.0.113.1:51820" {
+		t.Fatalf("want stored \"\" and effective 203.0.113.1:51820, got %q %q", n.Endpoint, n.EffectiveEndpoint)
 	}
 	if err := m.RemoveNode(ctx, "a"); err != nil {
 		t.Fatal(err)

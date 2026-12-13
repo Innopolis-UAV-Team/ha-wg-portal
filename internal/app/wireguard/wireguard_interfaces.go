@@ -138,8 +138,7 @@ func (m Manager) ImportNewInterfaces(ctx context.Context, filter ...domain.Inter
 				continue // skip interfaces that already exist
 			}
 
-			if name := string(physicalInterface.Identifier); strings.HasPrefix(name, "wgx") ||
-				strings.HasPrefix(name, "wgm") {
+			if domain.IsPolicyLinkName(string(physicalInterface.Identifier)) {
 				continue // exit and mesh links of the routing policy (adapters/policyroute)
 			}
 

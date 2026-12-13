@@ -71,12 +71,16 @@ func defaultExit(candidates []domain.ExitCandidate) *domain.ExitCandidate {
 	return nil
 }
 
-// moveExitMarker removes 0.0.0.0/0 and ::/0 from the extra allowed IPs of all peers and adds them to the
-// selected peer (::/0 only if the interface has IPv6). It returns the changed peers, losers first, so the
-// default route is never owned twice.
-func moveExitMarker(peers []domain.Peer, selected domain.PeerIdentifier, v6 bool) []domain.Peer {
+// moveExitMarker removes 0.0.0.0/0 and ::/0 from the extra allowed IPs of the exit candidates and adds them to the
+// selected one (::/0 only if the interface has IPv6). Other peers (site gateways, detected exits) are never
+// rewritten. It returns the changed peers, losers first, so the default route is never owned twice.
+func moveExitMarker(peers []domain.Peer, candidates []domain.ExitCandidate, selected domain.PeerIdentifier, v6 bool,
+) []domain.Peer {
 	var losers, winners []domain.Peer
 	for _, p := range peers {
+		if !slices.ContainsFunc(candidates, func(c domain.ExitCandidate) bool { return c.PeerIdentifier == p.Identifier }) {
+			continue
+		}
 		cidrs, err := domain.CidrsFromString(p.ExtraAllowedIPsStr)
 		if err != nil && p.ExtraAllowedIPsStr != "" && p.Identifier != selected {
 			continue // unparsable, so it carries no marker the kernel would use; never rewrite it
@@ -394,7 +398,11 @@ func (m *Manager) setMarker(ctx context.Context, id domain.InterfaceIdentifier, 
 	if err != nil {
 		return err
 	}
-	for _, p := range moveExitMarker(peers, peer, interfaceHasV6(iface)) {
+	candidates, err := m.repo.GetExitCandidates(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, p := range moveExitMarker(peers, candidates, peer, interfaceHasV6(iface)) {
 		if _, err := m.peers.UpdatePeer(ctx, &p); err != nil {
 			return fmt.Errorf("update peer %s: %w", p.Identifier, err)
 		}

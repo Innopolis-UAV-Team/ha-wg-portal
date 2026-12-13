@@ -92,6 +92,41 @@ type HaPeerSession struct {
 // LocationInterval is the tick of the location loop, the only HaPeerSession writer (docs/design/jumpers.md).
 const LocationInterval = 5 * time.Second
 
+// MaxClockSkew is the clock offset of another node above which the location loop warns: freshness does not depend
+// on the node clocks (WriterClock), but comparing the handshake times of different nodes does.
+const MaxClockSkew = 5 * time.Second
+
+// WriterClock moves the timestamps other nodes write (heartbeats, session UpdatedAt) to the local clock: it remembers
+// when this node saw each writer's newest timestamp change. Freshness then does not depend on the writers' clocks;
+// a DB clock would not help, every node reads its local Galera member. Not safe for concurrent use.
+type WriterClock map[string]writerSeen
+
+type writerSeen struct{ value, changed, checked time.Time }
+
+// Observe returns the local time the writer's newest timestamp value was written: when this node first saw it
+// change, on first sight value itself (at most now). skew is the writer's clock offset (> 0: ahead) the change proves, else 0.
+func (c WriterClock) Observe(writer string, value, now time.Time) (local time.Time, skew time.Duration) {
+	s, ok := c[writer]
+	switch {
+	case !ok:
+		s = writerSeen{value: value, changed: value}
+		if value.After(now) { // a dead writer whose clock is ahead must age too
+			s.changed = now
+		}
+	case !value.Equal(s.value):
+		// written after the previous check and at the latest now, on the local clock
+		if d := value.Sub(now); d > 0 {
+			skew = d
+		} else if d := value.Sub(s.checked); d < 0 {
+			skew = d
+		}
+		s.value, s.changed = value, now
+	}
+	s.checked = now
+	c[writer] = s
+	return s.changed, skew
+}
+
 // Fresh reports whether the node refreshed the row within 3 location ticks; rows of dead nodes are not.
 func (s HaPeerSession) Fresh() bool {
 	return time.Since(s.UpdatedAt) <= 3*LocationInterval
