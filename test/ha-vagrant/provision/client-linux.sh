@@ -13,7 +13,7 @@ resolvectl domain "$iface" '~lab.test'
 for _ in $(seq 400); do resolvectl query vpn.lab.test >/dev/null 2>&1 && break; sleep 3; done
 resolvectl query vpn.lab.test || { echo "vpn.lab.test does not resolve: no active node?" >&2; exit 1; }
 
-curl -sf -o /etc/wireguard/wg0.conf http://192.168.77.10:8099/client-linux.conf
+curl -sf --retry 60 --retry-all-errors --retry-delay 5 -o /etc/wireguard/wg0.conf http://192.168.77.10:8099/client-linux.conf
 chmod 600 /etc/wireguard/wg0.conf
 systemctl enable --now wg-quick@wg0
 # policy.test via the node's DNS forwarder, so domain bypass/blackhole rules see the lookups (lost when the

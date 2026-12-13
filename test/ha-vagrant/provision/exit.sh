@@ -23,7 +23,7 @@ done
 iptables -t nat -C POSTROUTING -s 10.11.12.0/24 -o "$lab" -j MASQUERADE 2>/dev/null ||
   iptables -t nat -A POSTROUTING -s 10.11.12.0/24 -o "$lab" -j MASQUERADE
 
-curl -sf -o /etc/wireguard/wg0.conf "http://192.168.77.10:8099/$1.conf"
+curl -sf --retry 60 --retry-all-errors --retry-delay 5 -o /etc/wireguard/wg0.conf "http://192.168.77.10:8099/$1.conf"
 chmod 600 /etc/wireguard/wg0.conf
 systemctl enable --now wg-quick@wg0
 
