@@ -97,6 +97,9 @@ An exit is an Ubuntu host running `wgp-client` in exit mode.
    `# wgp-coordinator` lines) to `/etc/wgp-client/wgp.conf` (mode 600), and
    `deploy/ha/clients/wgp-client.service` to `/etc/systemd/system`, then
    `systemctl enable --now wgp-client`.
+   **Or in Docker**, from the wg-portal image: `deploy/ha/clients/docker-compose.exit.yml`, one directory per exit,
+   with the config as `wgp.conf` and `EXIT_IP` (the host address its traffic leaves from) in `.env`. Each exit gets
+   its own network, so several exits can share a host, each leaving from its own address.
 
 `wgp-client` polls the coordinator every 30 s and caches the last answer in `/var/lib/wgp-client/state.json`, so it
 starts without the coordinator too. As an exit, it creates `wgpj<n>` per jumper (the tunnel address as `/32`,

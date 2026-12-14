@@ -73,6 +73,9 @@ func applyExit(cfg *Config, resp *clientapi.PollResponse) error {
 	}
 	for _, kv := range [][2]string{{"net/ipv4/ip_forward", "1"}, {"net/ipv4/conf/all/rp_filter", "2"},
 		{"net/ipv4/conf/default/rp_filter", "2"}, {"net/ipv6/conf/all/forwarding", "1"}} {
+		if cur, err := os.ReadFile("/proc/sys/" + kv[0]); err == nil && strings.TrimSpace(string(cur)) == kv[1] {
+			continue // already set, e.g. by Docker: /proc/sys is read-only in a container
+		}
 		if err := os.WriteFile("/proc/sys/"+kv[0], []byte(kv[1]), 0o644); err != nil {
 			slog.Warn("sysctl failed", "key", kv[0], "error", err)
 		}
