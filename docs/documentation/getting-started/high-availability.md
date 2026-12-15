@@ -291,15 +291,20 @@ mode on Windows.
 Install, in an administrator PowerShell (`wgp-client.exe` is built with `GOOS=windows go build ./cmd/wgp-client`):
 
 ```
-New-Item -ItemType Directory -Force "$env:ProgramFiles\wgp-client", "$env:ProgramData\wgp-client" | Out-Null
+New-Item -ItemType Directory -Force "$env:ProgramFiles\wgp-client" | Out-Null
 Copy-Item wgp-client.exe "$env:ProgramFiles\wgp-client\"
-Copy-Item <downloaded config> "$env:ProgramData\wgp-client\wgp.conf"
-& "$env:ProgramFiles\wgp-client\wgp-client.exe" install --config "$env:ProgramData\wgp-client\wgp.conf"
+& "$env:ProgramFiles\wgp-client\wgp-client.exe" install --config <downloaded config>
 ```
 
-`install` makes `%ProgramData%\wgp-client` readable by SYSTEM and Administrators only (the config holds the private
-key), creates the service (automatic start, restarted 10 s after a failure) and starts it. Remove a WireGuard for
-Windows tunnel with the same peer's config first: both would use the same key.
+`install` makes `%ProgramData%\wgp-client` readable by SYSTEM and Administrators only (the configs hold the private
+keys), imports the config (named after its file, without `.conf`) and connects it, creates the service (automatic
+start, restarted 10 s after a failure) and starts it. Without `--config` it installs the service with no config;
+add one with `import`. Remove a WireGuard for Windows tunnel with the same peer's config first: both would use the
+same key.
+
+The service keeps several configs in `%ProgramData%\wgp-client\configs` and runs the active one while it is
+connected; the active config and the connected state are kept in `settings.json` over a reboot. A service installed
+by an older version (`run --config <file>`) imports that file on its first start.
 
 What it does differently from Linux:
 
@@ -309,18 +314,28 @@ What it does differently from Linux:
   the allowed IPs or the MTU (exit lost or back, `exit-set none`, a new LAN) restarts the tunnel: a short blip. A
   `0.0.0.0/0` (or `::/0`) is written as its two halves, so WireGuard's kill switch stays off and the poll to the
   coordinator and the LAN stay direct.
-- **State cache** `%ProgramData%\wgp-client\state.json`.
+- **State cache** `%ProgramData%\wgp-client\state-<config>.json`.
 - **Auto-heal** reinstalls the tunnel service; a removed or stopped `wgp0` tunnel comes back within 5 s.
 - Stopping the service removes the tunnel.
 
-Commands (administrator PowerShell, `cd "$env:ProgramFiles\wgp-client"`):
+Commands (`cd "$env:ProgramFiles\wgp-client"`). These talk to the service over the local pipe
+`\\.\pipe\wgp-client` and need no administrator rights: any user logged on at the computer may use them (a
+standard user logged on over SSH or WinRM may not):
 
-- `.\wgp-client.exe exit-set <exit name|none|default>` and `.\wgp-client.exe exits`, as on Linux. Without
-  `--config`, commands use `%ProgramData%\wgp-client\wgp.conf`.
+- `.\wgp-client.exe status`: the active config, connected or not, the jumper, the exits and any error.
+- `.\wgp-client.exe list`, `import <file> [--coordinator <url>]` (replaces a config of the same name),
+  `remove <name>`.
+- `.\wgp-client.exe connect [<name>]` makes a config active and brings it up; `disconnect` takes the tunnel down.
+  Both are kept over a reboot.
+- `.\wgp-client.exe exit-set <exit name|none|default>` and `.\wgp-client.exe exits`, as on Linux, for the active
+  config; `exit-set` takes effect at once. With `--config <file>` they use that file instead (administrator).
+
+Administrator only:
+
 - `.\wgp-client.exe stop`: stops the service (removing the tunnel) and sets it to manual start, so it stays down
   after a reboot. `.\wgp-client.exe start`: back to automatic start, and starts it. The service stays installed.
 - `.\wgp-client.exe uninstall`: stops the service (removing the tunnel) and deletes it. `%ProgramData%\wgp-client`
-  stays; delete it to remove the config, the cache and the log.
+  stays; delete it to remove the configs, the caches and the log.
 - `Restart-Service wgp-client`, `Get-Service wgp-client`.
 
 Logs: `%ProgramData%\wgp-client\wgp-client.log` (`Get-Content -Wait`), with the same lines as on Linux (table

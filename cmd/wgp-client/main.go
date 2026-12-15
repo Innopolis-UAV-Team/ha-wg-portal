@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -20,22 +21,34 @@ var version = "dev"
 
 const usage = `usage: wgp-client <command> [--config <config>] [--coordinator <url>]
 
-  --config       a WireGuard config; default: the installed one (%ProgramData%\wgp-client\wgp.conf on Windows,
-                 /etc/wgp-client/wgp.conf on Linux). Without the "# wgp-coordinator" lines it is a plain tunnel:
-                 the config's endpoint, no failover, no exits.
+  --config       a WireGuard config. Without the "# wgp-coordinator" lines it is a plain tunnel: the config's
+                 endpoint, no failover, no exits. poll, exits and exit-set without it: the service's active config
+                 (Windows), else the installed one (%ProgramData%\wgp-client\wgp.conf, /etc/wgp-client/wgp.conf).
   --coordinator  make a plain config managed: the wg-portal URL (https://...). Its key is fetched and the
                  coordinator lines are written into the config, once; later commands do not need the flag.
 
 commands:
   run                          the service: the tunnel wgp0 with jumper failover, or exit mode (Linux only)
-  install                      Windows: install and start the service "wgp-client" (run as administrator)
-  uninstall                    Windows: stop the service, remove wgp0 and the service
-  start                        start the service and start it at boot again (no --config)
-  stop                         stop the service, removing the tunnel; it stays stopped after a reboot (no --config)
-  exits                        list the exits: tunnel IP, the address they leave from, health, default, yours
   poll                         ask the coordinator for the current configuration and print it
-  exit-set <exit|none|default> choose the exit (its name or peer id, "none" for split tunnel, or the default);
-                               the service picks it up at its next poll (30 s)
+  exits                        list the exits: tunnel IP, the address they leave from, health, default, yours
+  exit-set <exit|none|default> choose the exit (its name or peer id, "none" for split tunnel, or the default)
+
+Linux: start and stop the systemd unit "wgp-client"; it runs the config /etc/wgp-client/wgp.conf.
+  start                        start the service and start it at boot again
+  stop                         stop the service, removing the tunnel; it stays stopped after a reboot
+
+Windows: the service "wgp-client" keeps several configs and runs the active one; these commands need no
+administrator rights, except install, uninstall, start and stop.
+  install                      install and start the service; with --config, import that config and connect it
+  uninstall                    stop the service, remove wgp0 and the service (the configs stay)
+  start, stop                  as on Linux; stop also stops the tray's service
+  status                       the active config, connected or not, the jumper and the exits
+  list                         the configs
+  import <file>                store a config under its file name (replacing one of that name);
+                               --coordinator makes a plain one managed
+  remove <name>                delete a config
+  connect [<name>]             make the config active and bring it up; it stays up after a reboot
+  disconnect                   take the tunnel down; it stays down after a reboot
 `
 
 func main() {
@@ -45,7 +58,7 @@ func main() {
 	}
 	cmd := os.Args[1]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	configPath := fs.String("config", wgpclient.DefaultConfigPath(), "WireGuard config, managed or plain")
+	configPath := fs.String("config", "", "WireGuard config, managed or plain")
 	coordinator := fs.String("coordinator", "", "make a plain config managed: the wg-portal URL")
 	_ = fs.Parse(os.Args[2:])
 
@@ -56,101 +69,181 @@ func main() {
 }
 
 func run(cmd, configPath, coordinatorUrl string, args []string) error {
+	nargs := map[string]int{"exit-set": 1, "import": 1, "remove": 1}[cmd]
+	if cmd == "connect" && len(args) <= 1 {
+		nargs = len(args)
+	}
+	if len(args) != nargs {
+		return fmt.Errorf("%s: wrong number of arguments\n%s", cmd, usage)
+	}
+	installed := configPath
+	if installed == "" {
+		installed = wgpclient.DefaultConfigPath()
+	}
 	switch cmd {
 	case "run": // the config is read inside, so a service logs its errors
-		return runService(func(ctx context.Context) error {
-			cfg, err := readConfig(configPath, coordinatorUrl)
+		return runService(installed, func(ctx context.Context) error {
+			cfg, err := readConfig(installed, coordinatorUrl)
 			if err != nil {
 				return err
 			}
-			return wgpclient.Run(ctx, cfg, version)
+			return wgpclient.Run(ctx, cfg, version, wgpclient.Hooks{})
 		})
 	case "install":
-		if _, err := readConfig(configPath, coordinatorUrl); err != nil {
-			return err
-		}
-		return installService(configPath)
+		return installService(configPath, coordinatorUrl)
 	case "uninstall":
 		return uninstallService()
 	case "start":
 		return startService()
 	case "stop":
 		return stopService()
-	}
-	cfg, err := readConfig(configPath, coordinatorUrl)
-	if err != nil {
-		return err
-	}
-	coordinator, err := wgpclient.NewCoordinator(cfg)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	var resp any
-	switch cmd {
-	case "poll":
-		resp, err = coordinator.Poll(ctx, version)
-	case "exits":
-		p, err := coordinator.Poll(ctx, version)
+	case "status":
+		resp, err := ask(wgpclient.Request{Cmd: cmd})
 		if err != nil {
 			return err
 		}
-		return printExits(p)
-	case "exit-set":
-		if len(args) != 1 {
-			return fmt.Errorf("exit-set needs one argument\n%s", usage)
+		return printStatus(resp.Status)
+	case "list":
+		resp, err := ask(wgpclient.Request{Cmd: cmd})
+		if err != nil {
+			return err
 		}
-		exit := args[0]
-		switch exit {
-		case "default":
-			exit = ""
-		case clientapi.ExitNone:
-		default:
-			p, err := coordinator.Poll(ctx, version)
-			if err != nil {
-				return err
-			}
-			if exit, err = wgpclient.ExitId(p, exit); err != nil {
-				return err
-			}
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "CONFIG\tENDPOINT\tCOORDINATOR\tACTIVE")
+		for _, c := range resp.Configs {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Name, c.Endpoint, or(c.Coordinator, "- (plain)"),
+				map[bool]string{true: "*"}[c.Active])
 		}
-		resp, err = coordinator.SetExit(ctx, exit)
+		return w.Flush()
+	case "import":
+		content, err := os.ReadFile(args[0])
+		if err != nil {
+			return err
+		}
+		name := wgpclient.ConfigName(args[0])
+		if _, err := ask(wgpclient.Request{Cmd: cmd, Name: name, Content: string(content), Coordinator: coordinatorUrl}); err != nil {
+			return err
+		}
+		fmt.Printf("imported %q; wgp-client connect %s brings it up\n", name, name)
+		return nil
+	case "remove", "connect", "disconnect":
+		_, err := ask(wgpclient.Request{Cmd: cmd, Name: strings.Join(args, "")})
+		return err
+	case "poll", "exits", "exit-set":
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
+
+	p, err := coordinatorCall(cmd, configPath, coordinatorUrl, args)
 	if err != nil {
 		return err
 	}
+	if cmd == "exits" {
+		return printExits(p.Exits, p.AssignedExit)
+	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	return enc.Encode(resp)
+	return enc.Encode(p)
+}
+
+// coordinatorCall polls or sets the exit: through the service with its active config unless a config is named or
+// the service does not answer, else with the config file.
+func coordinatorCall(cmd, configPath, coordinatorUrl string, args []string) (*clientapi.PollResponse, error) {
+	req := wgpclient.Request{Cmd: "poll"}
+	if cmd == "exit-set" {
+		req = wgpclient.Request{Cmd: cmd, Exit: args[0]}
+	}
+	if configPath == "" && coordinatorUrl == "" {
+		resp, err := ask(req)
+		if err == nil {
+			return resp.Poll, nil
+		}
+		if !errors.Is(err, errNoService) {
+			return nil, err
+		}
+	}
+	if configPath == "" {
+		configPath = wgpclient.DefaultConfigPath()
+	}
+	cfg, err := readConfig(configPath, coordinatorUrl)
+	if err != nil {
+		return nil, err
+	}
+	coordinator, err := wgpclient.NewCoordinator(cfg)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if req.Cmd == "poll" {
+		return coordinator.Poll(ctx, version)
+	}
+	return wgpclient.ChooseExit(ctx, coordinator, version, req.Exit)
+}
+
+var errNoService = errors.New("the wgp-client service does not answer")
+
+// ask sends one request to the service.
+func ask(req wgpclient.Request) (*wgpclient.Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := dialPipe(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errNoService, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Minute))
+	return wgpclient.Ask(conn, req)
+}
+
+func or(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+func printStatus(st *wgpclient.Status) error {
+	kind := map[bool]string{true: "managed", false: "plain"}[st.Managed]
+	fmt.Printf("config:     %s\n", or(st.Config, "none (wgp-client import <file>)"))
+	if st.Config != "" {
+		fmt.Printf("kind:       %s\nconnected:  %v\n", kind, st.Connected)
+	}
+	if st.Jumper != "" {
+		fmt.Printf("jumper:     %s\n", st.Jumper)
+	}
+	if st.SplitTunnel {
+		fmt.Println("exit:       no usable exit, split tunnel")
+	}
+	if st.Error != "" {
+		fmt.Printf("error:      %s\n", st.Error)
+	}
+	if len(st.Exits) == 0 {
+		return nil
+	}
+	fmt.Println()
+	return printExits(st.Exits, st.AssignedExit)
 }
 
 // printExits prints the exits of a poll answer as a table, then which one this client uses.
-func printExits(p *clientapi.PollResponse) error {
+func printExits(exits []clientapi.Exit, assigned string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "EXIT\tTUNNEL IP\tLEAVES FROM\tHEALTHY\t")
 	yours := "the default (none set: split tunnel)"
-	for _, e := range p.Exits {
+	for _, e := range exits {
 		var notes []string
 		if e.IsDefault {
 			notes = append(notes, "default")
-			if p.AssignedExit == "" {
+			if assigned == "" {
 				yours = "the default, " + e.Name
 			}
 		}
-		if e.PeerId == p.AssignedExit {
+		if e.PeerId == assigned {
 			notes, yours = append(notes, "yours"), e.Name
 		}
-		egress := e.EgressIp
-		if egress == "" {
-			egress = "-"
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%v\t%s\n", e.Name, e.TunnelIp, egress, e.Healthy, strings.Join(notes, ", "))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%v\t%s\n", e.Name, e.TunnelIp, or(e.EgressIp, "-"), e.Healthy, strings.Join(notes, ", "))
 	}
-	if p.AssignedExit == clientapi.ExitNone {
+	if assigned == clientapi.ExitNone {
 		yours = "none (split tunnel)"
 	}
 	if err := w.Flush(); err != nil {

@@ -139,6 +139,24 @@ func (c *Coordinator) Poll(ctx context.Context, version string) (*clientapi.Poll
 	return &resp, c.call(ctx, http.MethodPost, "/api/v1/client/poll", clientapi.PollRequest{Version: version}, &resp)
 }
 
+// ChooseExit sets the exit: its name or peer id, "none" for split tunnel, or "default".
+func ChooseExit(ctx context.Context, c *Coordinator, version, exit string) (*clientapi.PollResponse, error) {
+	switch exit {
+	case "default":
+		exit = ""
+	case clientapi.ExitNone:
+	default:
+		p, err := c.Poll(ctx, version)
+		if err != nil {
+			return nil, err
+		}
+		if exit, err = ExitId(p, exit); err != nil {
+			return nil, err
+		}
+	}
+	return c.SetExit(ctx, exit)
+}
+
 func (c *Coordinator) SetExit(ctx context.Context, exit string) (*clientapi.PollResponse, error) {
 	var resp clientapi.PollResponse
 	return &resp, c.call(ctx, http.MethodPut, "/api/v1/client/exit", clientapi.SetExitRequest{Exit: exit}, &resp)

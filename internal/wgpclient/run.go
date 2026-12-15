@@ -51,19 +51,51 @@ func saveState(path string, resp *clientapi.PollResponse) error {
 	return os.WriteFile(path, raw, 0o600)
 }
 
+// Hooks connect Run to the Windows service (service.go); the zero value runs standalone.
+type Hooks struct {
+	StatePath string          // the cache of the last poll answer; "" = StatePath()
+	Report    func(Live)      // called after every round with what the tunnel does now
+	PollNow   <-chan struct{} // poll at once, e.g. after the exit was changed over the pipe
+}
+
+// Live is what the running config does now.
+type Live struct {
+	Jumper       string // the jumper in use, or the config's endpoint before any coordinator answer
+	Exits        []clientapi.Exit
+	AssignedExit string // as in clientapi.PollResponse
+	SplitTunnel  bool   // no usable exit
+}
+
+func (h Hooks) report(c *client) {
+	if h.Report == nil {
+		return
+	}
+	l := Live{SplitTunnel: c.noExit}
+	if c.endpoint.IsValid() {
+		l.Jumper = jumperName(c.jumper, c.endpoint)
+	}
+	if c.resp != nil {
+		l.Exits, l.AssignedExit = c.resp.Exits, c.resp.AssignedExit
+	}
+	h.Report(l)
+}
+
 // Run is the service until ctx ends: it polls the coordinator every 30 s and applies the answer; in client mode
 // the health loop runs every 5 s. Calls to the coordinator run in the background, so a coordinator that is down
 // never delays the health loop. Only signed answers are cached, so a start without the coordinator still knows the
 // mode and the jumpers. Everything it configured is removed when it stops.
-func Run(ctx context.Context, cfg *Config, version string) error {
+func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 	if !cfg.Managed() {
-		return runPlain(ctx, cfg)
+		return runPlain(ctx, cfg, h)
 	}
 	coordinator, err := NewCoordinator(cfg)
 	if err != nil {
 		return err
 	}
-	statePath := StatePath()
+	statePath := h.StatePath
+	if statePath == "" {
+		statePath = StatePath()
+	}
 	cached, err := loadState(statePath)
 	if err != nil {
 		cached = nil
@@ -144,10 +176,13 @@ func Run(ctx context.Context, cfg *Config, version string) error {
 	healthTicker := time.NewTicker(healthInterval)
 	defer healthTicker.Stop()
 	for {
+		h.report(c)
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-pollTicker.C:
+			ask(nil)
+		case <-h.PollNow: // shortcut: dropped while a poll runs, the next one follows within 30 s
 			ask(nil)
 		case <-healthTicker.C:
 			health()
@@ -183,7 +218,7 @@ func Run(ctx context.Context, cfg *Config, version string) error {
 }
 
 // runPlain keeps the tunnel of a plain config up: the config's endpoint, no coordinator, no failover or exits.
-func runPlain(ctx context.Context, cfg *Config) error {
+func runPlain(ctx context.Context, cfg *Config, h Hooks) error {
 	slog.Info("plain config (no # wgp-coordinator lines): no failover, no exits")
 	c := newClient(cfg, newTunnel(cfg), false)
 	defer c.stop()
@@ -195,6 +230,7 @@ func runPlain(ctx context.Context, cfg *Config) error {
 		} else {
 			c.applyTunnel(false) // recreates a deleted interface, follows changes of the host's networks
 		}
+		h.report(c)
 		select {
 		case <-ctx.Done():
 			return nil

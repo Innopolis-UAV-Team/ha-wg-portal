@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"time"
 
+	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -22,9 +24,10 @@ import (
 
 const serviceName = "wgp-client"
 
-// runService runs as the Windows service "wgp-client" (logging to %ProgramData%\wgp-client\wgp-client.log), or in
-// the foreground when started from a console, for debugging.
-func runService(run func(context.Context) error) error {
+// runService runs as the Windows service "wgp-client" (logging to %ProgramData%\wgp-client\wgp-client.log) with
+// the configs and the pipe (docs/design/wgp-client-gui.md), or runs one config in the foreground when started from
+// a console, for debugging. legacy is the config of a service installed before the configs directory.
+func runService(legacy string, run func(context.Context) error) error {
 	isService, err := svc.IsWindowsService()
 	if err != nil {
 		return err
@@ -49,7 +52,68 @@ func runService(run func(context.Context) error) error {
 	}
 	defer f.Close()
 	log.SetOutput(f) // slog's default handler writes through the log package
-	return svc.Run(serviceName, handler{run})
+	return svc.Run(serviceName, handler{func(ctx context.Context) error {
+		s, err := wgpclient.NewService(dir, version, legacy)
+		if err != nil {
+			return err
+		}
+		l, err := winio.ListenPipe(pipePath, &winio.PipeConfig{SecurityDescriptor: pipeSddl})
+		if err != nil {
+			return fmt.Errorf("pipe %s: %w", pipePath, err)
+		}
+		defer l.Close()
+		go acceptPipe(ctx, l, s)
+		s.Serve(ctx)
+		return nil
+	}})
+}
+
+const pipePath = `\\.\pipe\wgp-client`
+
+// pipeSddl: owned by SYSTEM, which a squatter cannot fake (dialPipe checks it). SYSTEM and the Administrators have
+// full access, users logged on at the machine (interactive) read and write, without FILE_CREATE_PIPE_INSTANCE so
+// they cannot serve the pipe themselves; others, e.g. a standard user logged on over SSH, have no access. go-winio
+// rejects remote clients.
+const pipeSddl = "O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;IU)"
+
+func acceptPipe(ctx context.Context, l net.Listener, s *wgpclient.Service) {
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("pipe closed", "error", err)
+			}
+			return
+		}
+		go func() {
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(time.Minute))
+			if err := s.Answer(ctx, conn); err != nil {
+				slog.Debug("pipe request failed", "error", err)
+			}
+		}()
+	}
+}
+
+// dialPipe connects to the service's pipe, refusing a pipe that SYSTEM does not own.
+func dialPipe(ctx context.Context) (net.Conn, error) {
+	conn, err := winio.DialPipeAccess(ctx, pipePath, windows.GENERIC_READ|windows.FILE_WRITE_DATA)
+	if err != nil {
+		return nil, err
+	}
+	sd, err := windows.GetSecurityInfo(windows.Handle(conn.(interface{ Fd() uintptr }).Fd()),
+		windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err == nil {
+		var owner *windows.SID
+		if owner, _, err = sd.Owner(); err == nil && !owner.IsWellKnown(windows.WinLocalSystemSid) {
+			err = fmt.Errorf("owned by %s, not SYSTEM", owner)
+		}
+	}
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("pipe %s: %w", pipePath, err)
+	}
+	return conn, nil
 }
 
 type handler struct{ run func(context.Context) error }
@@ -79,17 +143,34 @@ func (h handler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<-
 	}
 }
 
-func installService(configPath string) error {
-	config, err := filepath.Abs(configPath)
-	if err != nil {
-		return err
-	}
+// installService installs and starts the service; with configPath it imports that config and connects it first.
+func installService(configPath, coordinatorUrl string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if err := wgpclient.SecureDir(filepath.Dir(wgpclient.StatePath())); err != nil {
+	dir := filepath.Dir(wgpclient.StatePath())
+	if err := wgpclient.SecureDir(dir); err != nil {
 		return err
+	}
+	if configPath != "" {
+		content, err := os.ReadFile(configPath)
+		if err != nil {
+			return err
+		}
+		s, err := wgpclient.NewService(dir, version, "")
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		name := wgpclient.ConfigName(configPath)
+		if err := s.Import(ctx, name, string(content), coordinatorUrl); err != nil {
+			return err
+		}
+		if err := s.Connect(name); err != nil {
+			return err
+		}
 	}
 	m, err := mgr.Connect()
 	if err != nil {
@@ -101,7 +182,7 @@ func installService(configPath string) error {
 		Description:  "WireGuard tunnel wgp0 with jumper failover, see the wg-portal high availability guide",
 		StartType:    mgr.StartAutomatic,
 		Dependencies: []string{"Nsi", "TcpIp"}, // as WireGuard's own tunnel services
-	}, "run", "--config", config)
+	}, "run")
 	if err != nil {
 		return fmt.Errorf("create service %s: %w", serviceName, err)
 	}

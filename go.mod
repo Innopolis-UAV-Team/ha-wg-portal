@@ -3,6 +3,7 @@ module github.com/h44z/wg-portal
 go 1.27
 
 require (
+	github.com/Microsoft/go-winio v0.6.4
 	github.com/a8m/envsubst v1.4.3
 	github.com/alexedwards/scs/v2 v2.9.0
 	github.com/coreos/go-oidc/v3 v3.21.0

@@ -1,0 +1,426 @@
+package wgpclient
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/h44z/wg-portal/internal/clientapi"
+)
+
+// Service is the Windows service behind the tray app (docs/design/wgp-client-gui.md). It keeps the configs in
+// <dir>\configs, the active one and whether it is connected in <dir>\settings.json, runs the active config while
+// connected and answers the pipe requests. Private keys never leave it.
+type Service struct {
+	dir, version string
+	pollNow      chan struct{}
+	live         atomic.Pointer[Live] // what the running config reports; Run writes it without s.mu
+
+	mu       sync.Mutex
+	ctx      context.Context // set by Serve: nil while the service does not run (install)
+	settings settings
+	run      *running // the running config, nil while disconnected or after it failed
+	runErr   string   // why the active config stopped
+}
+
+type settings struct {
+	Active    string // the active config's name, "" = none
+	Connected bool   // the user wants the tunnel up; kept over a reboot
+}
+
+type running struct {
+	name   string
+	cancel context.CancelFunc
+	done   chan error
+}
+
+// Request is one pipe request. Cmd: status, list, import (Name, Content, Coordinator), remove (Name),
+// connect (Name, "" = the active config), disconnect, poll, exit-set (Exit: a name, peer id, none or default).
+type Request struct {
+	Cmd, Name, Content, Coordinator, Exit string
+}
+
+type Response struct {
+	Error   string                  `json:",omitempty"`
+	Status  *Status                 `json:",omitempty"`
+	Configs []ConfigInfo            `json:",omitempty"`
+	Poll    *clientapi.PollResponse `json:",omitempty"`
+}
+
+type Status struct {
+	Config    string // the active config, "" = none
+	Managed   bool
+	Connected bool
+	Error     string // why the active config does not run
+	Live
+}
+
+// ConfigInfo describes a config without its keys.
+type ConfigInfo struct {
+	Name, Endpoint, Coordinator string
+	Active                      bool
+}
+
+var configName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ConfigName is the name a config file is imported under: its file name without .conf.
+func ConfigName(path string) string { return strings.TrimSuffix(filepath.Base(path), ".conf") }
+
+// NewService loads the settings from dir. On the first start (no settings yet) it imports legacy, the config of a
+// service installed with "install --config", if that file exists, and connects it.
+func NewService(dir, version, legacy string) (*Service, error) {
+	s := &Service{dir: dir, version: version, pollNow: make(chan struct{}, 1)}
+	raw, err := os.ReadFile(s.settingsPath())
+	if err == nil {
+		return s, json.Unmarshal(raw, &s.settings)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if content, err := os.ReadFile(legacy); legacy != "" && err == nil {
+		name := ConfigName(legacy)
+		if err := s.Import(context.Background(), name, string(content), ""); err != nil {
+			return nil, fmt.Errorf("import %s: %w", legacy, err)
+		}
+		return s, s.Connect(name)
+	}
+	return s, nil
+}
+
+// Serve runs the connected config until ctx ends, then removes the tunnel.
+func (s *Service) Serve(ctx context.Context) {
+	s.mu.Lock()
+	s.ctx = ctx
+	s.startLocked()
+	s.mu.Unlock()
+	<-ctx.Done()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopLocked()
+}
+
+func (s *Service) settingsPath() string { return filepath.Join(s.dir, "settings.json") }
+func (s *Service) configPath(name string) string {
+	return filepath.Join(s.dir, "configs", name+".conf")
+}
+func (s *Service) statePath(name string) string { return filepath.Join(s.dir, "state-"+name+".json") }
+
+func (s *Service) saveLocked() error {
+	raw, err := json.Marshal(s.settings)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(s.settingsPath(), raw, 0o600)
+}
+
+func validName(name string) error {
+	if !configName.MatchString(name) {
+		return fmt.Errorf("invalid config name %q: letters, digits, '.', '_' and '-' only", name)
+	}
+	return nil
+}
+
+// existing returns the path of config name, if there is one.
+func (s *Service) existing(name string) (string, error) {
+	if err := validName(name); err != nil {
+		return "", err
+	}
+	path := s.configPath(name)
+	if _, err := os.Stat(path); err != nil {
+		return "", fmt.Errorf("no config %q", name)
+	}
+	return path, nil
+}
+
+func (s *Service) config(name string) (*Config, error) {
+	path, err := s.existing(name)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return ParseConfig(f)
+}
+
+// startLocked runs the active config if it is connected and the service runs, in place of the running one.
+func (s *Service) startLocked() {
+	if s.ctx == nil || !s.settings.Connected || s.settings.Active == "" {
+		s.stopLocked()
+		return
+	}
+	name := s.settings.Active
+	if s.run != nil && s.run.name == name {
+		return
+	}
+	s.stopLocked()
+	cfg, err := s.config(name)
+	if err != nil {
+		s.runErr = err.Error()
+		slog.Error("cannot start the config", "config", name, "error", err)
+		return
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	r := &running{name: name, cancel: cancel, done: make(chan error, 1)}
+	go func() {
+		err := Run(ctx, cfg, s.version, Hooks{StatePath: s.statePath(name), PollNow: s.pollNow,
+			Report: func(l Live) { s.live.Store(&l) }})
+		if err != nil {
+			slog.Error("the config stopped", "config", name, "error", err)
+		}
+		r.done <- err
+	}()
+	s.run = r
+	slog.Info("connected", "config", name)
+}
+
+// stopLocked stops the running config and waits until the tunnel is removed.
+func (s *Service) stopLocked() {
+	if s.run != nil {
+		s.run.cancel()
+		<-s.run.done
+		s.run = nil
+		slog.Info("disconnected")
+	}
+	s.runErr = ""
+	s.live.Store(nil)
+}
+
+// Import stores content as config name, replacing a config of that name; with coordinator it makes a plain config
+// managed first (Manage). The first config becomes the active one.
+func (s *Service) Import(ctx context.Context, name, content, coordinator string) error {
+	if err := validName(name); err != nil {
+		return err
+	}
+	if _, err := ParseConfig(strings.NewReader(content)); err != nil {
+		return err
+	}
+	s.mu.Lock() // shortcut: held during Manage's key fetch (15 s at most), status waits meanwhile
+	defer s.mu.Unlock()
+	path := s.configPath(name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".new" // the old config stays until the new one is complete
+	defer os.Remove(tmp)
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		return err
+	}
+	if coordinator != "" {
+		if _, err := Manage(ctx, tmp, coordinator); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	_ = os.Remove(s.statePath(name)) // the cached answer may belong to the replaced config's peer
+	slog.Info("config imported", "config", name)
+	if s.settings.Active == "" {
+		s.settings.Active = name
+		return s.saveLocked()
+	}
+	if s.run != nil && s.run.name == name {
+		s.stopLocked()
+		s.startLocked()
+	}
+	return nil
+}
+
+func (s *Service) Remove(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.existing(name)
+	if err != nil {
+		return err
+	}
+	if s.settings.Active == name {
+		s.settings = settings{}
+		s.stopLocked()
+		if err := s.saveLocked(); err != nil {
+			return err
+		}
+	}
+	_ = os.Remove(s.statePath(name))
+	slog.Info("config removed", "config", name)
+	return os.Remove(path)
+}
+
+// Connect makes name ("" = the active config) the active config and brings it up.
+func (s *Service) Connect(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if name == "" {
+		name = s.settings.Active
+	}
+	if name == "" {
+		return errors.New("no config: import one first")
+	}
+	if _, err := s.existing(name); err != nil {
+		return err
+	}
+	s.settings = settings{Active: name, Connected: true}
+	if err := s.saveLocked(); err != nil {
+		return err
+	}
+	s.startLocked()
+	return nil
+}
+
+func (s *Service) Disconnect() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings.Connected = false
+	s.stopLocked()
+	return s.saveLocked()
+}
+
+func (s *Service) Status() *Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run != nil {
+		select {
+		case err := <-s.run.done: // it failed on its own
+			s.run, s.runErr = nil, "stopped"
+			if err != nil {
+				s.runErr = err.Error()
+			}
+			s.live.Store(nil)
+		default:
+		}
+	}
+	st := &Status{Config: s.settings.Active, Connected: s.settings.Connected, Error: s.runErr}
+	if l := s.live.Load(); l != nil {
+		st.Live = *l
+	}
+	if cfg, err := s.config(st.Config); err == nil {
+		st.Managed = cfg.Managed()
+	}
+	return st
+}
+
+func (s *Service) List() ([]ConfigInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files, err := filepath.Glob(s.configPath("*"))
+	if err != nil {
+		return nil, err
+	}
+	var out []ConfigInfo
+	for _, f := range files {
+		info := ConfigInfo{Name: ConfigName(f)}
+		info.Active = info.Name == s.settings.Active
+		if cfg, err := s.config(info.Name); err == nil {
+			info.Endpoint, info.Coordinator = cfg.PeerEndpoint, cfg.Coordinator
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+// callCoordinator polls the active config's coordinator, or sets its exit, outside the lock.
+func (s *Service) callCoordinator(ctx context.Context, exit *string) (*clientapi.PollResponse, error) {
+	s.mu.Lock()
+	name := s.settings.Active
+	s.mu.Unlock()
+	if name == "" {
+		return nil, errors.New("no config: import one first")
+	}
+	cfg, err := s.config(name)
+	if err != nil {
+		return nil, err
+	}
+	c, err := NewCoordinator(cfg)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if exit == nil {
+		return c.Poll(ctx, s.version)
+	}
+	resp, err := ChooseExit(ctx, c, s.version, *exit)
+	if err == nil {
+		select { // the running config applies it at once
+		case s.pollNow <- struct{}{}:
+		default:
+		}
+	}
+	return resp, err
+}
+
+func (s *Service) Handle(ctx context.Context, req Request) Response {
+	var resp Response
+	var err error
+	switch req.Cmd {
+	case "status":
+		resp.Status = s.Status()
+	case "list":
+		resp.Configs, err = s.List()
+	case "import":
+		err = s.Import(ctx, req.Name, req.Content, req.Coordinator)
+	case "remove":
+		err = s.Remove(req.Name)
+	case "connect":
+		err = s.Connect(req.Name)
+	case "disconnect":
+		err = s.Disconnect()
+	case "poll":
+		resp.Poll, err = s.callCoordinator(ctx, nil)
+	case "exit-set":
+		resp.Poll, err = s.callCoordinator(ctx, &req.Exit)
+	default:
+		err = fmt.Errorf("unknown request %q", req.Cmd)
+	}
+	if err != nil {
+		resp.Error = err.Error()
+	}
+	return resp
+}
+
+// readLine reads a whole JSON line (1 MiB at most): the named pipe has no buffer, so a writer blocks until every
+// byte, the newline included, is read.
+func readLine(r io.Reader, v any) error {
+	line, err := bufio.NewReader(io.LimitReader(r, 1<<20)).ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(line, v)
+}
+
+// Answer reads one request from conn and writes the answer, each a JSON line.
+func (s *Service) Answer(ctx context.Context, conn io.ReadWriter) error {
+	var req Request
+	if err := readLine(conn, &req); err != nil {
+		return err
+	}
+	return json.NewEncoder(conn).Encode(s.Handle(ctx, req))
+}
+
+// Ask sends req on conn and returns the answer; an answer with an error returns it as error.
+func Ask(conn io.ReadWriter, req Request) (*Response, error) {
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return nil, err
+	}
+	var resp Response
+	if err := readLine(conn, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Error != "" {
+		return nil, errors.New(resp.Error)
+	}
+	return &resp, nil
+}
