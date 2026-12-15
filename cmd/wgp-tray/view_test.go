@@ -5,7 +5,6 @@ package main
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/h44z/wg-portal/internal/clientapi"
@@ -28,24 +27,24 @@ func TestView(t *testing.T) {
 	a := on("alfa (1.2.3.4:51820)", "", false)
 
 	for _, c := range []struct {
-		name     string
-		old, s   state
-		look     int
-		lines    []string
-		notices  []string
-		inReport string
+		name    string
+		old, s  state
+		look    int
+		lines   []string
+		notices []string
+		details string
 	}{
-		{"service down", a, down, lookOff, []string{"Service not running"}, []string{"The wgp-client service stopped"}, "Service not running"},
+		{"service down", a, down, lookOff, []string{"Service not running"}, []string{"The wgp-client service stopped"}, ""},
 		{"connect", off, a, lookOn, []string{"home: connected", "Node: alfa (1.2.3.4:51820)", "Exit: exit-a (1.1.1.1)"},
-			[]string{"Connected: home"}, "alfa   1.2.3.4:51820  true     in use"},
+			[]string{"Connected: home"}, "Node alfa: 1.2.3.4:51820, healthy, in use"},
 		{"disconnect", a, off, lookOff, []string{"home: disconnected"}, []string{"Disconnected"}, ""},
 		{"connecting", off, on("", "", false), lookBusy, []string{"home: connecting", "Exit: exit-a (1.1.1.1)"}, []string{"Connected: home"}, ""},
-		{"node switch", a, on("bravo (5.6.7.8:51820)", "", false), lookOn, nil, []string{"Node switch: bravo (5.6.7.8:51820)"}, "draining"},
-		{"exit switch", a, on("alfa (1.2.3.4:51820)", "pb", false), lookOn, nil, []string{"Exit: exit-b (10.0.0.3)"}, "yours"},
+		{"node switch", a, on("bravo (5.6.7.8:51820)", "", false), lookOn, nil, []string{"Node switch: bravo (5.6.7.8:51820)"}, "Node bravo: :0, not answering, in use, draining"},
+		{"exit switch", a, on("alfa (1.2.3.4:51820)", "pb", false), lookOn, nil, []string{"Exit: exit-b (10.0.0.3)"}, "Exit exit-b: 10.0.0.3, leaves from ?, not answering, yours"},
 		{"no exit", a, on("alfa (1.2.3.4:51820)", "", true), lookBusy, nil, []string{"No exit: split tunnel until an exit is back"}, ""},
 		{"exit none", a, on("alfa (1.2.3.4:51820)", clientapi.ExitNone, false), lookOn,
 			[]string{"home: connected", "Node: alfa (1.2.3.4:51820)", "Exit: none (split tunnel)"}, []string{"Exit: none (split tunnel)"}, ""},
-		{"no change", a, a, lookOn, nil, nil, "exit-a  10.0.0.2   1.1.1.1      true     default"},
+		{"no change", a, a, lookOn, nil, nil, "Exit exit-a: 10.0.0.2, leaves from 1.1.1.1, healthy, default"},
 		{"first answer", state{}, down, lookOff, nil, nil, ""},
 	} {
 		if got := c.s.look(); got != c.look {
@@ -57,8 +56,8 @@ func TestView(t *testing.T) {
 		if got := notices(c.old, c.s); !slices.Equal(got, c.notices) {
 			t.Errorf("%s: notices %q, want %q", c.name, got, c.notices)
 		}
-		if got := report(c.s); !strings.Contains(got, c.inReport) {
-			t.Errorf("%s: report lacks %q:\n%s", c.name, c.inReport, got)
+		if got := c.s.details(); c.details != "" && !slices.Contains(got, c.details) {
+			t.Errorf("%s: details lack %q: %q", c.name, c.details, got)
 		}
 	}
 }

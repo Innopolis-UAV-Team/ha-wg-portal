@@ -1,9 +1,11 @@
 //go:build windows
 
 // wgp-tray is the tray icon of the wgp-client service on Windows (docs/design/wgp-client-gui.md). It runs as the
-// logged-in user and talks to the service over its pipe. walk needs wgp-tray.manifest next to the exe, as
-// wgp-tray.exe.manifest, before the first start; build with -ldflags -H=windowsgui.
+// logged-in user and talks to the service over its pipe. Build with -ldflags -H=windowsgui (no console window).
 package main
+
+// walk needs common controls 6: the manifest is embedded as a resource (the .syso, committed).
+//go:generate go run github.com/akavel/rsrc@v0.10.2 -manifest wgp-tray.manifest -o rsrc_windows_amd64.syso
 
 import (
 	"bytes"
@@ -36,17 +38,13 @@ func main() {
 }
 
 type tray struct {
-	ni                                *walk.NotifyIcon
-	icons                             [3]*walk.Icon // by look
-	cur                               state
-	seen                              bool // cur holds a fetched state
-	refresh                           chan struct{}
-	configsMenu, removeMenu, exitMenu *walk.Menu
-	configsAct, removeAct, exitAct    *walk.Action
-	win                               *walk.Dialog
-	text                              *walk.TextLabel
-	shown                             string
-	shownOnce                         bool
+	ni                                            *walk.NotifyIcon
+	icons                                         [3]*walk.Icon // by look
+	cur                                           state
+	seen                                          bool // cur holds a fetched state
+	refresh                                       chan struct{}
+	statusMenu, configsMenu, removeMenu, exitMenu *walk.Menu
+	statusAct, configsAct, removeAct, exitAct     *walk.Action
 }
 
 func run() error {
@@ -64,7 +62,7 @@ func run() error {
 		menu **walk.Menu
 		act  **walk.Action
 		text string
-	}{{&t.configsMenu, &t.configsAct, "Configs"}, {&t.removeMenu, &t.removeAct, "Remove config"}, {&t.exitMenu, &t.exitAct, "Exit"}} {
+	}{{&t.statusMenu, &t.statusAct, "Status"}, {&t.configsMenu, &t.configsAct, "Configs"}, {&t.removeMenu, &t.removeAct, "Remove config"}, {&t.exitMenu, &t.exitAct, "Exit"}} {
 		if *m.menu, err = walk.NewMenu(); err != nil {
 			return err
 		}
@@ -76,9 +74,9 @@ func run() error {
 	}
 	defer t.ni.Dispose()
 	t.ni.ShowingContextMenu().Attach(func() bool { t.buildMenu(); return true })
-	t.ni.MouseUp().Attach(func(_, _ int, b walk.MouseButton) {
+	t.ni.MouseUp().Attach(func(x, y int, b walk.MouseButton) {
 		if b == walk.LeftButton {
-			t.showWindow()
+			t.ni.ShowContextMenu(x, y)
 		}
 	})
 	_ = t.ni.SetIcon(t.icons[lookOff])
@@ -139,9 +137,6 @@ func (t *tray) update(s state) {
 		tip = tip[:127]
 	}
 	_ = t.ni.SetToolTip(tip)
-	if t.win != nil && t.win.Visible() {
-		t.showReport()
-	}
 }
 
 func (t *tray) buildMenu() {
@@ -150,6 +145,14 @@ func (t *tray) buildMenu() {
 	_ = top.Clear()
 	for _, l := range s.lines() {
 		_ = t.add(top, l, nil).SetEnabled(false)
+	}
+	if d := s.details(); len(d) > 0 {
+		sm := t.statusMenu.Actions()
+		_ = sm.Clear()
+		for _, l := range d {
+			_ = t.add(sm, l, nil).SetEnabled(false)
+		}
+		_ = top.Add(t.statusAct)
 	}
 	_ = top.Add(walk.NewSeparatorAction())
 	if s.st == nil {
@@ -189,7 +192,6 @@ func (t *tray) buildMenu() {
 		}
 	}
 	_ = top.Add(walk.NewSeparatorAction())
-	t.add(top, "Status window", t.showWindow)
 	t.add(top, "Quit tray (the tunnel keeps running)", func() { walk.App().Exit(0) })
 }
 
@@ -300,46 +302,5 @@ func (t *tray) startService() {
 	}
 	if err != nil && !errors.Is(err, windows.ERROR_CANCELLED) {
 		_ = t.ni.ShowError(title, "start the service: "+err.Error())
-	}
-}
-
-// showWindow shows the status window: a dialog (a MainWindow brings an empty menu and tool bar that cover the top)
-// with a label (an edit control selects all its text when it gets the focus).
-func (t *tray) showWindow() {
-	if t.win == nil {
-		var err error
-		if t.win, err = walk.NewDialog(nil); err == nil {
-			_ = t.win.SetTitle(title)
-			_ = t.win.SetLayout(walk.NewVBoxLayout())
-			if t.text, err = walk.NewTextLabel(t.win); err == nil {
-				_, err = walk.NewVSpacer(t.win)
-			}
-		}
-		if err != nil {
-			walk.MsgBox(nil, title, err.Error(), walk.MsgBoxIconError)
-			return
-		}
-		if font, err := walk.NewFont("Consolas", 10, 0); err == nil {
-			t.text.SetFont(font)
-		}
-		t.win.Closing().Attach(func(canceled *bool, _ walk.CloseReason) { // keep it for the next time
-			*canceled = true
-			t.win.Hide()
-		})
-	}
-	t.showReport()
-	first := !t.shownOnce
-	t.win.Show()
-	if first { // the first Show sizes the dialog to its content: tall and narrow
-		_ = t.win.SetSize(walk.Size{Width: 640, Height: 360})
-		t.shownOnce = true
-	}
-	_ = t.win.Activate()
-}
-
-func (t *tray) showReport() {
-	if r := report(t.cur); r != t.shown {
-		_ = t.text.SetText(r)
-		t.shown = r
 	}
 }

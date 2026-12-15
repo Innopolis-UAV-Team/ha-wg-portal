@@ -12,7 +12,7 @@ side; one is active.
 | File | Subsystem | Runs as | Job |
 |---|---|---|---|
 | `wgp-client.exe` | console | SYSTEM (service) or the user (CLI) | the service, as today, plus the pipe API; the CLI |
-| `wgp-tray.exe` | GUI (no console window) | the logged-in user | tray icon, menu, status window, notifications |
+| `wgp-tray.exe` | GUI (no console window) | the logged-in user | tray icon, menu, notifications |
 | `wgp-client-setup.exe` | GUI, asks for elevation | administrator | installs, upgrades and removes everything; embeds the other two |
 
 Two runtime binaries because Windows fixes console vs. GUI per exe: a console exe started at login flashes a window.
@@ -61,17 +61,17 @@ pipe makes the running config poll at once.
 `github.com/tailscale/walk` for both the tray icon and the window: pure Go on win32, no CGO. It is Tailscale's
 maintained fork of `lxn/walk` (same API; Tailscale's own Windows tray runs on it). The original `lxn/walk` has had
 no commit since 2021; WireGuard for Windows uses its own fork through a `replace` directive. A new dependency. walk
-needs the common controls 6 manifest (`cmd/wgp-tray/wgp-tray.manifest`): the installer puts it next to the exe as
-`wgp-tray.exe.manifest`. Build with `-ldflags -H=windowsgui` (no console window).
+needs the common controls 6 manifest (`cmd/wgp-tray/wgp-tray.manifest`), embedded as `rsrc_windows_amd64.syso`
+(committed; `go generate ./cmd/wgp-tray` rebuilds it). Build with `-ldflags -H=windowsgui` (no console window).
 
 - **Icon:** disconnected (grey), connecting or failing over (amber), connected (green). Tooltip: config, node, exit.
-- **Menu:** status lines (config, node, exit and its address), Connect / Disconnect, *Configs* submenu (radio list,
-  plus *Add config...* and *Remove*), *Exit* submenu (default, each exit with health and address, none) for
-  managed configs, *Status window*, *Quit tray* (the tunnel keeps running). No *Open log*: the log sits in the
-  service's directory, which only SYSTEM and elevated administrators can read; the menu and the window show the
-  active config's last error instead.
-- **Status window** (also a left click on the icon): the same facts as text tables: nodes with health and the one
-  in use, exits with health and address. Refreshes every 2 s while open.
+- **Menu** (right or left click): status lines (config, node, exit and its address, last error), *Status* submenu
+  (each node with address and health, the one in use; each exit with tunnel address, the address it leaves from,
+  health, default, yours), Connect / Disconnect, *Configs* submenu (checked list, plus *Add config...* and
+  *Remove config*), *Exit* submenu (default, each exit with address and health, none) for managed configs, *Quit
+  tray* (the tunnel keeps running). No status window (the user preferred the submenu). No *Open log*: the log sits
+  in the service's directory, which only SYSTEM and elevated administrators can read; the menu shows the active
+  config's last error instead.
 - **Add config:** a file dialog for `.conf`; if the file is plain, a field for the portal URL (optional, empty =
   plain tunnel).
 - **Notifications** (balloons): connected, disconnected, node switch, exit switch, no exit (split tunnel).
@@ -116,7 +116,7 @@ Each phase passes the lab (`test/ha-vagrant`, client-win) before its commit.
    the new CLI commands; migration of an `install --config` service. Lab: a standard (non-admin) user on client-win
    imports, connects, disconnects, switches exits over the pipe; a network logon is refused; a reboot keeps a
    disconnected state.
-2. **Tray app:** icon, menu, status window, add config, notifications. Lab: it starts in the user's session and
+2. **Tray app:** icon, menu, add config, notifications. Lab: it starts in the user's session and
    follows a connect, a node failover and an exit switch (checked through the pipe and a screenshot); the user
    tries it by hand.
 3. **Installer:** fresh install on a client-win without WireGuard, upgrade over phase 1 and 2 builds and over

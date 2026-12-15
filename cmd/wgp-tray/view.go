@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/h44z/wg-portal/internal/clientapi"
 	"github.com/h44z/wg-portal/internal/wgpclient"
@@ -111,42 +110,34 @@ func notices(old, s state) []string {
 	return n
 }
 
-// report is the status window's text: the status lines, the nodes and the exits.
-func report(s state) string {
-	var b strings.Builder
-	b.WriteString(strings.Join(s.lines(), "\n") + "\n")
+// details are the Status submenu: the nodes and the exits with their health.
+func (s state) details() []string {
 	if s.st == nil {
-		return b.String()
+		return nil
 	}
-	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	if len(s.st.Jumpers) > 0 {
-		fmt.Fprintln(w, "\nNODE\tADDRESS\tHEALTHY\t")
-		for _, j := range s.st.Jumpers {
-			var notes []string
-			if strings.HasPrefix(s.st.Jumper, j.NodeId+" ") {
-				notes = append(notes, "in use")
-			}
-			if j.Draining {
-				notes = append(notes, "draining")
-			}
-			fmt.Fprintf(w, "%s\t%s:%d\t%v\t%s\n", j.NodeId, j.Ip, j.Port, j.Healthy, strings.Join(notes, ", "))
+	health := map[bool]string{true: "healthy", false: "not answering"}
+	var l []string
+	for _, j := range s.st.Jumpers {
+		notes := []string{fmt.Sprintf("%s:%d", j.Ip, j.Port), health[j.Healthy]}
+		if strings.HasPrefix(s.st.Jumper, j.NodeId+" ") {
+			notes = append(notes, "in use")
 		}
-	}
-	if len(s.st.Exits) > 0 {
-		fmt.Fprintln(w, "\nEXIT\tTUNNEL IP\tLEAVES FROM\tHEALTHY\t")
-		for _, e := range s.st.Exits {
-			var notes []string
-			if e.IsDefault {
-				notes = append(notes, "default")
-			}
-			if e.PeerId == s.st.AssignedExit {
-				notes = append(notes, "yours")
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%v\t%s\n", e.Name, e.TunnelIp, or(e.EgressIp, "-"), e.Healthy, strings.Join(notes, ", "))
+		if j.Draining {
+			notes = append(notes, "draining")
 		}
+		l = append(l, "Node "+j.NodeId+": "+strings.Join(notes, ", "))
 	}
-	_ = w.Flush()
-	return b.String()
+	for _, e := range s.st.Exits {
+		notes := []string{e.TunnelIp, "leaves from " + or(e.EgressIp, "?"), health[e.Healthy]}
+		if e.IsDefault {
+			notes = append(notes, "default")
+		}
+		if e.PeerId == s.st.AssignedExit {
+			notes = append(notes, "yours")
+		}
+		l = append(l, "Exit "+e.Name+": "+strings.Join(notes, ", "))
+	}
+	return l
 }
 
 func or(s, fallback string) string {
