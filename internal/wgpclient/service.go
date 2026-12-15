@@ -424,3 +424,19 @@ func Ask(conn io.ReadWriter, req Request) (*Response, error) {
 	}
 	return &resp, nil
 }
+
+// ErrNoService: the service's pipe does not answer (not installed, stopped, or not Windows).
+var ErrNoService = errors.New("the wgp-client service does not answer")
+
+// Call sends one request to the service over its pipe.
+func Call(req Request) (*Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := dialPipe(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNoService, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Minute))
+	return Ask(conn, req)
+}

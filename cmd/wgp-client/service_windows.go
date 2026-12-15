@@ -57,9 +57,9 @@ func runService(legacy string, run func(context.Context) error) error {
 		if err != nil {
 			return err
 		}
-		l, err := winio.ListenPipe(pipePath, &winio.PipeConfig{SecurityDescriptor: pipeSddl})
+		l, err := winio.ListenPipe(wgpclient.PipePath, &winio.PipeConfig{SecurityDescriptor: pipeSddl})
 		if err != nil {
-			return fmt.Errorf("pipe %s: %w", pipePath, err)
+			return fmt.Errorf("pipe %s: %w", wgpclient.PipePath, err)
 		}
 		defer l.Close()
 		go acceptPipe(ctx, l, s)
@@ -68,9 +68,7 @@ func runService(legacy string, run func(context.Context) error) error {
 	}})
 }
 
-const pipePath = `\\.\pipe\wgp-client`
-
-// pipeSddl: owned by SYSTEM, which a squatter cannot fake (dialPipe checks it). SYSTEM and the Administrators have
+// pipeSddl: owned by SYSTEM, which a squatter cannot fake (wgpclient.Call checks it). SYSTEM and the Administrators have
 // full access, users logged on at the machine (interactive) read and write, without FILE_CREATE_PIPE_INSTANCE so
 // they cannot serve the pipe themselves; others, e.g. a standard user logged on over SSH, have no access. go-winio
 // rejects remote clients.
@@ -93,27 +91,6 @@ func acceptPipe(ctx context.Context, l net.Listener, s *wgpclient.Service) {
 			}
 		}()
 	}
-}
-
-// dialPipe connects to the service's pipe, refusing a pipe that SYSTEM does not own.
-func dialPipe(ctx context.Context) (net.Conn, error) {
-	conn, err := winio.DialPipeAccess(ctx, pipePath, windows.GENERIC_READ|windows.FILE_WRITE_DATA)
-	if err != nil {
-		return nil, err
-	}
-	sd, err := windows.GetSecurityInfo(windows.Handle(conn.(interface{ Fd() uintptr }).Fd()),
-		windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err == nil {
-		var owner *windows.SID
-		if owner, _, err = sd.Owner(); err == nil && !owner.IsWellKnown(windows.WinLocalSystemSid) {
-			err = fmt.Errorf("owned by %s, not SYSTEM", owner)
-		}
-	}
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("pipe %s: %w", pipePath, err)
-	}
-	return conn, nil
 }
 
 type handler struct{ run func(context.Context) error }

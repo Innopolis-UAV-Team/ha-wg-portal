@@ -61,6 +61,7 @@ type Hooks struct {
 // Live is what the running config does now.
 type Live struct {
 	Jumper       string // the jumper in use, or the config's endpoint before any coordinator answer
+	Jumpers      []clientapi.Jumper
 	Exits        []clientapi.Exit
 	AssignedExit string // as in clientapi.PollResponse
 	SplitTunnel  bool   // no usable exit
@@ -75,7 +76,7 @@ func (h Hooks) report(c *client) {
 		l.Jumper = jumperName(c.jumper, c.endpoint)
 	}
 	if c.resp != nil {
-		l.Exits, l.AssignedExit = c.resp.Exits, c.resp.AssignedExit
+		l.Jumpers, l.Exits, l.AssignedExit = c.resp.Jumpers, c.resp.Exits, c.resp.AssignedExit
 	}
 	h.Report(l)
 }

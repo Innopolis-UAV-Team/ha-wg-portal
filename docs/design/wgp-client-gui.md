@@ -58,15 +58,20 @@ use the pipe (the active config) when the service answers, else the config file 
 pipe makes the running config poll at once.
 
 ## Tray app (`wgp-tray.exe`)
-`github.com/lxn/walk` for both the tray icon and the window: pure Go on win32, no CGO (WireGuard for Windows uses a
-fork of it). A new dependency, with a manifest for common controls embedded at build time.
+`github.com/tailscale/walk` for both the tray icon and the window: pure Go on win32, no CGO. It is Tailscale's
+maintained fork of `lxn/walk` (same API; Tailscale's own Windows tray runs on it). The original `lxn/walk` has had
+no commit since 2021; WireGuard for Windows uses its own fork through a `replace` directive. A new dependency. walk
+needs the common controls 6 manifest (`cmd/wgp-tray/wgp-tray.manifest`): the installer puts it next to the exe as
+`wgp-tray.exe.manifest`. Build with `-ldflags -H=windowsgui` (no console window).
 
 - **Icon:** disconnected (grey), connecting or failing over (amber), connected (green). Tooltip: config, node, exit.
 - **Menu:** status lines (config, node, exit and its address), Connect / Disconnect, *Configs* submenu (radio list,
   plus *Add config...* and *Remove*), *Exit* submenu (default, each exit with health and address, none) for
-  managed configs, *Open log*, *Status window*, *Quit tray* (the tunnel keeps running).
-- **Status window:** the same facts in a small table: nodes with health, exits with health and address, the
-  last errors from the log. Refreshes every 2 s.
+  managed configs, *Status window*, *Quit tray* (the tunnel keeps running). No *Open log*: the log sits in the
+  service's directory, which only SYSTEM and elevated administrators can read; the menu and the window show the
+  active config's last error instead.
+- **Status window** (also a left click on the icon): the same facts as text tables: nodes with health and the one
+  in use, exits with health and address. Refreshes every 2 s while open.
 - **Add config:** a file dialog for `.conf`; if the file is plain, a field for the portal URL (optional, empty =
   plain tunnel).
 - **Notifications** (balloons): connected, disconnected, node switch, exit switch, no exit (split tunnel).

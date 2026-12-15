@@ -98,13 +98,13 @@ func run(cmd, configPath, coordinatorUrl string, args []string) error {
 	case "stop":
 		return stopService()
 	case "status":
-		resp, err := ask(wgpclient.Request{Cmd: cmd})
+		resp, err := wgpclient.Call(wgpclient.Request{Cmd: cmd})
 		if err != nil {
 			return err
 		}
 		return printStatus(resp.Status)
 	case "list":
-		resp, err := ask(wgpclient.Request{Cmd: cmd})
+		resp, err := wgpclient.Call(wgpclient.Request{Cmd: cmd})
 		if err != nil {
 			return err
 		}
@@ -121,13 +121,13 @@ func run(cmd, configPath, coordinatorUrl string, args []string) error {
 			return err
 		}
 		name := wgpclient.ConfigName(args[0])
-		if _, err := ask(wgpclient.Request{Cmd: cmd, Name: name, Content: string(content), Coordinator: coordinatorUrl}); err != nil {
+		if _, err := wgpclient.Call(wgpclient.Request{Cmd: cmd, Name: name, Content: string(content), Coordinator: coordinatorUrl}); err != nil {
 			return err
 		}
 		fmt.Printf("imported %q; wgp-client connect %s brings it up\n", name, name)
 		return nil
 	case "remove", "connect", "disconnect":
-		_, err := ask(wgpclient.Request{Cmd: cmd, Name: strings.Join(args, "")})
+		_, err := wgpclient.Call(wgpclient.Request{Cmd: cmd, Name: strings.Join(args, "")})
 		return err
 	case "poll", "exits", "exit-set":
 	default:
@@ -154,11 +154,11 @@ func coordinatorCall(cmd, configPath, coordinatorUrl string, args []string) (*cl
 		req = wgpclient.Request{Cmd: cmd, Exit: args[0]}
 	}
 	if configPath == "" && coordinatorUrl == "" {
-		resp, err := ask(req)
+		resp, err := wgpclient.Call(req)
 		if err == nil {
 			return resp.Poll, nil
 		}
-		if !errors.Is(err, errNoService) {
+		if !errors.Is(err, wgpclient.ErrNoService) {
 			return nil, err
 		}
 	}
@@ -179,21 +179,6 @@ func coordinatorCall(cmd, configPath, coordinatorUrl string, args []string) (*cl
 		return coordinator.Poll(ctx, version)
 	}
 	return wgpclient.ChooseExit(ctx, coordinator, version, req.Exit)
-}
-
-var errNoService = errors.New("the wgp-client service does not answer")
-
-// ask sends one request to the service.
-func ask(req wgpclient.Request) (*wgpclient.Response, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	conn, err := dialPipe(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errNoService, err)
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(time.Minute))
-	return wgpclient.Ask(conn, req)
 }
 
 func or(s, fallback string) string {
