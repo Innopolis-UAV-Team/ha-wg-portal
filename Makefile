@@ -110,6 +110,16 @@ build-arm: build-dependencies
 	 -tags netgo \
 	 cmd/wg-portal/main.go
 
+#< build-wgp-client-windows: Build the Windows client installer wgp-client-setup.exe (service, tray app inside)
+.PHONY: build-wgp-client-windows
+build-wgp-client-windows: build-dependencies
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GOCMD) build -o cmd/wgp-client-setup/payload/wgp-client.exe \
+	 -ldflags "-w -s -X 'main.version=${ENV_BUILD_IDENTIFIER}-${ENV_BUILD_VERSION}'" ./cmd/wgp-client
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GOCMD) build -o cmd/wgp-client-setup/payload/wgp-tray.exe \
+	 -ldflags "-w -s -H=windowsgui" ./cmd/wgp-tray
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GOCMD) build -o $(BUILDDIR)/wgp-client-setup.exe \
+	 -ldflags "-w -s -H=windowsgui -X 'main.version=${ENV_BUILD_IDENTIFIER}-${ENV_BUILD_VERSION}'" ./cmd/wgp-client-setup
+
 #< build-dependencies: Generate the output directory for compiled executables and download dependencies
 .PHONY: build-dependencies
 build-dependencies:

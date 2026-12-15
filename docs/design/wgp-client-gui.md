@@ -80,26 +80,36 @@ needs the common controls 6 manifest (`cmd/wgp-tray/wgp-tray.manifest`), embedde
 - **Service missing or stopped:** the menu says so and offers *Start service* (asks for elevation).
 
 ## Installer (`wgp-client-setup.exe`)
-Written in Go, embeds `wgp-client.exe` and `wgp-tray.exe` (`go:embed`), requests elevation in its manifest.
+Written in Go (`cmd/wgp-client-setup`), embeds `wgp-client.exe` and `wgp-tray.exe` from `payload/` (`go:embed`;
+`make build-wgp-client-windows` builds them there first). Not elevated, it starts itself again with the `runas`
+verb (a UAC prompt); no manifest, so its tests run unelevated. Message boxes only, no window of its own.
 
 1. **WireGuard for Windows:** if `%ProgramFiles%\WireGuard\wireguard.exe` is missing, download the official
    bootstrapper `https://download.wireguard.com/windows-client/wireguard-installer.exe`, check its Authenticode
-   signature (signer WireGuard LLC) and run it; it fetches and verifies the MSI itself.
-2. **Files** to `%ProgramFiles%\wgp-client\` (stopping the service first on an upgrade).
-3. **Service:** create it, or point the existing one at the new binary; automatic start, restart on failure.
+   signature (WinVerifyTrust with revocation, and the signer named by the signature is WireGuard LLC) and run it; it
+   fetches and verifies the MSI itself.
+2. **Files** to `%ProgramFiles%\wgp-client\`: the running service and trays hold their exes, so the old files are
+   renamed to `.old` (Windows allows that for a running exe), the new ones written, the `.old` ones deleted once the
+   service and the trays are stopped. The setup copies itself there too, for the uninstall entry.
+3. **Service:** `wgp-client.exe uninstall`, then `install [--config ...]`, so an old registration (`run --config`,
+   exe in `%ProgramData%`) becomes `run` from Program Files; the old exe in `%ProgramData%` is deleted. The configs
+   and `settings.json` stay, so the service reconnects as before; a first start without `settings.json` imports
+   the old registration's default config.
 4. **Tray at login** for all users: `HKLM\Software\Microsoft\Windows\CurrentVersion\Run`, plus a Start menu
-   shortcut to start it again after *Quit tray*.
+   shortcut (written by PowerShell's `WScript.Shell`) to start it again after *Quit tray*.
 5. **Apps & features** entry (`...\Uninstall\wgp-client`) whose uninstall command is
-   `wgp-client-setup.exe /uninstall` (the setup copies itself next to the binaries for that).
-6. **Start the tray** in the user's session.
+   `wgp-client-setup.exe /uninstall`.
+6. **Start the tray** for the user who runs the setup, unelevated through `explorer.exe`. An upgrade stops the
+   trays of all sessions (they hold `wgp-tray.exe`); run as SYSTEM (a rollout) nobody gets it back before the next
+   login.
 
-Options: `/quiet` (no window, for scripted rollout), `/config <file> [/coordinator <url>]` (import and connect,
-for rollout with a prepared config), `/uninstall [/keep-configs]`. Running a newer setup upgrades in place;
-configs and settings stay.
+Options: `/quiet` (no questions or messages; errors to `%TEMP%\wgp-client-setup.log` and exit code 1),
+`/config <file> [/coordinator <url>]` (import and connect, for rollout with a prepared config),
+`/uninstall [/keep-configs]`. Running a newer setup upgrades in place; configs and settings stay.
 
-**Uninstall** stops and deletes the service (removing `wgp0`), removes the files, the Run key, the shortcut and the
-Apps & features entry, and, unless `/keep-configs`, `%ProgramData%\wgp-client`. WireGuard for Windows stays: other
-tunnels may use it.
+**Uninstall** stops and deletes the service (removing `wgp0`), removes the files (a detached `cmd` deletes the
+folder after the setup, which runs from it, has exited), the Run key, the shortcut and the Apps & features entry,
+and, unless `/keep-configs`, `%ProgramData%\wgp-client`. WireGuard for Windows stays: other tunnels may use it.
 
 ## Risks and open points
 - **Unsigned binaries:** SmartScreen warns "unknown publisher" on the setup. A code signing certificate removes

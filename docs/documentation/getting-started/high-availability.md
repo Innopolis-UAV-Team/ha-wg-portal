@@ -284,11 +284,36 @@ Inspect with `wg show wgp0`, `ip route show dev wgp0` and `resolvectl status wgp
 
 ### Managed client (Windows)
 
-The same client on Windows 10/11, as the Windows service `wgp-client`. It uses
-[WireGuard for Windows](https://www.wireguard.com/install/) for the tunnel, so install that first. There is no exit
-mode on Windows.
+The same client on Windows 10/11, as the Windows service `wgp-client`, with a tray icon. It uses
+[WireGuard for Windows](https://www.wireguard.com/install/) for the tunnel. There is no exit mode on Windows.
 
-Install, in an administrator PowerShell (`wgp-client.exe` is built with `GOOS=windows go build ./cmd/wgp-client`):
+Install with `wgp-client-setup.exe` (built with `make build-wgp-client-windows`, in `dist/`): run it and confirm the
+administrator prompt. It installs WireGuard for Windows if it is missing (the official bootstrapper from
+download.wireguard.com, checked by its signature), puts `wgp-client.exe`, `wgp-tray.exe` and itself into
+`%ProgramFiles%\wgp-client`, creates the service, starts the tray at every login (and now), adds a Start menu entry
+and an Apps & features entry. Then add the downloaded config in the tray: *Configs*, *Add config...*; for a plain
+config it asks for the portal URL to make it managed (empty: a plain tunnel).
+
+- Scripted rollout (also as SYSTEM): `wgp-client-setup.exe /quiet /config <file> [/coordinator <url>]` imports and
+  connects the config. `/quiet` asks nothing; errors go to `%TEMP%\wgp-client-setup.log` (as SYSTEM:
+  `C:\Windows\Temp`) and exit code 1. Run as SYSTEM, the tray starts at the users' next login.
+- Upgrade: run a newer setup. The service is created again, the configs and the connected state stay. The tray is
+  stopped; an interactive setup starts it again, under SYSTEM it starts at the next login. An install of the older
+  CLI (`install --config`, the exe in `%ProgramData%\wgp-client`) is taken over: its config is imported.
+- Uninstall: Apps & features, or `wgp-client-setup.exe /uninstall [/keep-configs] [/quiet]`. It removes the service
+  (and the tunnel), the files, the tray's login entry and the Start menu entry and, without `/keep-configs`,
+  `%ProgramData%\wgp-client`. WireGuard for Windows stays.
+- The setup is not code-signed: SmartScreen warns about an unknown publisher (*More info*, *Run anyway*).
+
+The tray (as the logged-on user, no administrator rights): a dot that is grey (disconnected, or the service is not
+running), amber (connecting, an error, or no exit) or green; its tooltip and menu show the config, the node and the
+exit. The menu: *Status* (each node and exit with address and health), *Connect* / *Disconnect*, *Configs* (switch,
+add, remove), *Exit* (default, an exit, none) for managed configs, *Start service* when the service is not running
+(asks for elevation), *Quit tray* (the tunnel keeps running; start it again from the Start menu). Balloons tell about
+connect, disconnect, a node switch, an exit switch and no exit.
+
+Without the setup, in an administrator PowerShell (`wgp-client.exe` from `GOOS=windows go build ./cmd/wgp-client`,
+WireGuard for Windows installed):
 
 ```
 New-Item -ItemType Directory -Force "$env:ProgramFiles\wgp-client" | Out-Null
