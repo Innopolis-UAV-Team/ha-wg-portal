@@ -48,8 +48,10 @@ Named pipe `\\.\pipe\wgp-client`, JSON request and answer per line, one connecti
   does not own. Clients dial with anonymous impersonation level, so a server cannot act as them.
 - **Requests:** `status` (service state, active config, connected, current node, exit, exit list with health and
   address, last error), `list`, `import {name, content, coordinator?}`, `remove {name}`, `connect {name?}`,
-  `disconnect`, `exit-set {exit}`. Private keys never leave the service: `list` returns names, kinds (managed or
-  plain) and endpoints only.
+  `disconnect`, `exit-set {exit}`, `export {name}`. Private keys leave the service only through `export` (the
+  whole config file, for editing), and only to an administrator account, elevated or not, who could read the files
+  anyway: the service looks up the pipe client's process token for the Administrators group. `list` returns names,
+  kinds (managed or plain) and endpoints only.
 - **Library:** `github.com/Microsoft/go-winio` (named pipes with a security descriptor), a new dependency.
 
 The CLI gains `status`, `list`, `import <file> [--coordinator <url>]`, `remove <name>`, `connect [<name>]`,
@@ -67,13 +69,16 @@ needs the common controls 6 manifest (`cmd/wgp-tray/wgp-tray.manifest`), embedde
 - **Icon:** disconnected (grey), connecting or failing over (amber), connected (green). Tooltip: config, node, exit.
 - **Menu** (right or left click): status lines (config, node, exit and its address, last error), *Status* submenu
   (each node with address and health, the one in use; each exit with tunnel address, the address it leaves from,
-  health, default, yours), Connect / Disconnect, *Configs* submenu (checked list, plus *Add config...* and
-  *Remove config*), *Exit* submenu (default, each exit with address and health, none) for managed configs, *Quit
+  health, default, yours), Connect / Disconnect, *Configs* submenu (checked list, plus *Add config...*, *Edit
+  config* and *Remove config*), *Exit* submenu (default, each exit with address and health, none) for managed configs, *Quit
   tray* (the tunnel keeps running). No status window (the user preferred the submenu). No *Open log*: the log sits
   in the service's directory, which only SYSTEM and elevated administrators can read; the menu shows the active
   config's last error instead.
 - **Add config:** a file dialog for `.conf`; if the file is plain, a field for the portal URL (optional, empty =
   plain tunnel).
+- **Edit config:** `export` into `%LOCALAPPDATA%\wgp-tray\edit\<name>.conf` (the user's profile), opened with the
+  default app for `.conf` (Notepad if there is none). Each save is imported again (checked by the service; the
+  running config reconnects), with a *Saved* or error balloon. The copies are deleted when the tray quits or starts.
 - **Notifications** (balloons): connected, disconnected, node switch, exit switch, no exit (split tunnel).
 - **Polling:** the tray asks `status` every 2 s; no push channel. shortcut: 2 s lag on changes, push events when
   that becomes annoying.
@@ -110,6 +115,23 @@ Options: `/quiet` (no questions or messages; errors to `%TEMP%\wgp-client-setup.
 **Uninstall** stops and deletes the service (removing `wgp0`), removes the files (a detached `cmd` deletes the
 folder after the setup, which runs from it, has exited), the Run key, the shortcut and the Apps & features entry,
 and, unless `/keep-configs`, `%ProgramData%\wgp-client`. WireGuard for Windows stays: other tunnels may use it.
+
+## Releases and updates
+User decisions (2026-12-15): only tags are released; the tray notifies and installs on a click.
+
+- **CI** (`.github/workflows/wgp-client-release.yml`): a tag `vX.Y.Z` builds the setup on the self-hosted Linux
+  runner (Go cross-compiles, no Windows runner), signs it and uploads `wgp-client-setup.exe` and `version.json` with
+  `Innopolis-UAV-Team/upload_artifacts` to MinIO over https: `<bucket>/<tag>/windows/` and
+  `<bucket>/latest/windows/`. The bucket allows anonymous download; the latest URL is the download link for users.
+- **Signature:** `version.json` = version, file name, ed25519 signature over the setup (`cmd/wgp-client-sign`, the
+  private key in the secret `WGP_CLIENT_SIGNING_KEY`). The public key and the download URL are built into the tray
+  (`-ldflags -X`), so a changed setup or `version.json` in the bucket is refused. A lost key: a new key pair, and
+  every user installs the next release by hand once.
+- **Tray:** checks `version.json` a minute after the start, then daily. A newer version (semver; a local build is
+  older than any release) shows a balloon once and an *Update to vX* menu item. The item downloads the setup into
+  the user's temp folder, checks the signature and runs it with an administrator prompt; the setup confirms,
+  upgrades and restarts the tray. Builds without the URL and key (local builds) do not check. No downgrade: an
+  older tag pushed later becomes `latest` but is not offered.
 
 ## Risks and open points
 - **Unsigned binaries:** SmartScreen warns "unknown publisher" on the setup. A code signing certificate removes

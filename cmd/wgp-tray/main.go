@@ -9,12 +9,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tailscale/walk"
@@ -25,6 +27,10 @@ import (
 )
 
 const title = "wgp-client"
+
+// Set by the release build (-ldflags -X): the version, and where and with which key it checks for updates; a build
+// without updateURL or updateKey does not check.
+var version, updateURL, updateKey = "dev", "", ""
 
 func main() {
 	// one tray per session: the Run key and the Start menu shortcut may both start it
@@ -38,13 +44,17 @@ func main() {
 }
 
 type tray struct {
-	ni                                            *walk.NotifyIcon
-	icons                                         [3]*walk.Icon // by look
-	cur                                           state
-	seen                                          bool // cur holds a fetched state
-	refresh                                       chan struct{}
-	statusMenu, configsMenu, removeMenu, exitMenu *walk.Menu
-	statusAct, configsAct, removeAct, exitAct     *walk.Action
+	ni                                                      *walk.NotifyIcon
+	icons                                                   [3]*walk.Icon // by look
+	cur                                                     state
+	seen                                                    bool // cur holds a fetched state
+	refresh                                                 chan struct{}
+	statusMenu, configsMenu, editMenu, removeMenu, exitMenu *walk.Menu
+	statusAct, configsAct, editAct, removeAct, exitAct      *walk.Action
+
+	mu    sync.Mutex
+	edits map[string]time.Time // config name -> modification time of its file in editDir when last imported
+	newer *wgpclient.Release   // a newer release, nil = none (UI thread only)
 }
 
 func run() error {
@@ -52,7 +62,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	t := &tray{refresh: make(chan struct{}, 1)}
+	t := &tray{refresh: make(chan struct{}, 1), edits: map[string]time.Time{}}
+	_ = os.RemoveAll(editDir()) // copies left by a tray that did not quit cleanly hold private keys
+	defer os.RemoveAll(editDir())
 	for i, c := range []color.RGBA{{150, 150, 150, 255}, {230, 160, 0, 255}, {40, 170, 70, 255}} {
 		if t.icons[i], err = walk.NewIconFromImageForDPI(dot(c), 96); err != nil {
 			return err
@@ -62,7 +74,7 @@ func run() error {
 		menu **walk.Menu
 		act  **walk.Action
 		text string
-	}{{&t.statusMenu, &t.statusAct, "Status"}, {&t.configsMenu, &t.configsAct, "Configs"}, {&t.removeMenu, &t.removeAct, "Remove config"}, {&t.exitMenu, &t.exitAct, "Exit"}} {
+	}{{&t.statusMenu, &t.statusAct, "Status"}, {&t.configsMenu, &t.configsAct, "Configs"}, {&t.editMenu, &t.editAct, "Edit config"}, {&t.removeMenu, &t.removeAct, "Remove config"}, {&t.exitMenu, &t.exitAct, "Exit"}} {
 		if *m.menu, err = walk.NewMenu(); err != nil {
 			return err
 		}
@@ -85,6 +97,7 @@ func run() error {
 		return err
 	}
 	go t.poll()
+	go t.checkUpdates()
 	app.Run()
 	return nil
 }
@@ -106,6 +119,7 @@ func dot(c color.RGBA) image.Image {
 // shortcut: up to 2 s until a change shows; push events from the service if that becomes annoying.
 func (t *tray) poll() {
 	for {
+		t.saveEdits()
 		s := state{}
 		resp, err := wgpclient.Call(wgpclient.Request{Cmd: "status"})
 		if err != nil {
@@ -164,18 +178,19 @@ func (t *tray) buildMenu() {
 			t.add(top, "Connect", t.do(wgpclient.Request{Cmd: "connect"}, ""))
 		}
 
-		cm, rm := t.configsMenu.Actions(), t.removeMenu.Actions()
-		_, _ = cm.Clear(), rm.Clear()
+		cm, edm, rm := t.configsMenu.Actions(), t.editMenu.Actions(), t.removeMenu.Actions()
+		_, _, _ = cm.Clear(), edm.Clear(), rm.Clear()
 		for _, c := range s.configs {
 			a := t.add(cm, c.Name+"\t"+c.Endpoint, t.do(wgpclient.Request{Cmd: "connect", Name: c.Name}, ""))
 			_ = a.SetCheckable(true)
 			_ = a.SetChecked(c.Active)
+			t.add(edm, c.Name, t.edit(c.Name))
 			t.add(rm, c.Name, t.remove(c.Name))
 		}
 		_ = cm.Add(walk.NewSeparatorAction())
 		t.add(cm, "Add config...", t.addConfig)
 		if len(s.configs) > 0 {
-			_ = cm.Add(t.removeAct)
+			_, _ = cm.Add(t.editAct), cm.Add(t.removeAct)
 		}
 		_ = top.Add(t.configsAct)
 
@@ -192,6 +207,9 @@ func (t *tray) buildMenu() {
 		}
 	}
 	_ = top.Add(walk.NewSeparatorAction())
+	if t.newer != nil {
+		t.add(top, "Update to "+t.newer.Version, t.install(t.newer))
+	}
 	t.add(top, "Quit tray (the tunnel keeps running)", func() { walk.App().Exit(0) })
 }
 
@@ -237,6 +255,110 @@ func (t *tray) remove(name string) func() {
 			walk.MsgBoxYesNo|walk.MsgBoxIconWarning) == walk.DlgCmdYes {
 			t.do(wgpclient.Request{Cmd: "remove", Name: name}, "Removed "+name)()
 		}
+	}
+}
+
+// checkUpdates looks for a newer release a minute after the start, then daily, and announces each one once.
+func (t *tray) checkUpdates() {
+	if updateURL == "" || updateKey == "" {
+		return
+	}
+	for wait := time.Minute; ; wait = 24 * time.Hour {
+		time.Sleep(wait)
+		r, err := wgpclient.LatestRelease(context.Background(), updateURL)
+		if err != nil || !r.Newer(version) {
+			continue // shortcut: a failed check stays silent until the next day
+		}
+		walk.App().Synchronize(func() {
+			if t.newer == nil || t.newer.Version != r.Version {
+				_ = t.ni.ShowInfo(title, "wgp-client "+r.Version+" is available: Update in the menu")
+			}
+			t.newer = r
+		})
+	}
+}
+
+// install downloads r's setup, checks its signature and runs it (an administrator prompt); the setup asks before
+// it installs, and restarts the tray.
+func (t *tray) install(r *wgpclient.Release) func() {
+	return func() {
+		_ = t.ni.ShowInfo(title, "Downloading wgp-client "+r.Version+"...")
+		go func() {
+			dir, err := os.MkdirTemp("", "wgp-client-update-")
+			var path string
+			if err == nil {
+				path, err = wgpclient.DownloadRelease(context.Background(), updateURL, r, updateKey, dir)
+			}
+			if err == nil {
+				err = windows.ShellExecute(0, windows.StringToUTF16Ptr("runas"), windows.StringToUTF16Ptr(path),
+					nil, windows.StringToUTF16Ptr(dir), windows.SW_SHOWNORMAL)
+			}
+			if err != nil {
+				walk.App().Synchronize(func() { _ = t.ni.ShowError(title, "Update failed: "+err.Error()) })
+			}
+		}()
+	}
+}
+
+// editDir holds the configs being edited: in the user's profile, which other standard users cannot read.
+func editDir() string { return filepath.Join(os.Getenv("LOCALAPPDATA"), "wgp-tray", "edit") }
+
+// edit copies config name out of the service and opens the copy in the default editor for .conf files (Notepad if
+// there is none); poll imports the copy again whenever it is saved.
+func (t *tray) edit(name string) func() {
+	return func() {
+		go func() {
+			path := filepath.Join(editDir(), name+".conf")
+			resp, err := wgpclient.Call(wgpclient.Request{Cmd: "export", Name: name})
+			if err == nil {
+				err = os.MkdirAll(editDir(), 0o700)
+			}
+			if err == nil {
+				err = os.WriteFile(path, []byte(resp.Content), 0o600)
+			}
+			var fi os.FileInfo
+			if err == nil {
+				fi, err = os.Stat(path)
+			}
+			if err != nil {
+				walk.App().Synchronize(func() { _ = t.ni.ShowError(title, err.Error()) })
+				return
+			}
+			t.mu.Lock()
+			t.edits[name] = fi.ModTime()
+			t.mu.Unlock()
+			p := windows.StringToUTF16Ptr(path)
+			if windows.ShellExecute(0, windows.StringToUTF16Ptr("open"), p, nil, nil, windows.SW_SHOWNORMAL) != nil {
+				_ = windows.ShellExecute(0, windows.StringToUTF16Ptr("open"), windows.StringToUTF16Ptr("notepad.exe"),
+					windows.StringToUTF16Ptr(`"`+path+`"`), nil, windows.SW_SHOWNORMAL)
+			}
+		}()
+	}
+}
+
+// saveEdits imports every edited copy saved since its last import; the service checks it and reconnects if it is
+// the running config.
+func (t *tray) saveEdits() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for name, seen := range t.edits {
+		path := filepath.Join(editDir(), name+".conf")
+		fi, err := os.Stat(path)
+		if err != nil || fi.ModTime().Equal(seen) {
+			continue
+		}
+		t.edits[name] = fi.ModTime()
+		content, err := os.ReadFile(path)
+		if err == nil {
+			_, err = wgpclient.Call(wgpclient.Request{Cmd: "import", Name: name, Content: string(content)})
+		}
+		walk.App().Synchronize(func() {
+			if err != nil {
+				_ = t.ni.ShowError(title, name+" not saved: "+err.Error())
+			} else {
+				_ = t.ni.ShowInfo(title, "Saved "+name)
+			}
+		})
 	}
 }
 

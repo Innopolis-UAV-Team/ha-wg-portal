@@ -292,7 +292,10 @@ administrator prompt. It installs WireGuard for Windows if it is missing (the of
 download.wireguard.com, checked by its signature), puts `wgp-client.exe`, `wgp-tray.exe` and itself into
 `%ProgramFiles%\wgp-client`, creates the service, starts the tray at every login (and now), adds a Start menu entry
 and an Apps & features entry. Then add the downloaded config in the tray: *Configs*, *Add config...*; for a plain
-config it asks for the portal URL to make it managed (empty: a plain tunnel).
+config it asks for the portal URL to make it managed (empty: a plain tunnel). *Configs*, *Edit config* opens a config
+in the default editor for `.conf` files (Notepad if there is none); every save is applied at once, and the tunnel
+reconnects if that config is the active one. Editing needs an administrator account (the config holds the private
+key); no administrator prompt.
 
 - Scripted rollout (also as SYSTEM): `wgp-client-setup.exe /quiet /config <file> [/coordinator <url>]` imports and
   connects the config. `/quiet` asks nothing; errors go to `%TEMP%\wgp-client-setup.log` (as SYSTEM:
@@ -300,6 +303,8 @@ config it asks for the portal URL to make it managed (empty: a plain tunnel).
 - Upgrade: run a newer setup. The service is created again, the configs and the connected state stay. The tray is
   stopped; an interactive setup starts it again, under SYSTEM it starts at the next login. An install of the older
   CLI (`install --config`, the exe in `%ProgramData%\wgp-client`) is taken over: its config is imported.
+  Release builds check for a newer release daily and offer *Update to vX* in the tray menu; the setup is
+  signature-checked before it runs.
 - Uninstall: Apps & features, or `wgp-client-setup.exe /uninstall [/keep-configs] [/quiet]`. It removes the service
   (and the tunnel), the files, the tray's login entry and the Start menu entry and, without `/keep-configs`,
   `%ProgramData%\wgp-client`. WireGuard for Windows stays.

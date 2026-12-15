@@ -86,11 +86,45 @@ func acceptPipe(ctx context.Context, l net.Listener, s *wgpclient.Service) {
 		go func() {
 			defer conn.Close()
 			_ = conn.SetDeadline(time.Now().Add(time.Minute))
-			if err := s.Answer(ctx, conn); err != nil {
+			if err := s.Answer(ctx, conn, func() bool { return callerIsAdmin(conn) }); err != nil {
 				slog.Debug("pipe request failed", "error", err)
 			}
 		}()
 	}
+}
+
+// callerIsAdmin reports whether the pipe client runs as an administrator account, elevated or not: an unelevated
+// token holds the Administrators group too, for deny only.
+func callerIsAdmin(conn net.Conn) bool {
+	f, ok := conn.(interface{ Fd() uintptr })
+	if !ok {
+		return false
+	}
+	var pid uint32
+	if windows.GetNamedPipeClientProcessId(windows.Handle(f.Fd()), &pid) != nil {
+		return false
+	}
+	p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(p)
+	var tok windows.Token
+	if windows.OpenProcessToken(p, windows.TOKEN_QUERY, &tok) != nil {
+		return false
+	}
+	defer tok.Close()
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	groups, gerr := tok.GetTokenGroups()
+	if err != nil || gerr != nil {
+		return false
+	}
+	for _, g := range groups.AllGroups() {
+		if g.Sid.Equals(admins) {
+			return true
+		}
+	}
+	return false
 }
 
 type handler struct{ run func(context.Context) error }

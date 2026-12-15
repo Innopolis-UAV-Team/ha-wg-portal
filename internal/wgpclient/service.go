@@ -21,7 +21,7 @@ import (
 
 // Service is the Windows service behind the tray app (docs/design/wgp-client-gui.md). It keeps the configs in
 // <dir>\configs, the active one and whether it is connected in <dir>\settings.json, runs the active config while
-// connected and answers the pipe requests. Private keys never leave it.
+// connected and answers the pipe requests. Private keys leave it only for an administrator account (export).
 type Service struct {
 	dir, version string
 	pollNow      chan struct{}
@@ -46,13 +46,15 @@ type running struct {
 }
 
 // Request is one pipe request. Cmd: status, list, import (Name, Content, Coordinator), remove (Name),
-// connect (Name, "" = the active config), disconnect, poll, exit-set (Exit: a name, peer id, none or default).
+// connect (Name, "" = the active config), disconnect, poll, exit-set (Exit: a name, peer id, none or default),
+// export (Name: the config file, keys included; administrator accounts only).
 type Request struct {
 	Cmd, Name, Content, Coordinator, Exit string
 }
 
 type Response struct {
 	Error   string                  `json:",omitempty"`
+	Content string                  `json:",omitempty"` // export
 	Status  *Status                 `json:",omitempty"`
 	Configs []ConfigInfo            `json:",omitempty"`
 	Poll    *clientapi.PollResponse `json:",omitempty"`
@@ -240,6 +242,21 @@ func (s *Service) Import(ctx context.Context, name, content, coordinator string)
 	return nil
 }
 
+// export returns config name's file, private key included, for editing.
+func (s *Service) export(name string, admin bool) (string, error) {
+	if !admin {
+		return "", errors.New("only an administrator account can edit a config: it holds the private key")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.existing(name)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(path)
+	return string(raw), err
+}
+
 func (s *Service) Remove(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -362,7 +379,9 @@ func (s *Service) callCoordinator(ctx context.Context, exit *string) (*clientapi
 	return resp, err
 }
 
-func (s *Service) Handle(ctx context.Context, req Request) Response {
+// Handle answers req; admin tells whether the caller's account is an administrator, one who could read the config
+// files anyway.
+func (s *Service) Handle(ctx context.Context, req Request, admin func() bool) Response {
 	var resp Response
 	var err error
 	switch req.Cmd {
@@ -382,6 +401,8 @@ func (s *Service) Handle(ctx context.Context, req Request) Response {
 		resp.Poll, err = s.callCoordinator(ctx, nil)
 	case "exit-set":
 		resp.Poll, err = s.callCoordinator(ctx, &req.Exit)
+	case "export":
+		resp.Content, err = s.export(req.Name, admin())
 	default:
 		err = fmt.Errorf("unknown request %q", req.Cmd)
 	}
@@ -402,12 +423,12 @@ func readLine(r io.Reader, v any) error {
 }
 
 // Answer reads one request from conn and writes the answer, each a JSON line.
-func (s *Service) Answer(ctx context.Context, conn io.ReadWriter) error {
+func (s *Service) Answer(ctx context.Context, conn io.ReadWriter, admin func() bool) error {
 	var req Request
 	if err := readLine(conn, &req); err != nil {
 		return err
 	}
-	return json.NewEncoder(conn).Encode(s.Handle(ctx, req))
+	return json.NewEncoder(conn).Encode(s.Handle(ctx, req, admin))
 }
 
 // Ask sends req on conn and returns the answer; an answer with an error returns it as error.

@@ -22,13 +22,16 @@ Endpoint = vpn.example.com:51820
 AllowedIPs = 0.0.0.0/0
 `
 
-// ask sends req to s over an in-memory pipe: unbuffered, like the named pipe the CLI and the tray use.
-func ask(t *testing.T, s *Service, req Request) (*Response, error) {
+// ask sends req to s over an in-memory pipe: unbuffered, like the named pipe the CLI and the tray use. The caller
+// is not an administrator.
+func ask(t *testing.T, s *Service, req Request) (*Response, error) { return askAs(t, s, req, false) }
+
+func askAs(t *testing.T, s *Service, req Request, admin bool) (*Response, error) {
 	client, server := net.Pipe()
 	defer client.Close()
 	go func() {
 		defer server.Close()
-		assert.NoError(t, s.Answer(context.Background(), server))
+		assert.NoError(t, s.Answer(context.Background(), server, func() bool { return admin }))
 	}()
 	return Ask(client, req)
 }
@@ -55,6 +58,15 @@ func TestService(t *testing.T) {
 		{Name: "work", Endpoint: "vpn.example.com:51820"}}, resp.Configs, "the first import becomes active")
 	raw, _ := json.Marshal(resp)
 	assert.NotContains(t, string(raw), "cHJpdmF0ZX", "no private key over the pipe")
+
+	// export: the whole file, for administrator accounts only
+	_, err = ask(t, s, Request{Cmd: "export", Name: "home"})
+	assert.ErrorContains(t, err, "only an administrator account")
+	resp, err = askAs(t, s, Request{Cmd: "export", Name: "home"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, plainConf, resp.Content)
+	_, err = askAs(t, s, Request{Cmd: "export", Name: `..\settings`}, true)
+	assert.ErrorContains(t, err, "invalid config name")
 
 	// a failed import keeps the config it would replace
 	_, err = ask(t, s, Request{Cmd: "import", Name: "work", Content: plainConf, Coordinator: "ftp://x"})
