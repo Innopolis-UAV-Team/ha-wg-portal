@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 )
@@ -21,3 +23,14 @@ var errNoInstall = errors.New("install and uninstall are for Windows; on Linux u
 
 func installService(string) error { return errNoInstall }
 func uninstallService() error     { return errNoInstall }
+
+// startService and stopService: the unit stays installed; disabled, it stays down after a reboot.
+func startService() error { return systemctl("enable", "--now", "wgp-client") }
+func stopService() error  { return systemctl("disable", "--now", "wgp-client") }
+
+func systemctl(args ...string) error {
+	if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("systemctl %v: %w: %s", args, err, out)
+	}
+	return nil
+}

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 
@@ -114,6 +116,37 @@ func installService(configPath string) error {
 }
 
 func uninstallService() error {
+	return withService(func(s *mgr.Service) error {
+		stopAndWait(s)
+		return s.Delete()
+	})
+}
+
+// startService sets the service back to automatic start and starts it.
+func startService() error {
+	return withService(func(s *mgr.Service) error {
+		if err := setStartType(s, mgr.StartAutomatic); err != nil {
+			return err
+		}
+		if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+			return err
+		}
+		return nil
+	})
+}
+
+// stopService stops the service (removing the tunnel) and sets it to manual start, so it stays down after a reboot.
+func stopService() error {
+	return withService(func(s *mgr.Service) error {
+		if err := setStartType(s, mgr.StartManual); err != nil {
+			return err
+		}
+		stopAndWait(s)
+		return nil
+	})
+}
+
+func withService(f func(s *mgr.Service) error) error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -121,9 +154,22 @@ func uninstallService() error {
 	defer m.Disconnect()
 	s, err := m.OpenService(serviceName)
 	if err != nil {
-		return fmt.Errorf("open service %s: %w", serviceName, err)
+		return fmt.Errorf("open service %s (is it installed?): %w", serviceName, err)
 	}
 	defer s.Close()
+	return f(s)
+}
+
+func setStartType(s *mgr.Service, startType uint32) error {
+	c, err := s.Config()
+	if err != nil {
+		return err
+	}
+	c.StartType = startType
+	return s.UpdateConfig(c)
+}
+
+func stopAndWait(s *mgr.Service) {
 	if st, err := s.Control(svc.Stop); err == nil { // an error: not running
 		for deadline := time.Now().Add(time.Minute); st.State != svc.Stopped && time.Now().Before(deadline); {
 			time.Sleep(time.Second / 2)
@@ -132,5 +178,4 @@ func uninstallService() error {
 			}
 		}
 	}
-	return s.Delete()
 }

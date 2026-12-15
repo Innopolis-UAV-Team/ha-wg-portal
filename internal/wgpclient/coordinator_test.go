@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -133,4 +134,41 @@ func TestCoordinatorRejectsUnmanagedConfig(t *testing.T) {
 	cfg := &Config{PrivateKey: "x", PeerPublicKey: "y"}
 	_, err := NewCoordinator(cfg)
 	assert.ErrorContains(t, err, "not a managed config")
+}
+
+func TestManage(t *testing.T) {
+	coordKey, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+	fetches := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches++
+		assert.Equal(t, "/portal/api/v1/client/key", r.URL.Path)
+		_, _ = io.WriteString(w, `{"Key":"`+coordKey.PublicKey().String()+`","Ips":["192.0.2.10"]}`)
+	}))
+	defer srv.Close()
+	clientKey, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+	path := t.TempDir() + "/plain.conf"
+	plain := "[Interface]\r\nPrivateKey = " + clientKey.String() + "\r\nAddress = 10.0.0.5/32\r\n\r\n[Peer]\r\n" +
+		"PublicKey = " + coordKey.PublicKey().String() + "\r\nEndpoint = vpn.example.com:51820\r\nAllowedIPs = 0.0.0.0/0\r\n"
+	require.NoError(t, os.WriteFile(path, []byte(plain), 0o600))
+
+	cfg, err := Manage(context.Background(), path, srv.URL+"/portal/")
+	require.NoError(t, err)
+	assert.True(t, cfg.Managed())
+	assert.Equal(t, srv.URL+"/portal", cfg.Coordinator)
+	assert.Equal(t, []netip.Addr{netip.MustParseAddr("192.0.2.10")}, cfg.CoordinatorIps)
+	assert.Equal(t, "vpn.example.com:51820", cfg.PeerEndpoint)
+	_, err = NewCoordinator(cfg) // the key derives
+	require.NoError(t, err)
+
+	// written into the file: the flag is needed once; the same URL again changes nothing, another one is refused
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.True(t, strings.HasSuffix(string(raw), plain))
+	_, err = Manage(context.Background(), path, srv.URL+"/portal")
+	require.NoError(t, err)
+	assert.Equal(t, 1, fetches)
+	_, err = Manage(context.Background(), path, "https://other.example.com")
+	assert.ErrorContains(t, err, "already managed")
 }

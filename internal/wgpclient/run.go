@@ -15,6 +15,14 @@ import (
 
 const pollInterval = 30 * time.Second
 
+// DefaultConfigPath is where the install docs put the config; commands use it without --config.
+func DefaultConfigPath() string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("ProgramData"), "wgp-client", "wgp.conf")
+	}
+	return "/etc/wgp-client/wgp.conf"
+}
+
 // StatePath is where the last verified poll answer is cached.
 func StatePath() string {
 	if runtime.GOOS == "windows" {
@@ -48,6 +56,9 @@ func saveState(path string, resp *clientapi.PollResponse) error {
 // never delays the health loop. Only signed answers are cached, so a start without the coordinator still knows the
 // mode and the jumpers. Everything it configured is removed when it stops.
 func Run(ctx context.Context, cfg *Config, version string) error {
+	if !cfg.Managed() {
+		return runPlain(ctx, cfg)
+	}
 	coordinator, err := NewCoordinator(cfg)
 	if err != nil {
 		return err
@@ -167,6 +178,27 @@ func Run(ctx context.Context, cfg *Config, version string) error {
 				coordinator.SetIps(ips) // safe: no call is in flight
 			}
 			apply(a.resp)
+		}
+	}
+}
+
+// runPlain keeps the tunnel of a plain config up: the config's endpoint, no coordinator, no failover or exits.
+func runPlain(ctx context.Context, cfg *Config) error {
+	slog.Info("plain config (no # wgp-coordinator lines): no failover, no exits")
+	c := newClient(cfg, newTunnel(cfg), false)
+	defer c.stop()
+	t := time.NewTicker(healthInterval)
+	defer t.Stop()
+	for {
+		if !c.endpoint.IsValid() {
+			c.start() // shortcut: the endpoint name is resolved once; restart the service after it moves
+		} else {
+			c.applyTunnel(false) // recreates a deleted interface, follows changes of the host's networks
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
 		}
 	}
 }

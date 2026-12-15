@@ -114,6 +114,32 @@
                 }
             }
         },
+        "/client/key": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Client"
+                ],
+                "summary": "The coordinator's client API public key and pinned addresses (used by wgp-client --coordinator).",
+                "operationId": "client_handleKeyGet",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/clientapi.KeyResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/client/poll": {
             "post": {
                 "produces": [
@@ -1809,6 +1835,10 @@
         "clientapi.Exit": {
             "type": "object",
             "properties": {
+                "EgressIp": {
+                    "description": "the public address its traffic leaves from (the source of its last poll); \"\" before",
+                    "type": "string"
+                },
                 "Healthy": {
                     "description": "the exit polled within 3 poll intervals",
                     "type": "boolean"
@@ -1852,6 +1882,22 @@
                 "Port": {
                     "description": "the port clients connect to",
                     "type": "integer"
+                }
+            }
+        },
+        "clientapi.KeyResponse": {
+            "type": "object",
+            "properties": {
+                "Ips": {
+                    "description": "ha.coordinator_ips: addresses the client pins for the coordinator's host name",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "Key": {
+                    "description": "the coordinator's X25519 public key, base64",
+                    "type": "string"
                 }
             }
         },

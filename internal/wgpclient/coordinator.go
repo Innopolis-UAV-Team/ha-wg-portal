@@ -3,14 +3,18 @@ package wgpclient
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/h44z/wg-portal/internal/clientapi"
@@ -29,7 +33,8 @@ type Coordinator struct {
 
 func NewCoordinator(cfg *Config) (*Coordinator, error) {
 	if !cfg.Managed() {
-		return nil, errors.New("not a managed config: the # wgp-coordinator lines are missing, download it again")
+		return nil, errors.New("not a managed config: the # wgp-coordinator lines are missing; download it again, " +
+			"or add them with --coordinator <url>")
 	}
 	base, err := url.Parse(cfg.Coordinator)
 	if err != nil {
@@ -73,6 +78,60 @@ func (c *Coordinator) SetIps(ips []netip.Addr) {
 		return nil, errors.Join(errs...)
 	}
 	c.http = &http.Client{Transport: transport, Timeout: 15 * time.Second}
+}
+
+// Manage makes the plain config at path a managed one: it asks the coordinator at base for its public key
+// (GET /api/v1/client/key, trusting TLS like the web UI does) and writes the coordinator lines into the file. A
+// config that already names this coordinator is left alone.
+func Manage(ctx context.Context, path, base string) (*Config, error) {
+	base = strings.TrimRight(base, "/")
+	if u, err := url.Parse(base); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, fmt.Errorf("--coordinator %q: not an http(s) URL", base)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := ParseConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Managed() {
+		if cfg.Coordinator != base {
+			return nil, fmt.Errorf("the config is already managed by %s", cfg.Coordinator)
+		}
+		return cfg, nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/client/key", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var k clientapi.KeyResponse
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&k) != nil {
+		return nil, fmt.Errorf("%s is no wg-portal coordinator (GET /api/v1/client/key: %s)", base, resp.Status)
+	}
+	if b, err := base64.StdEncoding.DecodeString(k.Key); err != nil || len(b) != 32 {
+		return nil, fmt.Errorf("%s answered an invalid key %q", base, k.Key)
+	}
+	lines := "# Managed client (wgp-client) settings, added by wgp-client --coordinator\n# wgp-coordinator = " + base + "\n"
+	for _, ip := range k.Ips {
+		if _, err := netip.ParseAddr(ip); err != nil {
+			return nil, fmt.Errorf("%s answered an invalid address %q", base, ip)
+		}
+		lines += "# wgp-coordinator-ip = " + ip + "\n"
+	}
+	lines += "# wgp-coordinator-key = " + k.Key + "\n\n"
+	if err := os.WriteFile(path, append([]byte(lines), raw...), 0o600); err != nil { // keeps an existing file's mode
+		return nil, err
+	}
+	slog.Info("the config is now managed", "config", path, "coordinator", base)
+	return ParseConfig(strings.NewReader(lines + string(raw)))
 }
 
 func (c *Coordinator) Poll(ctx context.Context, version string) (*clientapi.PollResponse, error) {

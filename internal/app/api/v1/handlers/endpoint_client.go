@@ -20,6 +20,7 @@ import (
 )
 
 type ClientService interface {
+	CoordinatorPublicKey(ctx context.Context) (string, error)
 	ClientKey(ctx context.Context, id domain.PeerIdentifier) ([]byte, error)
 	ClientPoll(ctx context.Context, id domain.PeerIdentifier, version, clientIp string) (*clientapi.PollResponse,
 		error)
@@ -48,6 +49,7 @@ func (e ClientEndpoint) RegisterRoutes(g *routegroup.Bundle) {
 		return
 	}
 	g.HandleFunc("GET /client/ip", e.handleIpGet())
+	g.HandleFunc("GET /client/key", e.handleKeyGet())
 	g.HandleFunc("POST /client/poll", e.withClientAuth(e.handlePollPost))
 	g.HandleFunc("PUT /client/exit", e.withClientAuth(e.handleExitPut))
 	if e.cfg.Ha.DohUpstream != "" {
@@ -95,6 +97,28 @@ func (e ClientEndpoint) handleDnsQueryPost(w http.ResponseWriter, r *http.Reques
 func (e ClientEndpoint) handleIpGet() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		respond.String(w, http.StatusOK, request.ClientIp(r, e.cfg.Web.TrustedProxies...))
+	}
+}
+
+// handleKeyGet returns the coordinator's public key, so that wgp-client --coordinator can manage a plain config.
+// It is public anyway: every managed config carries it. The client trusts it as far as it trusts TLS.
+//
+// @ID client_handleKeyGet
+// @Tags Client
+// @Summary The coordinator's client API public key and pinned addresses (used by wgp-client --coordinator).
+// @Produce json
+// @Success 200 {object} clientapi.KeyResponse
+// @Failure 503 {object} models.Error
+// @Router /client/key [get]
+func (e ClientEndpoint) handleKeyGet() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key, err := e.clients.CoordinatorPublicKey(r.Context())
+		if err != nil || key == "" {
+			respond.JSON(w, http.StatusServiceUnavailable, models.Error{Code: http.StatusServiceUnavailable,
+				Message: "no coordinator key yet"})
+			return
+		}
+		respond.JSON(w, http.StatusOK, clientapi.KeyResponse{Key: key, Ips: e.cfg.Ha.CoordinatorIps})
 	}
 }
 

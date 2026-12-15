@@ -32,6 +32,15 @@ func (m *Manager) ensureCoordinatorKey(ctx context.Context) error {
 	})
 }
 
+// CoordinatorPublicKey is the coordinator's client API public key; "" before the first start created it.
+func (m *Manager) CoordinatorPublicKey(ctx context.Context) (string, error) {
+	state, err := m.repo.GetHaState(ctx)
+	if err != nil {
+		return "", err
+	}
+	return state.CoordinatorPublicKey, nil
+}
+
 // ClientKey returns the key K shared with the peer. Unknown peers fail with domain.ErrNotFound, disabled and
 // expired ones with domain.ErrNoPermission.
 func (m *Manager) ClientKey(ctx context.Context, id domain.PeerIdentifier) ([]byte, error) {
@@ -160,7 +169,7 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 			return nil, err
 		}
 		e := clientapi.Exit{PeerId: string(c.PeerIdentifier), Name: exitPeer.DisplayName, Healthy: c.Healthy(now),
-			IsDefault: c.IsDefault}
+			IsDefault: c.IsDefault, EgressIp: c.EgressIp}
 		if len(exitPeer.Interface.Addresses) > 0 {
 			e.TunnelIp = exitPeer.Interface.Addresses[0].Addr
 		}

@@ -170,13 +170,13 @@ func (c *client) tick(ctx context.Context) (string, bool) {
 func (c *client) start() {
 	addr, err := net.ResolveUDPAddr("udp", c.cfg.PeerEndpoint)
 	if err != nil {
-		slog.Error("cannot resolve the config's endpoint and no coordinator answer yet", "endpoint",
+		slog.Error("cannot resolve the config's endpoint", "endpoint",
 			c.cfg.PeerEndpoint, "error", err)
 		return
 	}
 	ap := addr.AddrPort()
 	c.jumper, c.endpoint, c.jumperFails = clientapi.Jumper{}, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), 0
-	slog.Info("no coordinator answer yet, using the config's endpoint", "endpoint", c.endpoint)
+	slog.Info("using the config's endpoint", "endpoint", c.endpoint)
 	c.applyTunnel(true)
 }
 

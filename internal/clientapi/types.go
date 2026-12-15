@@ -20,8 +20,15 @@ type Exit struct {
 	PeerId    string
 	Name      string
 	TunnelIp  string
-	Healthy   bool // the exit polled within 3 poll intervals
-	IsDefault bool // the interface's default exit, used by clients whose AssignedExit is ""
+	Healthy   bool   // the exit polled within 3 poll intervals
+	IsDefault bool   // the interface's default exit, used by clients whose AssignedExit is ""
+	EgressIp  string // the public address its traffic leaves from (the source of its last poll); "" before
+}
+
+// KeyResponse answers GET /api/v1/client/key: what a plain config needs to become a managed one.
+type KeyResponse struct {
+	Key string   // the coordinator's X25519 public key, base64
+	Ips []string // ha.coordinator_ips: addresses the client pins for the coordinator's host name
 }
 
 // PollRequest is the body of POST /api/v1/client/poll.

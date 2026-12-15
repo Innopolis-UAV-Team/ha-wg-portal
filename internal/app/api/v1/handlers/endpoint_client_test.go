@@ -23,6 +23,10 @@ type stubClientService struct {
 	exit string
 }
 
+func (s *stubClientService) CoordinatorPublicKey(context.Context) (string, error) {
+	return "coordinator-pub", nil
+}
+
 func (s *stubClientService) ClientKey(_ context.Context, id domain.PeerIdentifier) ([]byte, error) {
 	if id != s.peer {
 		return nil, domain.ErrNotFound
@@ -86,6 +90,16 @@ func TestClientIp(t *testing.T) {
 		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want {
 			t.Errorf("remote %s: %d %q, want %q", remote, rec.Code, rec.Body.String(), want)
 		}
+	}
+}
+
+func TestClientKey(t *testing.T) {
+	mux, _ := newClientTestServer(config.HaRoleOrchestrator, time.Now())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/client/key", nil))
+	var got clientapi.KeyResponse
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Key != "coordinator-pub" {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
 	}
 }
 

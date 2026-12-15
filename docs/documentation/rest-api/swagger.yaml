@@ -2,6 +2,9 @@ basePath: /api/v1
 definitions:
     clientapi.Exit:
         properties:
+            EgressIp:
+                description: 'the public address its traffic leaves from (the source of its last poll); "" before'
+                type: string
             Healthy:
                 description: the exit polled within 3 poll intervals
                 type: boolean
@@ -33,6 +36,17 @@ definitions:
             Port:
                 description: the port clients connect to
                 type: integer
+        type: object
+    clientapi.KeyResponse:
+        properties:
+            Ips:
+                description: 'ha.coordinator_ips: addresses the client pins for the coordinator''s host name'
+                items:
+                    type: string
+                type: array
+            Key:
+                description: the coordinator's X25519 public key, base64
+                type: string
         type: object
     clientapi.PollRequest:
         properties:
@@ -888,6 +902,24 @@ paths:
                     schema:
                         type: string
             summary: Get the caller's IP as plain text (the default ha.probe_url).
+            tags:
+                - Client
+    /client/key:
+        get:
+            operationId: client_handleKeyGet
+            produces:
+                - application/json
+            responses:
+                "200":
+                    description: OK
+                    schema:
+                        $ref: '#/definitions/clientapi.KeyResponse'
+                "503":
+                    description: Service Unavailable
+                    schema:
+                        $ref: '#/definitions/models.Error'
+            summary: The coordinator's client API public key and pinned addresses (used
+                by wgp-client --coordinator).
             tags:
                 - Client
     /client/poll:

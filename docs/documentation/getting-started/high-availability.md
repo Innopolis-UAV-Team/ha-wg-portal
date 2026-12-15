@@ -210,6 +210,15 @@ through the mesh.
 config download, which carries the `# wgp-coordinator*` lines (see *Client API*). Ubuntu with systemd-resolved;
 for Windows see *Managed client (Windows)* below.
 
+A config without those lines works too:
+
+- **`--coordinator https://<portal>`** makes it managed. `wgp-client` fetches the coordinator's public key
+  (`GET /api/v1/client/key`, trusting the TLS certificate like the browser does) and writes the coordinator lines
+  into the config, once: later commands and the service need no flag. Give it with the first command that reads the
+  config, for example `install`.
+- **Without it**, the config is a plain tunnel: the config's endpoint, allowed IPs and DNS, kept up and recreated
+  if deleted, but without node failover or exits (there is no coordinator to ask).
+
 Install, as root:
 
 ```
@@ -250,8 +259,13 @@ What it does:
   leaves from the client's own connection until an exit answers again. A plain client in that situation is blocked
   instead. Exit `none` is split tunnel too. This only applies while the client's traffic uses an exit: its own, or
   the interface's default exit when it has none of its own. Without either, dead exits change nothing.
-- **`wgp-client exit-set --config /etc/wgp-client/wgp.conf <exit name|none|default>`** sets the exit; the service
-  picks it up at its next poll.
+- **`wgp-client exit-set <exit name|none|default>`** sets the exit; the service picks it up at its next poll.
+- **`wgp-client exits`** lists the exits: tunnel IP, the public address their traffic leaves from, health (the exit
+  polled within 90 s), which is the default and which is yours.
+- **`wgp-client stop`** stops the service (removing the tunnel) and disables it, so it stays down after a reboot;
+  **`wgp-client start`** enables and starts it again (`systemctl disable/enable --now wgp-client`).
+
+Without `--config`, commands use the installed config (`/etc/wgp-client/wgp.conf`).
 
 Logs: `journalctl -u wgp-client`. The lines to look for:
 
@@ -301,7 +315,10 @@ What it does differently from Linux:
 
 Commands (administrator PowerShell, `cd "$env:ProgramFiles\wgp-client"`):
 
-- `.\wgp-client.exe exit-set --config "$env:ProgramData\wgp-client\wgp.conf" <exit name|none|default>`
+- `.\wgp-client.exe exit-set <exit name|none|default>` and `.\wgp-client.exe exits`, as on Linux. Without
+  `--config`, commands use `%ProgramData%\wgp-client\wgp.conf`.
+- `.\wgp-client.exe stop`: stops the service (removing the tunnel) and sets it to manual start, so it stays down
+  after a reboot. `.\wgp-client.exe start`: back to automatic start, and starts it. The service stays installed.
 - `.\wgp-client.exe uninstall`: stops the service (removing the tunnel) and deletes it. `%ProgramData%\wgp-client`
   stays; delete it to remove the config, the cache and the log.
 - `Restart-Service wgp-client`, `Get-Service wgp-client`.
