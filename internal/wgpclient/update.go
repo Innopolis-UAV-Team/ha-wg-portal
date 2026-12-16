@@ -51,7 +51,22 @@ func SignRelease(seed []byte, version, path string) error {
 	return os.WriteFile(filepath.Join(filepath.Dir(path), "version.json"), raw, 0o644)
 }
 
-func get(ctx context.Context, url string, limit int64) ([]byte, error) {
+// counter calls progress after every read with the bytes read so far and the total, -1 if unknown.
+type counter struct {
+	r           io.Reader
+	done, total int64
+	progress    func(done, total int64)
+}
+
+func (c *counter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.done += int64(n)
+	c.progress(c.done, c.total)
+	return n, err
+}
+
+// get downloads url, at most limit bytes; progress, if not nil, follows it.
+func get(ctx context.Context, url string, limit int64, progress func(done, total int64)) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -66,7 +81,11 @@ func get(ctx context.Context, url string, limit int64) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", url, resp.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	var body io.Reader = resp.Body
+	if progress != nil {
+		body = &counter{r: body, total: resp.ContentLength, progress: progress}
+	}
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err == nil && int64(len(data)) > limit {
 		err = fmt.Errorf("%s: larger than %d bytes", url, limit)
 	}
@@ -75,7 +94,7 @@ func get(ctx context.Context, url string, limit int64) ([]byte, error) {
 
 // LatestRelease reads baseURL + "version.json"; baseURL ends with a slash.
 func LatestRelease(ctx context.Context, baseURL string) (*Release, error) {
-	data, err := get(ctx, baseURL+"version.json", 1<<16)
+	data, err := get(ctx, baseURL+"version.json", 1<<16, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -90,13 +109,14 @@ func LatestRelease(ctx context.Context, baseURL string) (*Release, error) {
 }
 
 // DownloadRelease downloads r's setup into dir and returns its path, once its signature checks out with publicKey
-// (base64).
-func DownloadRelease(ctx context.Context, baseURL string, r *Release, publicKey, dir string) (string, error) {
+// (base64). progress, if not nil, is called as the download goes, with the bytes so far and the total (-1: unknown).
+func DownloadRelease(ctx context.Context, baseURL string, r *Release, publicKey, dir string,
+	progress func(done, total int64)) (string, error) {
 	pub, err := base64.StdEncoding.DecodeString(publicKey)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		return "", errors.New("the built-in update key is not an ed25519 public key")
 	}
-	data, err := get(ctx, baseURL+r.File, 256<<20)
+	data, err := get(ctx, baseURL+r.File, 256<<20, progress)
 	if err != nil {
 		return "", err
 	}

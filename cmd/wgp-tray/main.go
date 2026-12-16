@@ -51,6 +51,7 @@ type tray struct {
 	refresh                                                 chan struct{}
 	statusMenu, configsMenu, editMenu, removeMenu, exitMenu *walk.Menu
 	statusAct, configsAct, editAct, removeAct, exitAct      *walk.Action
+	lineActs, detailActs                                    []*walk.Action // the status lines of the menu last built
 
 	mu    sync.Mutex
 	edits map[string]time.Time // config name -> modification time of its file in editDir when last imported
@@ -151,20 +152,58 @@ func (t *tray) update(s state) {
 		tip = tip[:127]
 	}
 	_ = t.ni.SetToolTip(tip)
+	t.refreshMenu(s)
 }
+
+// refreshMenu rewrites the status lines of the menu, which may be open, and repaints an open one: Windows does not
+// repaint a changed item of an open menu by itself.
+// shortcut: a line that appears or goes while the menu is open shows at its next opening.
+func (t *tray) refreshMenu(s state) {
+	for _, m := range []struct {
+		acts []*walk.Action
+		text []string
+	}{{t.lineActs, s.lines()}, {t.detailActs, s.details()}} {
+		if len(m.acts) == len(m.text) {
+			for i, a := range m.acts {
+				_ = a.SetText(m.text[i])
+			}
+		}
+	}
+	_ = windows.EnumWindows(repaintMenu, nil)
+}
+
+var invalidateRect = windows.NewLazySystemDLL("user32.dll").NewProc("InvalidateRect")
+
+// repaintMenu is an EnumWindows callback (created once: callbacks are never freed) that repaints this process's
+// popup menus, the window class "#32768".
+var repaintMenu = windows.NewCallback(func(h windows.HWND, _ uintptr) uintptr {
+	var pid uint32
+	var class [16]uint16
+	if _, err := windows.GetWindowThreadProcessId(h, &pid); err == nil && pid == uint32(os.Getpid()) {
+		if n, _ := windows.GetClassName(h, &class[0], int32(len(class))); windows.UTF16ToString(class[:n]) == "#32768" {
+			_, _, _ = invalidateRect.Call(uintptr(h), 0, 1)
+		}
+	}
+	return 1 // go on
+})
 
 func (t *tray) buildMenu() {
 	s := t.cur
 	top := t.ni.ContextMenu().Actions()
 	_ = top.Clear()
+	t.lineActs, t.detailActs = nil, nil
 	for _, l := range s.lines() {
-		_ = t.add(top, l, nil).SetEnabled(false)
+		a := t.add(top, l, nil)
+		_ = a.SetEnabled(false)
+		t.lineActs = append(t.lineActs, a)
 	}
 	if d := s.details(); len(d) > 0 {
 		sm := t.statusMenu.Actions()
 		_ = sm.Clear()
 		for _, l := range d {
-			_ = t.add(sm, l, nil).SetEnabled(false)
+			a := t.add(sm, l, nil)
+			_ = a.SetEnabled(false)
+			t.detailActs = append(t.detailActs, a)
 		}
 		_ = top.Add(t.statusAct)
 	}
@@ -260,46 +299,92 @@ func (t *tray) remove(name string) func() {
 	}
 }
 
-// checkUpdates looks for a newer release a minute after the start, then daily, and announces each one once.
+// checkUpdates looks for a newer release at the start, then daily, and announces each one once. A failed check
+// (no network yet right after logon) is retried every minute, silently.
 func (t *tray) checkUpdates() {
 	if updateURL == "" || updateKey == "" {
 		return
 	}
-	for wait := time.Minute; ; wait = 24 * time.Hour {
-		time.Sleep(wait)
+	for {
+		wait := 24 * time.Hour
 		r, err := wgpclient.LatestRelease(context.Background(), updateURL)
-		if err != nil || !r.Newer(version) {
-			continue // shortcut: a failed check stays silent until the next day
+		if err != nil {
+			wait = time.Minute
+		} else if r.Newer(version) {
+			walk.App().Synchronize(func() {
+				if t.newer == nil || t.newer.Version != r.Version {
+					_ = t.ni.ShowInfo(title, "wgp-client "+r.Version+" is available: Update in the menu")
+				}
+				t.newer = r
+			})
 		}
-		walk.App().Synchronize(func() {
-			if t.newer == nil || t.newer.Version != r.Version {
-				_ = t.ni.ShowInfo(title, "wgp-client "+r.Version+" is available: Update in the menu")
-			}
-			t.newer = r
-		})
+		time.Sleep(wait)
 	}
 }
 
-// install downloads r's setup, checks its signature and runs it (an administrator prompt); the setup asks before
-// it installs, and restarts the tray.
+// install downloads r's setup in a window with a progress bar, checks its signature and runs it (an administrator
+// prompt); the setup asks before it installs, and restarts the tray. Closing the window cancels the download.
 func (t *tray) install(r *wgpclient.Release) func() {
 	return func() {
-		_ = t.ni.ShowInfo(title, "Downloading wgp-client "+r.Version+"...")
+		dlg, bar, err := progressWindow("Downloading wgp-client " + r.Version + "...")
+		if err != nil {
+			_ = t.ni.ShowError(title, "Update failed: "+err.Error())
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		dlg.Closing().Attach(func(*bool, walk.CloseReason) { cancel() })
+		dlg.Show()
 		go func() {
+			defer cancel()
 			dir, err := os.MkdirTemp("", "wgp-client-update-")
 			var path string
 			if err == nil {
-				path, err = wgpclient.DownloadRelease(context.Background(), updateURL, r, updateKey, dir)
+				percent := -1
+				path, err = wgpclient.DownloadRelease(ctx, updateURL, r, updateKey, dir, func(done, total int64) {
+					if p := int(done * 100 / max(total, 1)); total > 0 && p != percent { // one UI update per percent
+						percent = p
+						walk.App().Synchronize(func() { bar.SetValue(p) })
+					}
+				})
+			}
+			canceled := ctx.Err() != nil
+			walk.App().Synchronize(func() { dlg.Close(walk.DlgCmdNone) })
+			if canceled {
+				return
 			}
 			if err == nil {
 				err = windows.ShellExecute(0, windows.StringToUTF16Ptr("runas"), windows.StringToUTF16Ptr(path),
 					nil, windows.StringToUTF16Ptr(dir), windows.SW_SHOWNORMAL)
 			}
-			if err != nil {
+			if err != nil && !errors.Is(err, windows.ERROR_CANCELLED) { // ERROR_CANCELLED: the UAC prompt was declined
 				walk.App().Synchronize(func() { _ = t.ni.ShowError(title, "Update failed: "+err.Error()) })
 			}
 		}()
 	}
+}
+
+// progressWindow is a small window with text, a progress bar (0-100) and a Cancel button that closes it.
+func progressWindow(text string) (*walk.Dialog, *walk.ProgressBar, error) {
+	dlg, err := walk.NewDialogWithFixedSize(nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = dlg.SetTitle(title)
+	_ = dlg.SetLayout(walk.NewVBoxLayout())
+	label, _ := walk.NewLabel(dlg)
+	_ = label.SetText(text)
+	bar, err := walk.NewProgressBar(dlg)
+	if err != nil {
+		dlg.Dispose()
+		return nil, nil, err
+	}
+	bar.SetRange(0, 100)
+	_ = bar.SetMinMaxSize(walk.Size{Width: 320}, walk.Size{})
+	cancel, _ := walk.NewPushButton(dlg)
+	_ = cancel.SetText("Cancel")
+	cancel.Clicked().Attach(dlg.Cancel)
+	_ = dlg.SetCancelButton(cancel)
+	return dlg, bar, nil
 }
 
 // editDir holds the configs being edited: in the user's profile, which other standard users cannot read.

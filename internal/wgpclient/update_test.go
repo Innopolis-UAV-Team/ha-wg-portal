@@ -42,15 +42,17 @@ func TestReleaseRoundTrip(t *testing.T) {
 	assert.Equal(t, "wgp-client-setup.exe", r.File)
 
 	dir := t.TempDir()
-	path, err := DownloadRelease(context.Background(), base, r, key, dir)
+	var done, total int64
+	path, err := DownloadRelease(context.Background(), base, r, key, dir, func(d, n int64) { done, total = d, n })
 	require.NoError(t, err)
 	got, _ := os.ReadFile(path)
 	assert.Equal(t, "the setup", string(got))
+	assert.Equal(t, []int64{9, 9}, []int64{done, total}, "progress reaches the size")
 
 	require.NoError(t, os.WriteFile(setup, []byte("a changed setup"), 0o600))
-	_, err = DownloadRelease(context.Background(), base, r, key, t.TempDir())
+	_, err = DownloadRelease(context.Background(), base, r, key, t.TempDir(), nil)
 	assert.ErrorContains(t, err, "signature does not match")
 	other, _, _ := ed25519.GenerateKey(nil)
-	_, err = DownloadRelease(context.Background(), base, r, base64.StdEncoding.EncodeToString(other), t.TempDir())
+	_, err = DownloadRelease(context.Background(), base, r, base64.StdEncoding.EncodeToString(other), t.TempDir(), nil)
 	assert.ErrorContains(t, err, "signature does not match")
 }
