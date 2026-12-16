@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // ExitCandidate is a peer of a server interface that may become the exit node of that interface. An

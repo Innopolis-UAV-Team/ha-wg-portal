@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/h44z/wg-portal/internal/wgpclient"
+	"github.com/h44z/wg-portal/pkg/wgpclient"
 )
 
 func main() {

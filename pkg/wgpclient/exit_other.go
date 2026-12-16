@@ -5,7 +5,7 @@ package wgpclient
 import (
 	"errors"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 func applyExit(*Config, *clientapi.PollResponse) error {

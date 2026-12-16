@@ -19,7 +19,7 @@ import (
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 
-	"github.com/h44z/wg-portal/internal/wgpclient"
+	"github.com/h44z/wg-portal/pkg/wgpclient"
 )
 
 const serviceName = "wgp-client"

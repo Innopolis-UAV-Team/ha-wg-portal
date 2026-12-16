@@ -16,7 +16,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // Client mode, see docs/design/jumpers.md "Managed client": one interface wgp0 with one peer, the jumper the client
@@ -36,29 +36,29 @@ const (
 	keepalive      = 25 * time.Second
 )
 
-// tunnelSpec is what the tunnel interface is configured from.
-type tunnelSpec struct {
+// TunnelSpec is what the tunnel interface is configured from.
+type TunnelSpec struct {
 	Endpoint   netip.AddrPort
 	AllowedIps []netip.Prefix
 	Mtu        int
 }
 
-// tunnel is the platform part of client mode (client_linux.go).
-type tunnel interface {
-	// apply creates the interface if it is missing and configures it from s. newSession drops the peer with its
+// Tunnel is the platform part of client mode: client_linux.go, client_windows.go, or Hooks.Tunnel.
+type Tunnel interface {
+	// Apply creates the interface if it is missing and configures it from s. newSession drops the peer with its
 	// session and moves to a new listen port: all jumpers share one key, so anything left of the old jumper's
 	// session (a stale packet, its handshake to our old port) would roam the endpoint straight back.
-	apply(s tunnelSpec, newSession bool) error
-	// endpoint is the peer endpoint the kernel uses now: WireGuard roams it to wherever a valid packet came from.
-	endpoint() (netip.AddrPort, error)
-	// localPrefixes are the networks of the host's other interfaces; a default route never captures them.
-	localPrefixes() []netip.Prefix
-	remove() error
+	Apply(s TunnelSpec, newSession bool) error
+	// Endpoint is the peer endpoint the kernel uses now: WireGuard roams it to wherever a valid packet came from.
+	Endpoint() (netip.AddrPort, error)
+	// LocalPrefixes are the networks of the host's other interfaces; a default route never captures them.
+	LocalPrefixes() []netip.Prefix
+	Remove() error
 }
 
 type client struct {
 	cfg  *Config
-	tun  tunnel
+	tun  Tunnel
 	ping func(ctx context.Context, ip netip.Addr) bool
 	now  func() time.Time
 	rng  *rand.Rand
@@ -75,7 +75,7 @@ type client struct {
 	nextHeal    time.Time
 }
 
-func newClient(cfg *Config, tun tunnel, pickExit bool) *client {
+func newClient(cfg *Config, tun Tunnel, pickExit bool) *client {
 	return &client{cfg: cfg, tun: tun, ping: pingICMP, now: time.Now, rng: rand.New(rand.NewPCG(rand.Uint64(), 0)),
 		pickExit: pickExit, failed: map[string]time.Time{}, exitFails: map[string]int{}, healBackoff: healMin}
 }
@@ -146,7 +146,7 @@ func (c *client) tick(ctx context.Context) (string, bool) {
 			return "", false
 		}
 	}
-	if ep, err := c.tun.endpoint(); err == nil && ep.IsValid() && ep != c.endpoint {
+	if ep, err := c.tun.Endpoint(); err == nil && ep.IsValid() && ep != c.endpoint {
 		slog.Warn(fmt.Sprintf("endpoint roamed to %s, reset to %s", ep, c.endpoint))
 		c.applyTunnel(true)
 	} else {
@@ -191,7 +191,7 @@ func (c *client) failover(reason string) {
 	c.failed = map[string]time.Time{}
 	if !c.now().Before(c.nextHeal) {
 		slog.Warn("AUTO-HEAL: every jumper failed, recreating "+tunnelName, "retryIn", c.healBackoff)
-		if err := c.tun.remove(); err != nil {
+		if err := c.tun.Remove(); err != nil {
 			slog.Error("cannot remove "+tunnelName, "error", err)
 		}
 		c.nextHeal = c.now().Add(c.healBackoff)
@@ -287,9 +287,9 @@ func (c *client) applyTunnel(newSession bool) {
 	if c.fullTunnel() && !hasDefault(prefixes) {
 		prefixes = append(slices.Clone(prefixes), defaultRoutes(c.cfg.Addresses)...)
 	}
-	s := tunnelSpec{Endpoint: c.endpoint, Mtu: c.mtu(),
-		AllowedIps: allowedIps(prefixes, split, c.excluded(), c.tun.localPrefixes(), vpn)}
-	if err := c.tun.apply(s, newSession); err != nil {
+	s := TunnelSpec{Endpoint: c.endpoint, Mtu: c.mtu(),
+		AllowedIps: allowedIps(prefixes, split, c.excluded(), c.tun.LocalPrefixes(), vpn)}
+	if err := c.tun.Apply(s, newSession); err != nil {
 		slog.Error("cannot configure "+tunnelName, "error", err)
 	}
 }
@@ -317,7 +317,7 @@ func defaultRoutes(addrs []netip.Prefix) []netip.Prefix {
 }
 
 func (c *client) stop() {
-	if err := c.tun.remove(); err != nil {
+	if err := c.tun.Remove(); err != nil {
 		slog.Warn("cannot remove "+tunnelName, "error", err)
 	}
 }
@@ -495,7 +495,7 @@ func without(p, x netip.Prefix) []netip.Prefix {
 // deviceConfig is the wgp0 configuration. With newSession the peer is replaced, which drops its keys, and the
 // listen port moves to a new random one, so neither a stale packet nor a handshake of the previous jumper reaches
 // us: all jumpers share the key, and either would roam the endpoint back to the previous jumper.
-func deviceConfig(cfg *Config, s tunnelSpec, newSession bool) (wgtypes.Config, error) {
+func deviceConfig(cfg *Config, s TunnelSpec, newSession bool) (wgtypes.Config, error) {
 	key, err := wgtypes.ParseKey(cfg.PrivateKey)
 	if err != nil {
 		return wgtypes.Config{}, fmt.Errorf("private key: %w", err)

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/h44z/wg-portal/internal/wgpclient"
+	"github.com/h44z/wg-portal/pkg/wgpclient"
 )
 
 // state is what the tray last heard from the service.

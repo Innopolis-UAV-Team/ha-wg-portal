@@ -12,11 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 type applied struct {
-	spec       tunnelSpec
+	spec       TunnelSpec
 	newSession bool
 }
 
@@ -27,12 +27,12 @@ type fakeTunnel struct {
 	roamed  netip.AddrPort
 }
 
-func (t *fakeTunnel) apply(s tunnelSpec, newSession bool) error {
+func (t *fakeTunnel) Apply(s TunnelSpec, newSession bool) error {
 	t.applies = append(t.applies, applied{s, newSession})
 	return nil
 }
 
-func (t *fakeTunnel) endpoint() (netip.AddrPort, error) {
+func (t *fakeTunnel) Endpoint() (netip.AddrPort, error) {
 	if t.roamed.IsValid() {
 		return t.roamed, nil
 	}
@@ -42,11 +42,11 @@ func (t *fakeTunnel) endpoint() (netip.AddrPort, error) {
 	return t.last().spec.Endpoint, nil
 }
 
-func (t *fakeTunnel) localPrefixes() []netip.Prefix {
+func (t *fakeTunnel) LocalPrefixes() []netip.Prefix {
 	return []netip.Prefix{netip.MustParsePrefix("192.168.77.0/24")}
 }
 
-func (t *fakeTunnel) remove() error { t.removes++; return nil }
+func (t *fakeTunnel) Remove() error { t.removes++; return nil }
 
 func (t *fakeTunnel) last() applied { return t.applies[len(t.applies)-1] }
 
@@ -399,7 +399,7 @@ func TestDeviceConfigNewSession(t *testing.T) {
 	priv, _ := wgtypes.GeneratePrivateKey()
 	peer, _ := wgtypes.GeneratePrivateKey()
 	cfg := &Config{PrivateKey: priv.String(), PeerPublicKey: peer.PublicKey().String(), PeerKeepalive: "15"}
-	s := tunnelSpec{Endpoint: epB, AllowedIps: []netip.Prefix{netip.MustParsePrefix("10.11.12.0/24")}, Mtu: 1380}
+	s := TunnelSpec{Endpoint: epB, AllowedIps: []netip.Prefix{netip.MustParsePrefix("10.11.12.0/24")}, Mtu: 1380}
 
 	c, err := deviceConfig(cfg, s, true)
 	require.NoError(t, err)

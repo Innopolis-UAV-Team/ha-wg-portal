@@ -263,7 +263,7 @@ plain config:
   `wgp-client exit-set` calls it directly, with no IPC to the service, which picks the change up at its next poll.
 - Implemented (phase 1): the signed path is the request path as the server sees it, including `web.base_path`;
   `# wgp-coordinator` is `web.external_url + web.base_path`, and the default `ha.probe_url` is that plus
-  `/api/v1/client/ip`. Nodes do not serve the client API. Code: `internal/clientapi`, `internal/app/ha/client.go`,
+  `/api/v1/client/ip`. Nodes do not serve the client API. Code: `pkg/clientapi`, `internal/app/ha/client.go`,
   `internal/app/api/v1/handlers/endpoint_client.go`.
 
 ### Data
@@ -426,7 +426,7 @@ jumper and the mesh carries client↔client traffic.
      10.69.0.1/24 in the subnet mask"). Lab finding: a config whose only allowed IP is `0.0.0.0/0` otherwise routed
      nothing in split tunnel, so the jumper and exit pings failed, the client flapped between jumpers and never
      left split tunnel.
-   - Code: `internal/wgpclient/client.go` (the decisions, platform-free and unit-tested against a fake tunnel),
+   - Code: `pkg/wgpclient/client.go` (the decisions, platform-free and unit-tested against a fake tunnel),
      `client_linux.go` (`wgp0`), `client_other.go` (stub; phase 6 adds `client_windows.go` and narrows its build
      tag). Calls to the coordinator run in the background, so a coordinator that is down never delays the 5 s
      health loop.

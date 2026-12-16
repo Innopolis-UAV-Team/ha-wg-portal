@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 func TestStateCache(t *testing.T) {

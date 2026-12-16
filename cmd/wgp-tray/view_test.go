@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
-	"github.com/h44z/wg-portal/internal/wgpclient"
+	"github.com/h44z/wg-portal/pkg/clientapi"
+	"github.com/h44z/wg-portal/pkg/wgpclient"
 )
 
 func TestView(t *testing.T) {

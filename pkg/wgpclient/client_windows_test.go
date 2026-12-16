@@ -12,7 +12,7 @@ import (
 func TestTunnelConf(t *testing.T) {
 	cfg := &Config{PrivateKey: "priv=", Addresses: []netip.Prefix{netip.MustParsePrefix("10.11.12.5/32")},
 		Dns: []string{"10.11.12.1", "lab.test"}, PeerPublicKey: "pub=", PeerPresharedKey: "psk="}
-	s := tunnelSpec{Endpoint: epB, Mtu: 1380, AllowedIps: []netip.Prefix{netip.MustParsePrefix("10.11.12.0/24"),
+	s := TunnelSpec{Endpoint: epB, Mtu: 1380, AllowedIps: []netip.Prefix{netip.MustParsePrefix("10.11.12.0/24"),
 		netip.MustParsePrefix("::/0")}}
 
 	assert.Equal(t, `[Interface]
@@ -33,7 +33,7 @@ PersistentKeepalive = 25
 // A jumper switch changes only the endpoint: done in place with a new session (deviceConfig), no reinstall. Allowed
 // IPs and MTU are applied by the tunnel service at its start only.
 func TestNeedsInstall(t *testing.T) {
-	s := tunnelSpec{Endpoint: epA, Mtu: 1420, AllowedIps: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/1")}}
+	s := TunnelSpec{Endpoint: epA, Mtu: 1420, AllowedIps: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/1")}}
 	moved := s
 	moved.Endpoint = epB
 	assert.True(t, needsInstall(nil, s))

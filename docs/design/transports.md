@@ -258,7 +258,7 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
     <name>` over the pipe; the running config switches at once (a new session).
   - Linux: a `# wgp-strategy = <name>` line in the config, written by `wgp-client transport-set <name>` (as root), which
     then restarts the service.
-- **Transport layer** (`internal/wgpclient`): an interface beside `tunnel`:
+- **Transport layer** (`pkg/wgpclient`): an interface beside `tunnel`:
   `dial(ctx, jumper) (local netip.AddrPort, error)` and `close()`. `plain` returns the jumper's address and does
   nothing; `awg` and `tls` start their processor and return its local address.
 - **The endpoint splits in two:**

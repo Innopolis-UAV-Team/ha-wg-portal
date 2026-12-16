@@ -23,12 +23,12 @@ import (
 
 type linuxTunnel struct {
 	cfg  *Config
-	last *tunnelSpec // what was applied to the current wgp0
+	last *TunnelSpec // what was applied to the current wgp0
 }
 
-func newTunnel(cfg *Config) tunnel { return &linuxTunnel{cfg: cfg} }
+func newTunnel(cfg *Config) Tunnel { return &linuxTunnel{cfg: cfg} }
 
-func (t *linuxTunnel) apply(s tunnelSpec, newSession bool) error {
+func (t *linuxTunnel) Apply(s TunnelSpec, newSession bool) error {
 	link, err := netlink.LinkByName(tunnelName)
 	if err != nil {
 		attrs := netlink.NewLinkAttrs()
@@ -133,9 +133,9 @@ func setDns(dns []string) {
 	}
 }
 
-func (t *linuxTunnel) endpoint() (netip.AddrPort, error) { return deviceEndpoint() }
+func (t *linuxTunnel) Endpoint() (netip.AddrPort, error) { return deviceEndpoint() }
 
-func (t *linuxTunnel) localPrefixes() []netip.Prefix {
+func (t *linuxTunnel) LocalPrefixes() []netip.Prefix {
 	addrs, err := netlink.AddrList(nil, netlink.FAMILY_ALL)
 	if err != nil {
 		slog.Warn("ip addr list failed", "error", err)
@@ -156,7 +156,7 @@ func (t *linuxTunnel) localPrefixes() []netip.Prefix {
 	return out
 }
 
-func (t *linuxTunnel) remove() error {
+func (t *linuxTunnel) Remove() error {
 	t.last = nil
 	link, err := netlink.LinkByName(tunnelName)
 	if err != nil {

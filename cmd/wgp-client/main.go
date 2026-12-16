@@ -12,8 +12,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
-	"github.com/h44z/wg-portal/internal/wgpclient"
+	"github.com/h44z/wg-portal/pkg/clientapi"
+	"github.com/h44z/wg-portal/pkg/wgpclient"
 )
 
 // version is set at build time: -ldflags "-X main.version=..."

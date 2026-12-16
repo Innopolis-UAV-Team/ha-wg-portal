@@ -36,12 +36,12 @@ const wireguardTimeout = time.Minute // wireguard.exe /installtunnelservice wait
 
 type windowsTunnel struct {
 	cfg  *Config
-	last *tunnelSpec // what wgp0 runs with; nil: install the tunnel service
+	last *TunnelSpec // what wgp0 runs with; nil: install the tunnel service
 }
 
-func newTunnel(cfg *Config) tunnel { return &windowsTunnel{cfg: cfg} }
+func newTunnel(cfg *Config) Tunnel { return &windowsTunnel{cfg: cfg} }
 
-func (t *windowsTunnel) apply(s tunnelSpec, newSession bool) error {
+func (t *windowsTunnel) Apply(s TunnelSpec, newSession bool) error {
 	if !deviceUp() {
 		t.last = nil // removed, its service stopped, or never installed
 	}
@@ -68,11 +68,11 @@ func (t *windowsTunnel) apply(s tunnelSpec, newSession bool) error {
 }
 
 // needsInstall: the tunnel service applies the routes (allowed IPs) and the MTU only when it starts.
-func needsInstall(last *tunnelSpec, s tunnelSpec) bool {
+func needsInstall(last *TunnelSpec, s TunnelSpec) bool {
 	return last == nil || last.Mtu != s.Mtu || !slices.Equal(last.AllowedIps, s.AllowedIps)
 }
 
-func (t *windowsTunnel) install(s tunnelSpec) error {
+func (t *windowsTunnel) install(s TunnelSpec) error {
 	t.last = nil
 	if _, err := deviceConfig(t.cfg, s, true); err != nil { // the keys, with a clear error
 		return err
@@ -106,7 +106,7 @@ func (t *windowsTunnel) install(s tunnelSpec) error {
 
 // tunnelConf is wgp0.conf for the tunnel service. A /0 is written as its two halves: WireGuard for Windows turns
 // on its kill switch for a peer with a /0, which would block the direct poll to the coordinator and the LAN.
-func tunnelConf(cfg *Config, s tunnelSpec) string {
+func tunnelConf(cfg *Config, s TunnelSpec) string {
 	join := func(ps []netip.Prefix) string {
 		out := make([]string, 0, len(ps))
 		for _, p := range ps {
@@ -182,9 +182,9 @@ func deviceUp() bool {
 	return err == nil
 }
 
-func (t *windowsTunnel) endpoint() (netip.AddrPort, error) { return deviceEndpoint() }
+func (t *windowsTunnel) Endpoint() (netip.AddrPort, error) { return deviceEndpoint() }
 
-func (t *windowsTunnel) localPrefixes() []netip.Prefix {
+func (t *windowsTunnel) LocalPrefixes() []netip.Prefix {
 	ifs, err := net.Interfaces()
 	if err != nil {
 		slog.Warn("cannot list the network interfaces", "error", err)
@@ -207,7 +207,7 @@ func (t *windowsTunnel) localPrefixes() []netip.Prefix {
 	return out
 }
 
-func (t *windowsTunnel) remove() error {
+func (t *windowsTunnel) Remove() error {
 	t.last = nil
 	if !tunnelServiceExists() {
 		return nil

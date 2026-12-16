@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/h44z/wg-portal/internal/app/routing"
-	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 	"github.com/h44z/wg-portal/internal/domain"
 )
 

@@ -18,7 +18,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // Exit mode, see docs/design/jumpers.md: one wgpj<MeshIndex> per jumper, replies go back to the jumper the

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // Coordinator talks to the coordinator client API. It dials the pinned IPs only (the URL host is kept for TLS),

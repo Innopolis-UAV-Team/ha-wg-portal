@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 const pollInterval = 30 * time.Second
@@ -51,11 +51,12 @@ func saveState(path string, resp *clientapi.PollResponse) error {
 	return os.WriteFile(path, raw, 0o600)
 }
 
-// Hooks connect Run to the Windows service (service.go); the zero value runs standalone.
+// Hooks connect Run to its host: the Windows service (service.go) or InnoAccess; the zero value runs standalone.
 type Hooks struct {
 	StatePath string          // the cache of the last poll answer; "" = StatePath()
 	Report    func(Live)      // called after every round with what the tunnel does now
 	PollNow   <-chan struct{} // poll at once, e.g. after the exit was changed over the pipe
+	Tunnel    Tunnel          // the tunnel to drive; nil = wgp0 of this platform (InnoAccess passes its adapter)
 }
 
 // Live is what the running config does now.
@@ -66,6 +67,13 @@ type Live struct {
 	AssignedExit string // as in clientapi.PollResponse
 	SplitTunnel  bool   // no usable exit
 	FullTunnel   bool   // internet traffic goes to an exit (client.fullTunnel)
+}
+
+func (h Hooks) tunnel(cfg *Config) Tunnel {
+	if h.Tunnel != nil {
+		return h.Tunnel
+	}
+	return newTunnel(cfg)
 }
 
 func (h Hooks) report(c *client) {
@@ -103,7 +111,7 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 		cached = nil
 		slog.Info("no cached coordinator answer", "file", statePath, "error", err)
 	}
-	c := newClient(cfg, newTunnel(cfg), cached == nil)
+	c := newClient(cfg, h.tunnel(cfg), cached == nil)
 	mode := ""               // before any answer: client mode with the config's endpoint
 	waiting := cached == nil // a first start waits for the first poll: an exit host must not come up as a client
 	defer func() {
@@ -222,7 +230,7 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 // runPlain keeps the tunnel of a plain config up: the config's endpoint, no coordinator, no failover or exits.
 func runPlain(ctx context.Context, cfg *Config, h Hooks) error {
 	slog.Info("plain config (no # wgp-coordinator lines): no failover, no exits")
-	c := newClient(cfg, newTunnel(cfg), false)
+	c := newClient(cfg, h.tunnel(cfg), false)
 	defer c.stop()
 	t := time.NewTicker(healthInterval)
 	defer t.Stop()
