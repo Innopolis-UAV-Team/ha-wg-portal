@@ -2,6 +2,7 @@ package wgpclient
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,14 +48,17 @@ type running struct {
 
 // Request is one pipe request. Cmd: status, list, import (Name, Content, Coordinator), remove (Name),
 // connect (Name, "" = the active config), disconnect, poll, exit-set (Exit: a name, peer id, none or default),
-// export (Name: the config file, keys included; administrator accounts only).
+// export (Name: the config file, keys included; administrator accounts only), log (Offset: what the log has after
+// the Offset of the previous answer; 0 = its end).
 type Request struct {
 	Cmd, Name, Content, Coordinator, Exit string
+	Offset                                int64 `json:",omitempty"`
 }
 
 type Response struct {
 	Error   string                  `json:",omitempty"`
-	Content string                  `json:",omitempty"` // export
+	Content string                  `json:",omitempty"` // export, log
+	Offset  int64                   `json:",omitempty"` // log: the size of the log, the next request's Offset
 	Status  *Status                 `json:",omitempty"`
 	Configs []ConfigInfo            `json:",omitempty"`
 	Poll    *clientapi.PollResponse `json:",omitempty"`
@@ -66,7 +70,15 @@ type Status struct {
 	Connected bool
 	Error     string // why the active config does not run
 	Live
+	Rx, Tx    int64     // bytes received from and sent to the jumper, while running
+	Handshake time.Time // the last handshake with the jumper, zero = none yet
 }
+
+// LogName is the service's log file in its directory; logTail is how much of its end the log request returns.
+const (
+	LogName = "wgp-client.log"
+	logTail = 256 << 10
+)
 
 // ConfigInfo describes a config without its keys.
 type ConfigInfo struct {
@@ -323,6 +335,11 @@ func (s *Service) Status() *Status {
 	if l := s.live.Load(); l != nil {
 		st.Live = *l
 	}
+	if s.run != nil {
+		if p, err := devicePeer(); err == nil {
+			st.Rx, st.Tx, st.Handshake = p.ReceiveBytes, p.TransmitBytes, p.LastHandshakeTime
+		}
+	}
 	if cfg, err := s.config(st.Config); err == nil {
 		st.Managed = cfg.Managed()
 	}
@@ -346,6 +363,36 @@ func (s *Service) List() ([]ConfigInfo, error) {
 		out = append(out, info)
 	}
 	return out, nil
+}
+
+// log is what the service's log has after offset, at most its last logTail bytes from a whole line, and the log's
+// size. An offset past the end (the log was rotated) reads its end again. It holds no keys: any local user may read
+// it.
+func (s *Service) log(offset int64) (string, int64, error) {
+	f, err := os.Open(filepath.Join(s.dir, LogName))
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	size := fi.Size()
+	if offset > size {
+		offset = 0
+	}
+	start := max(offset, size-logTail, 0)
+	raw, err := io.ReadAll(io.NewSectionReader(f, start, size-start))
+	if err != nil {
+		return "", 0, err
+	}
+	if start > offset { // skipped into the middle of a line
+		if i := bytes.IndexByte(raw, '\n'); i >= 0 {
+			raw = raw[i+1:]
+		}
+	}
+	return string(raw), size, nil
 }
 
 // callCoordinator polls the active config's coordinator, or sets its exit, outside the lock.
@@ -403,6 +450,8 @@ func (s *Service) Handle(ctx context.Context, req Request, admin func() bool) Re
 		resp.Poll, err = s.callCoordinator(ctx, &req.Exit)
 	case "export":
 		resp.Content, err = s.export(req.Name, admin())
+	case "log":
+		resp.Content, resp.Offset, err = s.log(req.Offset)
 	default:
 		err = fmt.Errorf("unknown request %q", req.Cmd)
 	}

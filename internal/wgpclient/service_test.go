@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -99,6 +100,38 @@ func TestService(t *testing.T) {
 	assert.Equal(t, &Status{}, s.Status(), "removing the active config leaves none active")
 	_, err = ask(t, s, Request{Cmd: "remove", Name: "work"})
 	assert.ErrorContains(t, err, `no config "work"`)
+}
+
+func TestServiceLog(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewService(dir, "test", "")
+	require.NoError(t, err)
+	_, err = ask(t, s, Request{Cmd: "log"})
+	assert.Error(t, err, "no log yet")
+
+	line := strings.Repeat("x", 99) + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, LogName), []byte(strings.Repeat(line, 3000)+"last\n"), 0o600))
+	resp, err := ask(t, s, Request{Cmd: "log"})
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(resp.Content), logTail)
+	assert.True(t, strings.HasPrefix(resp.Content, line), "starts at a whole line")
+	assert.True(t, strings.HasSuffix(resp.Content, line+"last\n"))
+
+	// follow: only what was added; a rotated log starts over at its end
+	f, err := os.OpenFile(filepath.Join(dir, LogName), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, _ = f.WriteString("new\n")
+	require.NoError(t, f.Close())
+	next, err := ask(t, s, Request{Cmd: "log", Offset: resp.Offset})
+	require.NoError(t, err)
+	assert.Equal(t, "new\n", next.Content)
+	next, err = ask(t, s, Request{Cmd: "log", Offset: next.Offset})
+	require.NoError(t, err)
+	assert.Empty(t, next.Content)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, LogName), []byte("rotated\n"), 0o600))
+	next, err = ask(t, s, Request{Cmd: "log", Offset: next.Offset})
+	require.NoError(t, err)
+	assert.Equal(t, "rotated\n", next.Content)
 }
 
 func TestServiceImportsLegacyConfig(t *testing.T) {

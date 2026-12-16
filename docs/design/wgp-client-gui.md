@@ -47,11 +47,12 @@ Named pipe `\\.\pipe\wgp-client`, JSON request and answer per line, one connecti
   service sets SYSTEM as the pipe's owner, which no other user can, and the CLI and tray refuse a pipe that SYSTEM
   does not own. Clients dial with anonymous impersonation level, so a server cannot act as them.
 - **Requests:** `status` (service state, active config, connected, current node, exit, exit list with health and
-  address, last error), `list`, `import {name, content, coordinator?}`, `remove {name}`, `connect {name?}`,
-  `disconnect`, `exit-set {exit}`, `export {name}`. Private keys leave the service only through `export` (the
-  whole config file, for editing), and only to an administrator account, elevated or not, who could read the files
-  anyway: the service looks up the pipe client's process token for the Administrators group. `list` returns names,
-  kinds (managed or plain) and endpoints only.
+  address, last error, bytes received and sent, last handshake), `log {offset}` (what the service's log has after
+  offset, at most its last 256 KiB; the tray's Show log runs `wgp-client log -f`, which follows it), `list`, `import
+  {name, content, coordinator?}`, `remove {name}`, `connect {name?}`, `disconnect`, `exit-set {exit}`, `export
+  {name}`. Private keys leave the service only through `export` (the whole config file, for editing), and only to an
+  administrator account, elevated or not, who could read the files anyway: the service looks up the pipe client's
+  process token for the Administrators group. `list` returns names, kinds (managed or plain) and endpoints only.
 - **Library:** `github.com/Microsoft/go-winio` (named pipes with a security descriptor), a new dependency.
 
 The CLI gains `status`, `list`, `import <file> [--coordinator <url>]`, `remove <name>`, `connect [<name>]`,

@@ -287,12 +287,15 @@ One Go binary in this repo, using the existing dependencies (wgctrl, netlink, `p
 - **State cache** `/var/lib/wgp-client/state.json` (Windows: `%ProgramData%\wgp-client`) holds the last signed poll
   answer, so a start without the coordinator still knows every jumper and the mode.
 - **First choices, as the RFP asks:** at start, the preferred jumper, else a random healthy one. A managed client
-  without an assigned exit picks a random healthy exit at its first poll and sets it with `PUT /client/exit`.
+  without an assigned exit picks a random healthy exit at its first poll and sets it with `PUT /client/exit`, unless
+  its config has no default route (a split config).
 - **Routing:**
   - With an exit, allowed IPs = `0.0.0.0/0` (and `::/0`) minus the coordinator IPs minus every jumper IP. One
     prefix-subtraction function computes this (the "AllowedIPs calculator"). The excluded addresses always take the
     normal default route, on both systems, with no fwmark tricks.
   - Exit `none`: the config's allowed IPs without default routes (split tunnel).
+  - A split config (no default route) with the interface default keeps its allowed IPs and uses no exit; choosing an
+    exit adds `0.0.0.0/0` (and `::/0` if the client has an IPv6 address), as above.
 - **Health loop** every 5 s: ICMP to `JumperIp` (always answered by the jumper the client is on) and to the exit's
   tunnel IP.
   - **Endpoint pinning:** all jumpers share one key, so a stale packet from the old jumper makes WireGuard roam the

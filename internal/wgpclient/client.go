@@ -124,7 +124,7 @@ func (c *client) update(resp *clientapi.PollResponse) (string, bool) {
 
 	if resp.AssignedExit != "" {
 		c.pickExit = false
-	} else if c.pickExit {
+	} else if c.pickExit && hasDefault(c.cfg.PeerAllowedIps) { // a split config uses no exit until the user picks one
 		var healthy []string
 		for _, e := range resp.Exits {
 			if e.Healthy && e.TunnelIp != "" {
@@ -235,8 +235,8 @@ func (c *client) checkExits(ctx context.Context) (string, bool) {
 	}
 	wg.Wait()
 	// only a client whose traffic goes to an exit (its own, or the interface default) splits for lack of exits
-	dependsOnExit := c.resp.AssignedExit != "" ||
-		slices.ContainsFunc(c.resp.Exits, func(e clientapi.Exit) bool { return e.IsDefault })
+	dependsOnExit := c.fullTunnel() && (c.resp.AssignedExit != "" ||
+		slices.ContainsFunc(c.resp.Exits, func(e clientapi.Exit) bool { return e.IsDefault }))
 	usable := len(exits) == 0 || !dependsOnExit
 	for i, e := range exits {
 		if ok[i] {
@@ -283,11 +283,37 @@ func (c *client) applyTunnel(newSession bool) {
 			}
 		}
 	}
+	prefixes := c.cfg.PeerAllowedIps
+	if c.fullTunnel() && !hasDefault(prefixes) {
+		prefixes = append(slices.Clone(prefixes), defaultRoutes(c.cfg.Addresses)...)
+	}
 	s := tunnelSpec{Endpoint: c.endpoint, Mtu: c.mtu(),
-		AllowedIps: allowedIps(c.cfg.PeerAllowedIps, split, c.excluded(), c.tun.localPrefixes(), vpn)}
+		AllowedIps: allowedIps(prefixes, split, c.excluded(), c.tun.localPrefixes(), vpn)}
 	if err := c.tun.apply(s, newSession); err != nil {
 		slog.Error("cannot configure "+tunnelName, "error", err)
 	}
+}
+
+// fullTunnel: internet traffic goes to an exit. A config with a default route sends it unless the exit is none; a
+// split config only once the user chose an exit, which adds the default routes.
+func (c *client) fullTunnel() bool {
+	if c.resp == nil || c.resp.AssignedExit == "" {
+		return hasDefault(c.cfg.PeerAllowedIps)
+	}
+	return c.resp.AssignedExit != clientapi.ExitNone
+}
+
+func hasDefault(ps []netip.Prefix) bool {
+	return slices.ContainsFunc(ps, func(p netip.Prefix) bool { return p.Bits() == 0 })
+}
+
+// defaultRoutes: 0.0.0.0/0, and ::/0 if the client has an IPv6 address.
+func defaultRoutes(addrs []netip.Prefix) []netip.Prefix {
+	out := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+	if slices.ContainsFunc(addrs, func(p netip.Prefix) bool { return p.Addr().Is6() }) {
+		out = append(out, netip.MustParsePrefix("::/0"))
+	}
+	return out
 }
 
 func (c *client) stop() {
@@ -502,23 +528,30 @@ func deviceConfig(cfg *Config, s tunnelSpec, newSession bool) (wgtypes.Config, e
 	return c, nil
 }
 
-// deviceEndpoint is the peer endpoint of wgp0 as WireGuard uses it now (wgctrl: netlink on Linux, the WireGuardNT
-// driver on Windows).
-func deviceEndpoint() (netip.AddrPort, error) {
+// devicePeer is the peer of wgp0 as WireGuard has it now (wgctrl: netlink on Linux, the WireGuardNT driver on
+// Windows): its endpoint, byte counters and last handshake.
+func devicePeer() (wgtypes.Peer, error) {
 	wg, err := wgctrl.New()
 	if err != nil {
-		return netip.AddrPort{}, err
+		return wgtypes.Peer{}, err
 	}
 	defer wg.Close()
 	dev, err := wg.Device(tunnelName)
 	if err != nil {
+		return wgtypes.Peer{}, err
+	}
+	if len(dev.Peers) == 0 {
+		return wgtypes.Peer{}, nil
+	}
+	return dev.Peers[0], nil
+}
+
+// deviceEndpoint is the peer endpoint of wgp0 as WireGuard uses it now.
+func deviceEndpoint() (netip.AddrPort, error) {
+	p, err := devicePeer()
+	if err != nil || p.Endpoint == nil {
 		return netip.AddrPort{}, err
 	}
-	for _, p := range dev.Peers {
-		if p.Endpoint != nil {
-			ap := p.Endpoint.AddrPort()
-			return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
-		}
-	}
-	return netip.AddrPort{}, nil
+	ap := p.Endpoint.AddrPort()
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
 }

@@ -49,6 +49,7 @@ administrator rights, except install, uninstall, start and stop.
   remove <name>                delete a config
   connect [<name>]             make the config active and bring it up; it stays up after a reboot
   disconnect                   take the tunnel down; it stays down after a reboot
+  log [-f]                     the end of the service's log; -f follows it until Ctrl+C
 `
 
 func main() {
@@ -60,11 +61,43 @@ func main() {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	configPath := fs.String("config", "", "WireGuard config, managed or plain")
 	coordinator := fs.String("coordinator", "", "make a plain config managed: the wg-portal URL")
+	follow := fs.Bool("f", false, "log: follow the log")
 	_ = fs.Parse(os.Args[2:])
 
+	if cmd == "log" && fs.NArg() == 0 {
+		followLog(*follow)
+		return
+	}
 	if err := run(cmd, *configPath, *coordinator, fs.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "wgp-client:", err)
 		os.Exit(1)
+	}
+}
+
+// followLog prints the service's log; with follow it prints what is added every second, and waits out a service that
+// does not answer (a restart, an update).
+func followLog(follow bool) {
+	var offset int64
+	lastErr := ""
+	for {
+		resp, err := wgpclient.Call(wgpclient.Request{Cmd: "log", Offset: offset})
+		switch {
+		case err != nil && !follow:
+			fmt.Fprintln(os.Stderr, "wgp-client:", err)
+			os.Exit(1)
+		case err != nil:
+			if err.Error() != lastErr {
+				fmt.Fprintln(os.Stderr, "wgp-client:", err, "(retrying)")
+			}
+			lastErr = err.Error()
+		default:
+			fmt.Print(resp.Content)
+			offset, lastErr = resp.Offset, ""
+		}
+		if !follow {
+			return
+		}
+		time.Sleep(time.Second)
 	}
 }
 

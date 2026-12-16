@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/h44z/wg-portal/internal/clientapi"
 	"github.com/h44z/wg-portal/internal/wgpclient"
@@ -18,7 +19,7 @@ func TestView(t *testing.T) {
 	}
 	on := func(jumper, assigned string, split bool) state {
 		return state{st: &wgpclient.Status{Config: "home", Managed: true, Connected: true, Live: wgpclient.Live{
-			Jumper: jumper, Exits: exits, AssignedExit: assigned, SplitTunnel: split,
+			Jumper: jumper, Exits: exits, AssignedExit: assigned, SplitTunnel: split, FullTunnel: assigned != clientapi.ExitNone,
 			Jumpers: []clientapi.Jumper{{NodeId: "alfa", Ip: "1.2.3.4", Port: 51820, Healthy: true}, {NodeId: "bravo", Draining: true}},
 		}}}
 	}
@@ -46,6 +47,10 @@ func TestView(t *testing.T) {
 			[]string{"home: connected", "Node: alfa (1.2.3.4:51820)", "Exit: none (split tunnel)"}, []string{"Exit: none (split tunnel)"}, ""},
 		{"no change", a, a, lookOn, nil, nil, "Exit exit-a: 10.0.0.2, leaves from 1.1.1.1, healthy, default"},
 		{"first answer", state{}, down, lookOff, nil, nil, ""},
+		{"split config", off, state{st: &wgpclient.Status{Config: "home", Managed: true, Connected: true, Live: wgpclient.Live{
+			Jumper: "alfa (1.2.3.4:51820)", Exits: exits}, Rx: 1536, Tx: 3 << 30, Handshake: time.Now().Add(-12 * time.Second)}},
+			lookOn, []string{"home: connected", "Node: alfa (1.2.3.4:51820)", "Exit: none (split tunnel)",
+				"Transfer: 1.50 KiB received, 3.00 GiB sent", "Handshake: 12s ago"}, []string{"Connected: home"}, ""},
 	} {
 		if got := c.s.look(); got != c.look {
 			t.Errorf("%s: look %d, want %d", c.name, got, c.look)

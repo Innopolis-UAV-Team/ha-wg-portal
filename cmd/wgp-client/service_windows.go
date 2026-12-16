@@ -41,7 +41,7 @@ func runService(legacy string, run func(context.Context) error) error {
 	if err := wgpclient.SecureDir(dir); err != nil {
 		return err
 	}
-	logPath := filepath.Join(dir, "wgp-client.log")
+	logPath := filepath.Join(dir, wgpclient.LogName)
 	// shortcut: rotated only at service start (one .old), use a rotating writer if 10 MB per run is not enough
 	if fi, err := os.Stat(logPath); err == nil && fi.Size() > 10<<20 {
 		_ = os.Rename(logPath, logPath+".old")

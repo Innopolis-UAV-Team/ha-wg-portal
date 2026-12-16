@@ -65,13 +65,14 @@ type Live struct {
 	Exits        []clientapi.Exit
 	AssignedExit string // as in clientapi.PollResponse
 	SplitTunnel  bool   // no usable exit
+	FullTunnel   bool   // internet traffic goes to an exit (client.fullTunnel)
 }
 
 func (h Hooks) report(c *client) {
 	if h.Report == nil {
 		return
 	}
-	l := Live{SplitTunnel: c.noExit}
+	l := Live{SplitTunnel: c.noExit, FullTunnel: c.fullTunnel()}
 	if c.endpoint.IsValid() {
 		l.Jumper = jumperName(c.jumper, c.endpoint)
 	}

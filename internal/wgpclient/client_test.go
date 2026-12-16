@@ -289,6 +289,35 @@ func TestNoExitSplitOnlyWhenDependingOnExit(t *testing.T) {
 	assert.False(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"), "the default exit is dead: split tunnel")
 }
 
+// A split config (no default route) uses an exit only once the user chose one, which adds the default routes.
+func TestSplitConfigChosenExit(t *testing.T) {
+	l := newLab(t, true)
+	l.c.cfg.PeerAllowedIps = []netip.Prefix{netip.MustParsePrefix("10.69.0.0/24")}
+	l.c.cfg.Addresses = []netip.Prefix{netip.MustParsePrefix("10.69.0.5/32"), netip.MustParsePrefix("fd00::5/128")}
+	resp := pollResp()
+	resp.AssignedExit = ""
+	resp.Exits[0].IsDefault = true
+	_, set := l.c.update(resp)
+	assert.False(t, set, "no random exit for a split config")
+	assert.False(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"), "default: the config's routes")
+	l.down["10.11.12.20"], l.down["10.11.12.21"] = true, true
+	l.tick(3)
+	assert.False(t, l.c.noExit, "dead exits do not matter to a split config")
+
+	resp.AssignedExit = "exit-b"
+	delete(l.down, "10.11.12.21")
+	l.c.update(resp)
+	ips := l.tun.last().spec.AllowedIps
+	assert.True(t, covers(ips, "8.8.8.8"), "a chosen exit: full tunnel")
+	assert.True(t, covers(ips, "2001:db8::1"), "and IPv6 too, the client has an IPv6 address")
+	assert.True(t, covers(ips, "10.69.0.9"))
+	assert.False(t, covers(ips, "192.168.77.11"), "the jumper stays outside")
+
+	resp.AssignedExit = clientapi.ExitNone
+	l.c.update(resp)
+	assert.False(t, covers(l.tun.last().spec.AllowedIps, "8.8.8.8"))
+}
+
 func TestExitFailover(t *testing.T) {
 	l := newLab(t, false)
 	l.c.update(pollResp())

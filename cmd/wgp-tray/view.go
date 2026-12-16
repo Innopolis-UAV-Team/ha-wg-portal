@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
-	"github.com/h44z/wg-portal/internal/clientapi"
 	"github.com/h44z/wg-portal/internal/wgpclient"
 )
 
@@ -39,7 +39,7 @@ func exitInUse(st *wgpclient.Status) string {
 	if !st.Managed || len(st.Exits) == 0 {
 		return ""
 	}
-	if st.SplitTunnel || st.AssignedExit == clientapi.ExitNone {
+	if st.SplitTunnel || !st.FullTunnel {
 		return "none (split tunnel)"
 	}
 	for _, e := range st.Exits {
@@ -74,7 +74,25 @@ func (s state) lines() []string {
 	if st.Error != "" {
 		l = append(l, "Error: "+st.Error)
 	}
+	if !st.Handshake.IsZero() || st.Rx+st.Tx > 0 { // last: the tooltip cuts what does not fit
+		l = append(l, "Transfer: "+size(st.Rx)+" received, "+size(st.Tx)+" sent")
+	}
+	if !st.Handshake.IsZero() {
+		l = append(l, "Handshake: "+time.Since(st.Handshake).Round(time.Second).String()+" ago")
+	}
 	return l
+}
+
+// size is n bytes as wg show prints them: 1.23 MiB.
+func size(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	f, unit := float64(n)/1024, 0
+	for ; f >= 1024 && unit < 3; unit++ {
+		f /= 1024
+	}
+	return fmt.Sprintf("%.2f %ciB", f, "KMGT"[unit])
 }
 
 // notices are the balloon texts for what changed from old to s.

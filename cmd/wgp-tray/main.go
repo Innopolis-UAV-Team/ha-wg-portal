@@ -205,8 +205,10 @@ func (t *tray) buildMenu() {
 			t.exitItem(em, "None (split tunnel)", "none", s.st.AssignedExit == clientapi.ExitNone)
 			_ = top.Add(t.exitAct)
 		}
+		t.add(top, "Show log", t.showLog)
 	}
 	_ = top.Add(walk.NewSeparatorAction())
+	_ = t.add(top, "Version "+version, nil).SetEnabled(false)
 	if t.newer != nil {
 		t.add(top, "Update to "+t.newer.Version, t.install(t.newer))
 	}
@@ -327,12 +329,31 @@ func (t *tray) edit(name string) func() {
 			t.mu.Lock()
 			t.edits[name] = fi.ModTime()
 			t.mu.Unlock()
-			p := windows.StringToUTF16Ptr(path)
-			if windows.ShellExecute(0, windows.StringToUTF16Ptr("open"), p, nil, nil, windows.SW_SHOWNORMAL) != nil {
-				_ = windows.ShellExecute(0, windows.StringToUTF16Ptr("open"), windows.StringToUTF16Ptr("notepad.exe"),
-					windows.StringToUTF16Ptr(`"`+path+`"`), nil, windows.SW_SHOWNORMAL)
-			}
+			open(path)
 		}()
+	}
+}
+
+// open opens path in its default editor, Notepad if there is none.
+func open(path string) {
+	p := windows.StringToUTF16Ptr(path)
+	if windows.ShellExecute(0, windows.StringToUTF16Ptr("open"), p, nil, nil, windows.SW_SHOWNORMAL) != nil {
+		_ = windows.ShellExecute(0, windows.StringToUTF16Ptr("open"), windows.StringToUTF16Ptr("notepad.exe"),
+			windows.StringToUTF16Ptr(`"`+path+`"`), nil, windows.SW_SHOWNORMAL)
+	}
+}
+
+// showLog opens a console that follows the service's log: "wgp-client log -f", next to the tray. Only SYSTEM and
+// the Administrators can read the file itself; the service hands it out over the pipe.
+func (t *tray) showLog() {
+	exe, err := os.Executable()
+	if err == nil {
+		err = windows.ShellExecute(0, windows.StringToUTF16Ptr("open"),
+			windows.StringToUTF16Ptr(filepath.Join(filepath.Dir(exe), "wgp-client.exe")),
+			windows.StringToUTF16Ptr("log -f"), nil, windows.SW_SHOWNORMAL)
+	}
+	if err != nil {
+		_ = t.ni.ShowError(title, "Log: "+err.Error())
 	}
 }
 
