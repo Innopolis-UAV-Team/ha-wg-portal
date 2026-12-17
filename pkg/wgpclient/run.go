@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/h44z/wg-portal/pkg/clientapi"
@@ -15,21 +14,7 @@ import (
 
 const pollInterval = 30 * time.Second
 
-// DefaultConfigPath is where the install docs put the config; commands use it without --config.
-func DefaultConfigPath() string {
-	if runtime.GOOS == "windows" {
-		return filepath.Join(os.Getenv("ProgramData"), "wgp-client", "wgp.conf")
-	}
-	return "/etc/wgp-client/wgp.conf"
-}
-
-// StatePath is where the last verified poll answer is cached.
-func StatePath() string {
-	if runtime.GOOS == "windows" {
-		return filepath.Join(os.Getenv("ProgramData"), "wgp-client", "state.json")
-	}
-	return "/var/lib/wgp-client/state.json"
-}
+const defaultStatePath = "/var/lib/wgp-client/state.json"
 
 func loadState(path string) (*clientapi.PollResponse, error) {
 	raw, err := os.ReadFile(path)
@@ -51,13 +36,13 @@ func saveState(path string, resp *clientapi.PollResponse) error {
 	return os.WriteFile(path, raw, 0o600)
 }
 
-// Hooks connect Run to its host: the Windows service (service.go) or InnoAccess; the zero value runs standalone.
+// Hooks connect Run to its host, InnoAccess; the zero value runs standalone.
 type Hooks struct {
-	StatePath string          // the cache of the last poll answer; "" = StatePath()
+	StatePath string          // the cache of the last poll answer; "" = defaultStatePath
 	Report    func(Live)      // called after every round with what the tunnel does now
-	PollNow   <-chan struct{} // poll at once, e.g. after the exit was changed over the pipe
+	PollNow   <-chan struct{} // poll at once, e.g. after the exit was changed
 	Strategy  func() string   // the transport to use (clientapi.Transport*), asked every round; nil = the config's
-	Tunnel    Tunnel          // the tunnel to drive; nil = wgp0 of this platform (InnoAccess passes its adapter)
+	Tunnel    Tunnel          // the tunnel to drive; nil = wgp0 of this host (Linux)
 }
 
 // Live is what the running config does now.
@@ -111,7 +96,7 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 	}
 	statePath := h.StatePath
 	if statePath == "" {
-		statePath = StatePath()
+		statePath = defaultStatePath
 	}
 	cached, err := loadState(statePath)
 	if err != nil {

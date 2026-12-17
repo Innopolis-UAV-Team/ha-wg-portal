@@ -7,10 +7,13 @@ brings the VMs up and runs the failover scenario against real Linux and Windows 
   .\run.ps1 -Rebuild      rebuild the wg-portal image and fakes (after code changes); existing VMs get them redeployed
                           in ~2 min. Changes to provision/*.sh or the Vagrantfile need -Destroy first
   .\run.ps1 -NoWindows    skip the Windows client VM
+  .\run.ps1 -InnoAccess <dir>  the InnoAccess checkout whose MSI the Windows client gets (default: next to this
+                              repository), built with its build.bat and installer\build.bat
   .\run.ps1 -SkipHa       skip the HA failover scenario, run only bootstrap and routing
   .\run.ps1 -Destroy      remove all lab VMs
 #>
-param([switch]$Rebuild, [switch]$NoWindows, [switch]$SkipHa, [switch]$Destroy)
+param([switch]$Rebuild, [switch]$NoWindows, [switch]$SkipHa, [switch]$Destroy,
+    [string]$InnoAccess = "$PSScriptRoot\..\..\..\innoaccess")
 $ErrorActionPreference = 'Stop'
 $vagrant = 'C:\Program Files\Vagrant\bin\vagrant.exe'
 $here = $PSScriptRoot
@@ -116,15 +119,17 @@ if ($Rebuild -or -not (Test-Path "$here\.cache\wg-portal.tar.gz")) {
     wsl -e bash -lc "docker build -q -t wg-portal:ha-lab '$wslRepo' && docker save wg-portal:ha-lab | gzip > '$wslRepo/test/ha-vagrant/.cache/wg-portal.tar.gz'"
     if ($LASTEXITCODE) { Fail 'image build failed' }
 }
-if ($Rebuild -or -not (Test-Path "$here\.cache\fakes") -or -not (Test-Path "$here\.cache\wgp-client") -or
-    -not (Test-Path "$here\.cache\wgp-client.exe")) {
+if ($Rebuild -or -not (Test-Path "$here\.cache\fakes") -or -not (Test-Path "$here\.cache\wgp-client")) {
     $env:GOOS = 'linux'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
     go build -o "$here\.cache\fakes" "$repo\test\ha-lab\fakes\main.go"
     $fakesRc = $LASTEXITCODE
-    Push-Location $repo; go build -o "$here\.cache\wgp-client" ./cmd/wgp-client; $clientRc = $LASTEXITCODE
-    $env:GOOS = 'windows'; go build -o "$here\.cache\wgp-client.exe" ./cmd/wgp-client; $clientRc += $LASTEXITCODE; Pop-Location
+    Push-Location $repo; go build -o "$here\.cache\wgp-client" ./cmd/wgp-client; $clientRc = $LASTEXITCODE; Pop-Location
     Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
     if ($fakesRc -or $clientRc) { Fail 'fakes or wgp-client build failed' }
+}
+if (-not $NoWindows) {
+    $msi = Get-Item "$InnoAccess\installer\dist\innoaccess-amd64-*.msi" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $msi) { Fail "no InnoAccess MSI in $InnoAccess\installer\dist: build it, or use -NoWindows" }
 }
 # what the VMs get instead of a synced folder (uploaded and unpacked to /repo, C:\repo)
 $tar = "$env:SystemRoot\System32\tar.exe"
@@ -649,7 +654,7 @@ Wait-For 60 'back on plain WireGuard' { (Jumper-L3) -and (Egress-L3) -in $exitIp
 Vssh client-linux3 'sudo systemctl stop wgp-client' | Out-Null
 
 if ($clients -contains 'win') {
-    Log 'WINDOWS MANAGED CLIENT: wgp-client service on client-win replaces the plain "lab" tunnel (full tunnel)'
+    Log 'WINDOWS MANAGED CLIENT: InnoAccess on client-win replaces the plain "lab" tunnel (full tunnel)'
     $winId = foreach ($p in (Invoke-RestMethod "$api/peer/by-interface/wg0" -Headers $auth)) {
         if ($p.DisplayName -eq 'client-win-managed') { $p.Identifier } }
     if (-not $winId) {
@@ -662,7 +667,7 @@ if ($clients -contains 'win') {
     $confW = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($winId))" -Headers $auth
     if ($confW -notmatch '# wgp-coordinator = ') { Fail 'client-win-managed config has no # wgp-coordinator lines' }
     [IO.File]::WriteAllText("$here\.cache\client-win-managed.conf", $confW)
-    foreach ($f in @(@("$here\.cache\wgp-client.exe", 'C:\Windows\Temp\wgp-client.exe'),
+    foreach ($f in @(@($msi.FullName, 'C:\Windows\Temp\innoaccess.msi'),
             @("$here\.cache\client-win-managed.conf", 'C:\Windows\Temp\wgp.conf'),
             @("$here\win-managed.ps1", 'C:\Windows\Temp\win-managed.ps1'))) {
         $session = New-PSSession @winVm
@@ -671,23 +676,21 @@ if ($clients -contains 'win') {
     }
     function Win-Mode($mode) { Vwin "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\win-managed.ps1 -Mode $mode" }
     $out = Win-Mode managed
-    if ($out -notmatch 'done managed') { Fail "wgp-client install on client-win failed: $out" }
+    if ($out -notmatch 'done managed') { Fail "InnoAccess install on client-win failed: $out" }
     $wgw = '& "$env:ProgramFiles\WireGuard\wg.exe"'
-    $winLog = '"$env:ProgramData\wgp-client\wgp-client.log"'
+    $cli = '& "$env:ProgramFiles\InnoAccess\innoaccess-cli.exe"'
     function Egress-WinM { (Vwin 'curl.exe -s --max-time 3 http://198.18.0.50:8080/').Trim() }
-    function Jumper-Win {
-        if ((Vwin "$wgw show wgp0 endpoints") -match '192\.168\.77\.(11|12):') { @{ '11' = 'node-a'; '12' = 'node-b' }[$Matches[1]] }
-    }
-    function Port-Win { (Vwin "$wgw show wgp0 listen-port").Trim() }
-    function Lines-Win { [int](Vwin "@(Get-Content $winLog).Count") }
-    function Log-Win($skip) { Vwin "Get-Content $winLog | Select-Object -Skip $skip" }
+    function Jumper-Win { if ((Vwin "$cli status") -match 'node: +(node-.) ') { $Matches[1] } }
+    function Port-Win { (Vwin "$wgw show wgp listen-port").Trim() }
+    function Now-Win { (Vwin "Get-Date -Format 'yyyy-MM-dd HH:mm:ss.ffffff'").Trim() }
+    function Log-Win($since) { Vwin "$cli log | Where-Object { `$_ -ge '$since' }" }
     Wait-For 120 'windows managed client up on a jumper' { Jumper-Win }
     Wait-For 60 'exit-set default' {
-        (Vwin '& "$env:ProgramData\wgp-client\wgp-client.exe" exit-set --config "$env:ProgramData\wgp-client\wgp.conf" default; "rc=$LASTEXITCODE"') -match 'rc=0' }
+        (Vwin "$cli exit-set default; `"rc=`$LASTEXITCODE`"") -match 'rc=0' }
     Wait-For 180 'windows: full tunnel through exit-a' { (Egress-WinM) -eq '192.168.77.20' }
 
-    Log 'WINDOWS MANAGED FAILOVER: new session in place (no tunnel reinstall), no flap back'
-    $j1 = Jumper-Win; $j2 = Other $j1; $port = Port-Win; $n0 = Lines-Win
+    Log 'WINDOWS MANAGED FAILOVER: new session in place (no new adapter), no flap back'
+    $j1 = Jumper-Win; $j2 = Other $j1; $port = Port-Win; $n0 = Now-Win
     Vssh $j1 'sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -j DROP' | Out-Null
     $start = Get-Date
     Wait-For 90 "windows switched to $j2" { (Jumper-Win) -eq $j2 }
@@ -696,7 +699,7 @@ if ($clients -contains 'win') {
     Ok 'new session (new listen port)'
     $log = Log-Win $n0
     if ($log -notmatch "FAILOVER jumper $j1") { Fail "no 'FAILOVER jumper $j1' in the windows log" }
-    if ($log -match 'installed the tunnel service') { Fail 'the switch reinstalled the tunnel instead of switching in place' }
+    if ($log -match 'Creating') { Fail 'the switch made a new adapter instead of switching in place' }
     Ok 'logged: FAILOVER, switched in place'
     Wait-For 60 "windows: full tunnel through exit-a via $j2" { (Egress-WinM) -eq '192.168.77.20' }
     Vssh $j1 $unblock | Out-Null
@@ -705,7 +708,7 @@ if ($clients -contains 'win') {
     Ok "windows stays on $j2 after the unblock"
 
     Log 'WINDOWS NO USABLE EXIT: split tunnel (egress from the client itself), then back'
-    $n0 = Lines-Win
+    $n0 = Now-Win
     foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl stop wgp-client' | Out-Null }
     Wait-For 300 'windows split tunnel: egress from client-win itself' { (Egress-WinM) -eq '192.168.77.101' }
     if ((Log-Win $n0) -notmatch 'NO EXIT') { Fail 'no "NO EXIT" in the windows log' }
@@ -713,25 +716,30 @@ if ($clients -contains 'win') {
     foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start wgp-client' | Out-Null }
     Wait-For 180 'windows: full tunnel again through an exit' { (Egress-WinM) -in $exitIps }
 
-    Log 'WINDOWS AUTO-HEAL: the wgp0 tunnel service removed under the running client'
-    Vwin '& "$env:ProgramFiles\WireGuard\wireguard.exe" /uninstalltunnelservice wgp0' | Out-Null
-    Wait-For 90 'windows: wgp0 reinstalled, full tunnel again' { (Egress-WinM) -in $exitIps }
-
     Log 'WINDOWS AWG: plain WireGuard blocked on both nodes, transport-set awg gets through'
     Block-Plain 192.168.77.101
     Wait-For 30 'windows: transport-set awg' {
-        (Vwin '& "$env:ProgramData\wgp-client\wgp-client.exe" transport-set awg; "rc=$LASTEXITCODE"') -match 'rc=0' }
+        (Vwin "$cli transport-set awg; `"rc=`$LASTEXITCODE`"") -match 'rc=0' }
     Wait-For 90 'windows: full tunnel over AmneziaWG' {
-        (Vwin "$wgw show wgp0 endpoints") -match '127\.0\.0\.1:' -and (Egress-WinM) -in $exitIps }
+        (Vwin "$cli status") -match 'transport: +awg' -and (Egress-WinM) -in $exitIps }
+    # Block-Plain's rules count what they drop: a keepalive of a peer added too early would show up here
+    foreach ($vm in 'node-a', 'node-b') { Vssh $vm 'sudo iptables -t raw -Z PREROUTING' | Out-Null }
+    Vwin "$cli disconnect; $cli connect" | Out-Null
+    Wait-For 60 'windows: reconnected over AmneziaWG' { (Egress-WinM) -in $exitIps }
+    foreach ($vm in 'node-a', 'node-b') {
+        $n = (Vssh $vm "sudo iptables -t raw -nvxL PREROUTING | awk '/192.168.77.101/{print `$1}'").Trim()
+        if ($n -ne '0') { Fail "windows sent plain WireGuard to $vm while AmneziaWG is chosen ($n packets)" }
+    }
+    Ok 'no plain WireGuard packet while connecting over AmneziaWG'
     foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
-    Vwin '& "$env:ProgramData\wgp-client\wgp-client.exe" transport-set plain' | Out-Null
+    Vwin "$cli transport-set plain" | Out-Null
     Wait-For 60 'windows: back on plain WireGuard' { (Jumper-Win) -and (Egress-WinM) -in $exitIps }
 
     Log 'WINDOWS: back to the plain "lab" tunnel for the next run'
     $out = Win-Mode plain
     if ($out -notmatch 'done plain') { Fail "restoring the plain tunnel on client-win failed: $out" }
-    if (Vwin 'Get-Service wgp-client, ''WireGuardTunnel$wgp0'' -ErrorAction SilentlyContinue') { Fail 'wgp-client uninstall left a service behind' }
-    Ok 'wgp-client uninstalled: no wgp-client or wgp0 service left'
+    if (Vwin 'Get-Service InnoAccess*, ''WireGuardTunnel$wgp'' -ErrorAction SilentlyContinue') { Fail 'the InnoAccess uninstall left a service behind' }
+    Ok 'InnoAccess uninstalled: no service left'
     # exit-a is still the interface default here, so the plain client leaves through it
     Wait-For 120 'windows plain client works again (egress through exit-a)' { (Egress-Win) -eq '192.168.77.20' }
 }

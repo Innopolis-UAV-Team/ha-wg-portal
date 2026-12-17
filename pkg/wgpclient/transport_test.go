@@ -81,10 +81,24 @@ func TestTransportThatCannotConnect(t *testing.T) {
 	l.tick(failThreshold)
 	assert.Equal(t, "node-b", l.c.jumper.NodeId, "it counts as failed pings")
 	l.now = l.now.Add(time.Hour)
-	l.c.update(func() *clientapi.PollResponse { r := pollResp(); r.Transports = []clientapi.Transport{awgTransport}; return r }())
+	l.c.update(func() *clientapi.PollResponse {
+		r := pollResp()
+		r.Transports = []clientapi.Transport{awgTransport}
+		return r
+	}())
 	assert.True(t, isLocal(l.tun.last().spec.Endpoint), "a usable profile connects")
 	l.c.stop()
 }
+
+const plainConf = `[Interface]
+PrivateKey = cHJpdmF0ZXByaXZhdGVwcml2YXRlcHJpdmF0ZTAwMDA=
+Address = 10.11.12.5/32
+
+[Peer]
+PublicKey = c2VydmVyc2VydmVyc2VydmVyc2VydmVyc2VydmVyMDA=
+Endpoint = vpn.example.com:51820
+AllowedIPs = 0.0.0.0/0
+`
 
 // TestBootstrap: before any answer the client uses the transports and jumpers of its config.
 func TestBootstrap(t *testing.T) {
@@ -168,23 +182,4 @@ func TestWriteStrategy(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "# wgp-strategy = plain\n"+plainConf, string(raw))
 	assert.ErrorContains(t, WriteStrategy(path, "tls"), "unknown transport")
-}
-
-func TestServiceStrategy(t *testing.T) {
-	dir := t.TempDir()
-	s, err := NewService(dir, "test", "")
-	require.NoError(t, err)
-	_, err = ask(t, s, Request{Cmd: "transport-set", Transport: "tls"})
-	assert.ErrorContains(t, err, "unknown transport")
-	_, err = ask(t, s, Request{Cmd: "transport-set", Transport: "awg"})
-	require.NoError(t, err)
-	// kept by everything else that writes the settings, and over a restart
-	require.NoError(t, s.Import(t.Context(), "home", plainConf, ""))
-	require.NoError(t, s.Connect("home"))
-	require.NoError(t, s.Disconnect())
-	require.NoError(t, s.Remove("home"))
-	s, err = NewService(dir, "test", "")
-	require.NoError(t, err)
-	assert.Equal(t, &Status{Strategy: "awg"}, s.Status())
-	assert.Equal(t, "awg", s.strategy.Load())
 }

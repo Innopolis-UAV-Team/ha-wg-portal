@@ -256,12 +256,13 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
   probers away, and a new one is a UI click (clients pick it up at the next poll).
 
 ## Managed client
-- **Strategy setting:** one global setting, not per config: `plain`, `awg` or `tls` (and `auto` from phase 4).
+- **Strategy setting:** per config: `plain`, `awg` or `tls` (and `auto` from phase 4).
   Default: `plain`. A strategy the coordinator does not offer falls back to `plain` with a warning in the log.
-  - Windows: `Strategy` in the service's `settings.json`, set from the tray or app, or with `wgp-client transport-set
-    <name>` over the pipe; the running config switches at once (a new session).
-  - Linux: a `# wgp-strategy = <name>` line in the config, written by `wgp-client transport-set <name>` (as root), which
-    then restarts the service.
+  - It is a `# wgp-strategy = <name>` line in the config.
+  - Windows (InnoAccess): set in the status pane or with `innoaccess-cli transport-set <name>`; a running tunnel switches
+    at once (a new session). Its adapter has no peer until the managed loop chose the transport, and loses it when the
+    transport cannot start, so no plain WireGuard packet leaves while `awg` is chosen and offered.
+  - Linux: `wgp-client transport-set <name>` (as root), which then restarts the service.
 - **Transport layer** (`pkg/wgpclient`): an interface beside `tunnel`:
   `dial(ctx, jumper) (local netip.AddrPort, error)` and `close()`. `plain` returns the jumper's address and does
   nothing; `awg` and `tls` start their processor and return its local address.
@@ -278,8 +279,7 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
 - **`auto`** (phase 4): tries `plain`, then `awg`, then `tls`. It moves to the next strategy after a full round over
   all jumpers failed, and starts with the last working strategy next time.
 - **Other platforms:**
-  - Windows: the processors run in the service (today) or in the tunnel service of the planned wireguard-windows fork
-    (`wgp-client-gui.md`). WireGuardNT accepts a `127.0.0.1` endpoint (checked in the lab).
+  - Windows: the processors run in the tunnel service of InnoAccess. WireGuardNT accepts a `127.0.0.1` endpoint (checked in the lab).
   - Android (later): the processors' sockets must be passed to `VpnService.protect()`, or they would loop into the
     tunnel.
   - Linux: a kernel WireGuard endpoint on `127.0.0.1` works (as with `udp2raw` and `wstunnel` setups).

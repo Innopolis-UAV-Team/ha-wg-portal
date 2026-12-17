@@ -34,7 +34,7 @@ type Config struct {
 	Jumpers    []clientapi.Jumper
 	JumperIp   string // their tunnel address, for the health pings
 	Transports []clientapi.Transport
-	Strategy   string // Linux: the transport to use, written by transport-set; "" = plain
+	Strategy   string // the transport to use, written by transport-set; "" = plain
 }
 
 // PublicKey returns the public key of the config's private key.

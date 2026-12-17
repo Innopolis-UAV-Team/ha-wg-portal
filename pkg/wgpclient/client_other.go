@@ -1,4 +1,4 @@
-//go:build !linux && !windows
+//go:build !linux
 
 package wgpclient
 
@@ -7,10 +7,10 @@ import (
 	"net/netip"
 )
 
-// Client mode runs on Linux (client_linux.go) and Windows (client_windows.go) only.
+// On its own, client mode runs on Linux only (client_linux.go); elsewhere the host brings the tunnel (Hooks.Tunnel).
 type noTunnel struct{}
 
-var errNoClientMode = errors.New("client mode runs on Linux and Windows only")
+var errNoClientMode = errors.New("client mode runs on Linux only; on Windows use InnoAccess")
 
 func newTunnel(*Config) Tunnel { return noTunnel{} }
 

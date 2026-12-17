@@ -1,7 +1,7 @@
 # wgp-client on Windows: tray app and installer
 
-Status: design, 2026-12-15. Windows only; Linux keeps the CLI and the systemd unit. Keep this file updated when the
-implementation diverges.
+Status: discontinued 2026-12-17, replaced by InnoAccess (high-availability.md, *Managed client (Windows)*). The code is
+removed; this file records how it worked.
 
 ## Goal
 A user downloads one file, `wgp-client-setup.exe`, runs it, adds a config and connects from the tray, without

@@ -286,94 +286,36 @@ Inspect with `wg show wgp0`, `ip route show dev wgp0` and `resolvectl status wgp
 
 ### Managed client (Windows)
 
-The same client on Windows 10/11, as the Windows service `wgp-client`, with a tray icon. It uses
-[WireGuard for Windows](https://www.wireguard.com/install/) for the tunnel. There is no exit mode on Windows.
+The Windows client is **InnoAccess**, an app of its own (repository `Innopolis-UAV-Team/InnoAccess`, a fork of WireGuard
+for Windows). It runs the same core as `wgp-client` in its tunnel service: node failover, exits and AmneziaWG as
+described above. There is no exit mode on Windows. Administrators only.
 
-Install with `wgp-client-setup.exe` (built with `make build-wgp-client-windows`, in `dist/`): run it and confirm the
-administrator prompt. It installs WireGuard for Windows if it is missing (the official bootstrapper from
-download.wireguard.com, checked by its signature), puts `wgp-client.exe`, `wgp-tray.exe` and itself into
-`%ProgramFiles%\wgp-client`, creates the service, starts the tray at every login (and now), adds a Start menu entry
-and an Apps & features entry. Then add the downloaded config in the tray: *Configs*, *Add config...*; for a plain
-config it asks for the portal URL to make it managed (empty: a plain tunnel). *Configs*, *Edit config* opens a config
-in the default editor for `.conf` files (Notepad if there is none); every save is applied at once, and the tunnel
-reconnects if that config is the active one. Editing needs an administrator account (the config holds the private
-key); no administrator prompt.
+Install the MSI (`innoaccess-<arch>-<version>.msi`); it works next to WireGuard for Windows and updates itself. Then
+*Import tunnel(s) from file*, pick the downloaded config and *Activate*. The status pane shows the node, the health of
+nodes and exits, and two drop-downs, usable before connecting too: *Connect over* (WireGuard or AmneziaWG) and *Exit*.
 
-- Scripted rollout (also as SYSTEM): `wgp-client-setup.exe /quiet /config <file> [/coordinator <url>]` imports and
-  connects the config. `/quiet` asks nothing; errors go to `%TEMP%\wgp-client-setup.log` (as SYSTEM:
-  `C:\Windows\Temp`) and exit code 1. Run as SYSTEM, the tray starts at the users' next login.
-- Upgrade: run a newer setup. The service is created again, the configs and the connected state stay. The tray is
-  stopped; an interactive setup starts it again, under SYSTEM it starts at the next login. An install of the older
-  CLI (`install --config`, the exe in `%ProgramData%\wgp-client`) is taken over: its config is imported.
-  Release builds check for a newer release daily and offer *Update to vX* in the tray menu; the setup is
-  signature-checked before it runs.
-- Uninstall: Apps & features, or `wgp-client-setup.exe /uninstall [/keep-configs] [/quiet]`. It removes the service
-  (and the tunnel), the files, the tray's login entry and the Start menu entry and, without `/keep-configs`,
-  `%ProgramData%\wgp-client`. WireGuard for Windows stays.
-- The setup is not code-signed: SmartScreen warns about an unknown publisher (*More info*, *Run anyway*).
+`innoaccess-cli`, in an administrator console, does the same:
 
-The tray (as the logged-on user, no administrator rights): a dot that is grey (disconnected, or the service is not
-running), amber (connecting, an error, or no exit) or green; its tooltip and menu show the config, the node and the
-exit. The menu: *Status* (each node and exit with address and health), *Connect* / *Disconnect*, *Configs* (switch,
-add, remove), *Exit* (default, an exit, none) for managed configs, *Start service* when the service is not running
-(asks for elevation), *Quit tray* (the tunnel keeps running; start it again from the Start menu). Balloons tell about
-connect, disconnect, a node switch, an exit switch and no exit.
+| Command | |
+|---------|---|
+| `innoaccess-cli list`, `status [<tunnel>]` | the tunnels; node, transport, traffic and exits of one |
+| `innoaccess-cli import [--coordinator <url>] <file>` | store a config under its file name, replacing a tunnel of that name (its transport is kept); `--coordinator` as on Linux |
+| `innoaccess-cli connect [<tunnel>]`, `disconnect`, `remove <tunnel>` | connected or not is kept over a reboot |
+| `innoaccess-cli exits [<tunnel>]`, `exit-set <exit\|none\|default> [<tunnel>]` | as on Linux, at once |
+| `innoaccess-cli transport-set <plain\|awg> [<tunnel>]` | see *Networks that block WireGuard* |
+| `innoaccess-cli log [-f]` | the log, with the lines of the table above |
 
-Without the setup, in an administrator PowerShell (`wgp-client.exe` from `GOOS=windows go build ./cmd/wgp-client`,
-WireGuard for Windows installed):
-
-```
-New-Item -ItemType Directory -Force "$env:ProgramFiles\wgp-client" | Out-Null
-Copy-Item wgp-client.exe "$env:ProgramFiles\wgp-client\"
-& "$env:ProgramFiles\wgp-client\wgp-client.exe" install --config <downloaded config>
-```
-
-`install` makes `%ProgramData%\wgp-client` readable by SYSTEM and Administrators only (the configs hold the private
-keys), imports the config (named after its file, without `.conf`) and connects it, creates the service (automatic
-start, restarted 10 s after a failure) and starts it. Without `--config` it installs the service with no config;
-add one with `import`. Remove a WireGuard for Windows tunnel with the same peer's config first: both would use the
-same key.
-
-The service keeps several configs in `%ProgramData%\wgp-client\configs` and runs the active one while it is
-connected; the active config and the connected state are kept in `settings.json` over a reboot. A service installed
-by an older version (`run --config <file>`) imports that file on its first start.
+Without `<tunnel>` they take the connected tunnel, or the only one.
 
 What it does differently from Linux:
 
-- **Tunnel.** It writes `%ProgramData%\wgp-client\wgp0.conf` (the config with the computed allowed IPs and the
-  chosen node) and runs it as the WireGuard tunnel service `WireGuardTunnel$wgp0`, which sets the addresses, the
-  routes and the DNS servers. A node switch is done in place with a new session on a new local port. A change of
-  the allowed IPs or the MTU (exit lost or back, `exit-set none`, a new LAN) restarts the tunnel: a short blip. A
-  `0.0.0.0/0` (or `::/0`) is written as its two halves, so WireGuard's kill switch stays off and the poll to the
-  coordinator and the LAN stay direct.
-- **State cache** `%ProgramData%\wgp-client\state-<config>.json`.
-- **Auto-heal** reinstalls the tunnel service; a removed or stopped `wgp0` tunnel comes back within 5 s.
-- Stopping the service removes the tunnel.
+- The tunnel's interface has the config's name and stays while the tunnel is active. When the chosen transport cannot
+  start, it has no peer: traffic waits, it neither goes out as plain WireGuard nor beside the tunnel.
+- DNS is locked to the config's servers while the tunnel is active. There is no kill switch for managed configs.
 
-Commands (`cd "$env:ProgramFiles\wgp-client"`). These talk to the service over the local pipe
-`\\.\pipe\wgp-client` and need no administrator rights: any user logged on at the computer may use them (a
-standard user logged on over SSH or WinRM may not):
-
-- `.\wgp-client.exe status`: the active config, connected or not, the jumper, the exits and any error.
-- `.\wgp-client.exe list`, `import <file> [--coordinator <url>]` (replaces a config of the same name),
-  `remove <name>`.
-- `.\wgp-client.exe connect [<name>]` makes a config active and brings it up; `disconnect` takes the tunnel down.
-  Both are kept over a reboot.
-- `.\wgp-client.exe exit-set <exit name|none|default>` and `.\wgp-client.exe exits`, as on Linux, for the active
-  config; `exit-set` takes effect at once. With `--config <file>` they use that file instead (administrator).
-
-Administrator only:
-
-- `.\wgp-client.exe stop`: stops the service (removing the tunnel) and sets it to manual start, so it stays down
-  after a reboot. `.\wgp-client.exe start`: back to automatic start, and starts it. The service stays installed.
-- `.\wgp-client.exe uninstall`: stops the service (removing the tunnel) and deletes it. `%ProgramData%\wgp-client`
-  stays; delete it to remove the configs, the caches and the log.
-- `Restart-Service wgp-client`, `Get-Service wgp-client`.
-
-Logs: `%ProgramData%\wgp-client\wgp-client.log` (`Get-Content -Wait`), with the same lines as on Linux (table
-above); a log above 10 MB moves to `wgp-client.log.old` at the next service start. The tunnel service's own log:
-`& "$env:ProgramFiles\WireGuard\wireguard.exe" /dumplog`. Inspect with `wg.exe show wgp0`,
-`Get-NetRoute -InterfaceAlias wgp0` and `Get-DnsClientServerAddress -InterfaceAlias wgp0`.
+It replaces the Windows `wgp-client` (tray and `wgp-client-setup.exe`), which is discontinued. To move over: download the
+config again or take it from `%ProgramData%\wgp-client\configs`, uninstall wgp-client in *Apps & features*, then import
+the config into InnoAccess. Never run both with the same config: they would take the connection from each other.
 
 ### Networks that block WireGuard
 
@@ -385,7 +327,7 @@ packets padded and masked. Plain WireGuard keeps working next to it.
   defaults and every peer need an MTU of at most `1420 - S4` (an unset one counts as 1420); the error names what is too
   large. With `S4 = 16` that is 1404.
 - **Managed clients** use it once the user chooses it: `wgp-client transport-set awg` (as root on Linux), or *Connect over*
-  in the Windows tray. `transport-set plain` goes back. They learn the profile from the coordinator, and before their
+  in InnoAccess (`innoaccess-cli transport-set awg`). `transport-set plain` goes back. They learn the profile from the coordinator, and before their
   first contact from the config (`# wgp-transport` and `# wgp-jumper` lines), so download the config after turning it on
   for users who may not reach the coordinator. After a change of the profile, such users on Linux also delete
   `/var/lib/wgp-client/state.json`, the last answer of the coordinator, which wins over the config.

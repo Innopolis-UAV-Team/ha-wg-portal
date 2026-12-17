@@ -462,7 +462,7 @@ jumper and the mesh carries client↔client traffic.
    - Not done: `--jumper`/`--exit`/`--mtu` overrides, `wgp-client status`, recreate on network change or wake from
      sleep (changes of the host's networks do update the allowed IPs within 5 s), the admin UI for
      `PreferredJumper`.
-6. **Windows managed client.**
+6. **Windows managed client.** (Replaced by InnoAccess on 2026-12-17, this code is gone: high-availability.md.)
 
    Implemented (phase 6), where it differs from the text above:
    - **Backend: WireGuard for Windows' tunnel service, as specified** (`wireguard.exe /installtunnelservice` with a

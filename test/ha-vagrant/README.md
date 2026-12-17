@@ -14,7 +14,7 @@ This lab complements `test/ha-lab` (Docker, fast). It runs everything on real VM
 | node-a / node-b | 192.168.77.11 / .12 | `docker-compose.ha-node.yml`, joined with a join token |
 | exit-a / exit-b | 192.168.77.20 / .21 | exit hosts: wg-quick peers `exit-a`/`exit-b` (tunnel allowed IPs `10.11.12.0/24` only), forwarding, masquerade out of the lab NIC, re-resolve timer |
 | client-linux | 192.168.77.100 | wg-quick, re-resolve timer |
-| client-win | 192.168.77.101 | WireGuard for Windows, re-resolve scheduled task |
+| client-win | 192.168.77.101 | WireGuard for Windows, re-resolve scheduled task; InnoAccess for the managed client |
 
 Each VM has two NICs:
 

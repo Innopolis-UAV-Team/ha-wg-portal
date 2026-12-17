@@ -45,7 +45,7 @@ type TunnelSpec struct {
 	Mtu        int
 }
 
-// Tunnel is the platform part of client mode: client_linux.go, client_windows.go, or Hooks.Tunnel.
+// Tunnel is the platform part of client mode: client_linux.go or Hooks.Tunnel.
 type Tunnel interface {
 	// Apply creates the interface if it is missing and configures it from s. newSession drops the peer with its
 	// session and moves to a new listen port: all jumpers share one key, so anything left of the old jumper's
@@ -600,30 +600,17 @@ func deviceConfig(cfg *Config, s TunnelSpec, newSession bool) (wgtypes.Config, e
 	return c, nil
 }
 
-// devicePeer is the peer of wgp0 as WireGuard has it now (wgctrl: netlink on Linux, the WireGuardNT driver on
-// Windows): its endpoint, byte counters and last handshake.
-func devicePeer() (wgtypes.Peer, error) {
+// deviceEndpoint is the peer endpoint of wgp0 as WireGuard uses it now.
+func deviceEndpoint() (netip.AddrPort, error) {
 	wg, err := wgctrl.New()
 	if err != nil {
-		return wgtypes.Peer{}, err
+		return netip.AddrPort{}, err
 	}
 	defer wg.Close()
 	dev, err := wg.Device(tunnelName)
-	if err != nil {
-		return wgtypes.Peer{}, err
-	}
-	if len(dev.Peers) == 0 {
-		return wgtypes.Peer{}, nil
-	}
-	return dev.Peers[0], nil
-}
-
-// deviceEndpoint is the peer endpoint of wgp0 as WireGuard uses it now.
-func deviceEndpoint() (netip.AddrPort, error) {
-	p, err := devicePeer()
-	if err != nil || p.Endpoint == nil {
+	if err != nil || len(dev.Peers) == 0 || dev.Peers[0].Endpoint == nil {
 		return netip.AddrPort{}, err
 	}
-	ap := p.Endpoint.AddrPort()
+	ap := dev.Peers[0].Endpoint.AddrPort()
 	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
 }
