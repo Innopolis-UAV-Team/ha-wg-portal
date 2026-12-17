@@ -113,7 +113,7 @@ func jumper(t *testing.T, server, client wgtypes.Key) (*Manager, *awgListener, w
 	var wgPort int
 	_, err := fmt.Sscan(wg.value(t, "listen_port"), &wgPort)
 	require.NoError(t, err)
-	m := NewManager(nil)
+	m := NewManager(nil, "", "")
 	l, err := m.listen(domain.Interface{KeyPair: domain.KeyPair{PublicKey: server.PublicKey().String()}, ListenPort: wgPort},
 		clientapi.Transport{Kind: clientapi.TransportAwg, Awg: awgOpts}) // port 0: any free one
 	require.NoError(t, err)
@@ -222,14 +222,14 @@ func TestFlows(t *testing.T) {
 	require.Eventually(t, func() bool { return flows() == 0 && len(l.perIp) == 0 }, 3*time.Second, 10*time.Millisecond)
 
 	for i := range 20 {
-		assert.Equal(t, i < handshakeBurst, l.allow(netip.MustParseAddr("203.0.113.1")), i)
+		assert.Equal(t, i < handshakeBurst, m.allow(netip.MustParseAddr("203.0.113.1")), i)
 	}
-	assert.True(t, l.allow(netip.MustParseAddr("203.0.113.2")), "the limit is per client address")
+	assert.True(t, m.allow(netip.MustParseAddr("203.0.113.2")), "the limit is per client address")
 	assert.Equal(t, source(netip.MustParseAddr("2001:db8::1")), source(netip.MustParseAddr("2001:db8::2")))
 }
 
 func TestResolveAndAddresses(t *testing.T) {
-	m := NewManager(nil)
+	m := NewManager(nil, "", "")
 	remote, transport := m.Resolve("203.0.113.7:51820")
 	assert.Equal(t, "203.0.113.7:51820 plain", remote+" "+transport)
 	remote, transport = m.Resolve("127.64.0.1:4000")
@@ -250,7 +250,7 @@ func TestResolveAndAddresses(t *testing.T) {
 
 // TestApply: the listeners follow the settings.
 func TestApply(t *testing.T) {
-	m := NewManager(nil)
+	m := NewManager(nil, "", "")
 	probe, err := net.ListenUDP("udp", nil)
 	require.NoError(t, err)
 	port := probe.LocalAddr().(*net.UDPAddr).Port

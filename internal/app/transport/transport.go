@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/h44z/wg-portal/internal/awg"
 	"github.com/h44z/wg-portal/internal/domain"
 	"github.com/h44z/wg-portal/pkg/clientapi"
@@ -22,14 +24,22 @@ import (
 
 type Repo interface {
 	GetAllInterfaces(ctx context.Context) ([]domain.Interface, error)
+	GetHaNode(ctx context.Context, id string) (*domain.HaNode, error)
 }
 
 // Manager keeps one listener per transport of every enabled server interface, and the session registry: which client
 // is behind which loopback address.
 type Manager struct {
 	repo      Repo
+	nodeId    string
+	dataDir   string              // ha.data_dir: the web site and the certificates of the tls transport
 	listeners map[string]listener // by everything the listener depends on; Run only
+	tlsHost   string              // this node's name for the tls transport; Run only
+	tls       *tlsServer          // shared by the interfaces, nil without any; Run only
 	next      atomic.Uint32       // the last loopback address handed out
+
+	mu       sync.Mutex
+	limiters map[netip.Prefix]*rate.Limiter // handshakes per client
 
 	// shortcut: entries stay after a flow ends, so a disconnected peer keeps its last real endpoint (addresses are never
 	// reused); about 100 bytes per authenticated flow until the node restarts, expire them if that ever shows
@@ -44,8 +54,9 @@ type Session struct {
 	Remote    netip.AddrPort
 }
 
-func NewManager(repo Repo) *Manager {
-	m := &Manager{repo: repo, listeners: map[string]listener{}}
+func NewManager(repo Repo, nodeId, dataDir string) *Manager {
+	m := &Manager{repo: repo, nodeId: nodeId, dataDir: dataDir, listeners: map[string]listener{},
+		limiters: map[netip.Prefix]*rate.Limiter{}}
 	m.next.Store(rand.Uint32())
 	return m
 }
@@ -57,7 +68,10 @@ func (m *Manager) Run(ctx context.Context, interval time.Duration) {
 	for {
 		if interfaces, err := m.repo.GetAllInterfaces(ctx); err != nil {
 			slog.Warn("transport: cannot load the interfaces, keeping the current listeners", "error", err)
+		} else if node, err := m.repo.GetHaNode(ctx, m.nodeId); err != nil {
+			slog.Warn("transport: cannot load this node, keeping the current listeners", "error", err)
 		} else {
+			m.tlsHost = node.EffectiveTlsHost()
 			m.apply(interfaces)
 		}
 		select {
@@ -81,7 +95,11 @@ func (m *Manager) apply(interfaces []domain.Interface) {
 			continue
 		}
 		for _, t := range iface.Transports {
-			wanted[fmt.Sprint(iface.Identifier, iface.PublicKey, iface.ListenPort, t)] = want{iface, t}
+			key := fmt.Sprint(iface.Identifier, iface.PublicKey, iface.ListenPort, t)
+			if t.Kind == clientapi.TransportTls {
+				key += m.tlsHost
+			}
+			wanted[key] = want{iface, t}
 		}
 	}
 	for key, l := range m.listeners { // first, a new listener may need the port
@@ -106,6 +124,9 @@ func (m *Manager) apply(interfaces []domain.Interface) {
 }
 
 func (m *Manager) listen(iface domain.Interface, t clientapi.Transport) (listener, error) {
+	if t.Kind == clientapi.TransportTls {
+		return m.listenTls(t, iface.ListenPort)
+	}
 	if t.Kind != clientapi.TransportAwg {
 		return nil, fmt.Errorf("unknown transport %q", t.Kind)
 	}
@@ -126,6 +147,32 @@ func (m *Manager) dial(port int) (*net.UDPConn, error) {
 	n := m.next.Add(1)
 	local := net.IPv4(127, 64|byte(n>>16)&0x3f, byte(n>>8), byte(n))
 	return net.DialUDP("udp4", &net.UDPAddr{IP: local}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+}
+
+// source is what the limits count: an IPv4 address or an IPv6 /64, as the kernel does.
+func source(ip netip.Addr) netip.Prefix {
+	bits := 32
+	if ip.Is6() {
+		bits = 64
+	}
+	p, _ := ip.WithZone("").Prefix(bits)
+	return p
+}
+
+// allow limits the handshake initiations of a client address.
+func (m *Manager) allow(ip netip.Addr) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	src := source(ip)
+	lim, ok := m.limiters[src]
+	if !ok {
+		if len(m.limiters) >= maxLimiters { // only spoofed addresses get here, and those defeat the limit anyway
+			clear(m.limiters)
+		}
+		lim = rate.NewLimiter(handshakeRate, handshakeBurst)
+		m.limiters[src] = lim
+	}
+	return lim.Allow()
 }
 
 // register records the client behind the socket from dial.

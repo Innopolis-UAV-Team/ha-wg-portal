@@ -121,6 +121,9 @@ definitions:
       EffectiveEndpoint:
         description: 'what plain clients get: Endpoint, else PublicIp:port'
         type: string
+      EffectiveTlsHost:
+        description: '"" = the node has no tls transport'
+        type: string
       Endpoint:
         description: set by the admin, "" = PublicIp:port
         type: string
@@ -138,6 +141,9 @@ definitions:
         type: string
       RegisteredAt:
         type: string
+      TlsHost:
+        description: set by the admin, "" = the name in Endpoint
+        type: string
     type: object
   model.HaNodeRequest:
     properties:
@@ -145,6 +151,10 @@ definitions:
         type: boolean
       Endpoint:
         description: host:port, "" = PublicIp:port
+        type: string
+      TlsHost:
+        description: TlsHost is the DNS name of the node's tls transport, "" = the
+          name in Endpoint; omitted = unchanged
         type: string
     type: object
   model.HaStatus:
@@ -480,7 +490,7 @@ definitions:
       LastSessionStart:
         type: string
       Transport:
-        description: 'HA: how the peer connects: plain, awg; "" = unknown'
+        description: 'HA: how the peer connects: plain, awg, tls; "" = unknown'
         type: string
     type: object
   model.PeerStats:
@@ -1036,7 +1046,7 @@ paths:
         name: id
         required: true
         type: string
-      - description: Endpoint and Draining
+      - description: Endpoint, TlsHost and Draining
         in: body
         name: request
         required: true
@@ -1045,8 +1055,8 @@ paths:
       responses:
         "204":
           description: No content
-      summary: Set a node's endpoint for plain clients ("" = PublicIp:port) and its
-        draining flag.
+      summary: Set a node's endpoint for plain clients ("" = PublicIp:port), its TLS
+        host name and its draining flag.
       tags:
       - HA
   /ha/status:

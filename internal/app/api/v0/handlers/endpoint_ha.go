@@ -18,7 +18,7 @@ import (
 
 type HaService interface {
 	GetStatus(ctx context.Context) (*ha.Status, error)
-	SetNode(ctx context.Context, nodeId, endpoint string, draining bool, actor string) error
+	SetNode(ctx context.Context, nodeId, endpoint string, tlsHost *string, draining bool, actor string) error
 	RemoveNode(ctx context.Context, nodeId string) error
 	CreateJoinToken(ctx context.Context, validFor time.Duration, uses int) (string, error)
 	DeleteJoinToken(ctx context.Context, id string) error
@@ -95,13 +95,13 @@ func (e HaEndpoint) handleStatusGet() http.HandlerFunc {
 	}
 }
 
-// handleNodePut sets the endpoint and the draining flag of a node.
+// handleNodePut sets the endpoint, the TLS host name and the draining flag of a node.
 //
 // @ID ha_handleNodePut
 // @Tags HA
-// @Summary Set a node's endpoint for plain clients ("" = PublicIp:port) and its draining flag.
+// @Summary Set a node's endpoint for plain clients ("" = PublicIp:port), its TLS host name and its draining flag.
 // @Param id path string true "The node id"
-// @Param request body model.HaNodeRequest true "Endpoint and Draining"
+// @Param request body model.HaNodeRequest true "Endpoint, TlsHost and Draining"
 // @Success 204 "No content"
 // @Router /ha/nodes/{id} [put]
 func (e HaEndpoint) handleNodePut() http.HandlerFunc {
@@ -115,7 +115,8 @@ func (e HaEndpoint) handleNodePut() http.HandlerFunc {
 			return
 		}
 		actor := string(domain.GetUserInfo(r.Context()).Id)
-		if err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.Draining, actor); err != nil {
+		if err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.TlsHost, req.Draining,
+			actor); err != nil {
 			haError(w, err)
 			return
 		}

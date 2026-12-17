@@ -443,7 +443,7 @@
                 "tags": [
                     "HA"
                 ],
-                "summary": "Set a node's endpoint for plain clients (\"\" = PublicIp:port) and its draining flag.",
+                "summary": "Set a node's endpoint for plain clients (\"\" = PublicIp:port), its TLS host name and its draining flag.",
                 "operationId": "ha_handleNodePut",
                 "parameters": [
                     {
@@ -454,7 +454,7 @@
                         "required": true
                     },
                     {
-                        "description": "Endpoint and Draining",
+                        "description": "Endpoint, TlsHost and Draining",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -2732,6 +2732,10 @@
                     "description": "what plain clients get: Endpoint, else PublicIp:port",
                     "type": "string"
                 },
+                "EffectiveTlsHost": {
+                    "description": "\"\" = the node has no tls transport",
+                    "type": "string"
+                },
                 "Endpoint": {
                     "description": "set by the admin, \"\" = PublicIp:port",
                     "type": "string"
@@ -2756,6 +2760,10 @@
                 },
                 "RegisteredAt": {
                     "type": "string"
+                },
+                "TlsHost": {
+                    "description": "set by the admin, \"\" = the name in Endpoint",
+                    "type": "string"
                 }
             }
         },
@@ -2767,6 +2775,10 @@
                 },
                 "Endpoint": {
                     "description": "host:port, \"\" = PublicIp:port",
+                    "type": "string"
+                },
+                "TlsHost": {
+                    "description": "TlsHost is the DNS name of the node's tls transport, \"\" = the name in Endpoint; omitted = unchanged",
                     "type": "string"
                 }
             }
@@ -3261,7 +3273,7 @@
                     "type": "string"
                 },
                 "Transport": {
-                    "description": "HA: how the peer connects: plain, awg; \"\" = unknown",
+                    "description": "HA: how the peer connects: plain, awg, tls; \"\" = unknown",
                     "type": "string"
                 }
             }

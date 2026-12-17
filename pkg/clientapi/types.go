@@ -17,6 +17,9 @@ const (
 	// transports (strategies against DPI), see docs/design/transports.md
 	TransportPlain = "plain" // WireGuard as it is, always offered
 	TransportAwg   = "awg"   // AmneziaWG
+	TransportTls   = "tls"   // WebSocket over TLS
+
+	TlsPort = 443 // of the tls transport: the certificates need it, and a web site is nowhere else
 )
 
 // Transport is a listener every jumper runs for the interface besides plain WireGuard.
@@ -70,6 +73,7 @@ type Jumper struct {
 	Port      int  // the port clients connect to
 	Healthy   bool // the coordinator's last probe through this jumper succeeded
 	Draining  bool // being decommissioned: still serves, but managed clients move away and pick it last
+	TlsHost   string // the DNS name of its tls transport, "" = it has none
 }
 
 type Exit struct {

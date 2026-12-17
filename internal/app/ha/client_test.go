@@ -89,7 +89,7 @@ func TestClientApi(t *testing.T) {
 	assert.Equal(t, &clientapi.PollResponse{
 		Mode: clientapi.ModeClient,
 		Jumpers: []clientapi.Jumper{{NodeId: "node-a", MeshIndex: 1, Ip: "203.0.113.10", Port: 51821,
-			Healthy: true, Draining: true}}, // the IP, never the Endpoint name
+			Healthy: true, Draining: true, TlsHost: "a.vpn.example.com"}}, // the IP, never the Endpoint name
 		Transports:      transports,
 		Exits:           []clientapi.Exit{{PeerId: string(exitId), Name: "10.11.12.20/32", TunnelIp: "10.11.12.20"}},
 		PreferredJumper: "node-a",

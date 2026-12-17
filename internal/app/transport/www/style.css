@@ -1,0 +1,9 @@
+body { margin: 0 auto; max-width: 70rem; padding: 1.5rem 1rem 3rem; font: 1.05rem/1.5 Georgia, serif; color: #33291f; background: #fbf7f0; }
+header { max-width: 40rem; margin-bottom: 2rem; }
+h1 { margin: 0 0 .5rem; font-size: 2.2rem; line-height: 1.15; }
+a { color: #8a4b14; }
+main { columns: 20rem; column-gap: 1.5rem; }
+figure { margin: 0 0 1.75rem; break-inside: avoid; }
+img { display: block; width: 100%; height: auto; border-radius: 6px; }
+figcaption { padding-top: .5rem; }
+footer { margin-top: 1rem; color: #6b5d4c; }

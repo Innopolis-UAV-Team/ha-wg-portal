@@ -1,7 +1,7 @@
 # Transports: getting past DPI and blocking
 
 Status: design, 2026-12-17, revised after review rounds 1 and 2 (AmneziaWG facts checked against `amneziawg-go`).
-Phases 1 and 2 (`awg`) are implemented; `tls` and `auto` are not. It builds on `docs/design/jumpers.md` (jumpers, the poll, the location loop) and changes none of
+Phases 1 to 3 (`awg` and `tls`) are implemented; `auto` is not. It builds on `docs/design/jumpers.md` (jumpers, the poll, the location loop) and changes none of
 its routing. Keep this file updated when the implementation diverges.
 
 ## Why
@@ -182,29 +182,32 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
 
 ## Strategy 2: WebSocket over TLS (`tls`)
 ### Server side
-- The node process listens on 443 with TLS 1.3. It offers only `http/1.1` in ALPN, because WebSocket needs an
+- The node process listens on 443 with TLS 1.2 and 1.3, like any web server. It offers only `http/1.1` in ALPN, because WebSocket needs an
   HTTP/1.1 upgrade. A browser negotiates the same with a server without HTTP/2.
 - **Certificate:** each jumper needs a DNS name (`HaNode.TlsHost`), and gets a public certificate for it through
   ACME `tls-alpn-01` on 443 (`golang.org/x/crypto/acme/autocert`), or from files the admin provides.
-  - The certificate cache lives in `data/acme` (`autocert.DirCache`), so re-creating the container does not run into
-    Let's Encrypt's duplicate-certificate limit.
+  - The certificate cache lives in `data/ha/acme` (`autocert.DirCache`), so re-creating the container does not run into
+    Let's Encrypt's duplicate-certificate limit. The admin's files are `data/ha/tls/{cert,key}.pem`.
   - `NextProtos` is `http/1.1` plus `acme.ALPNProto`.
-  - `HostPolicy: autocert.HostWhitelist(<TlsHost>)`: without it, autocert requests a certificate for any name a
-    prober sends, burning Let's Encrypt's rate limits. `GetCertificate` is wrapped so a ClientHello without SNI (a
-    probe by IP) gets the `TlsHost` certificate, as an ordinary web server would, instead of a failed handshake.
+  - `GetCertificate` is wrapped so that every ClientHello asks for `TlsHost`: a probe by IP (no SNI) or with another name
+    gets that certificate, as from an ordinary web server, instead of a failed handshake, and autocert never requests a
+    certificate for a name a prober sends.
   - The HA guide warns: the name travels in clear text in the SNI, so no "vpn" in it, and every name with a public
     certificate is published in Certificate Transparency logs, where censors can list them. Admins who want to avoid
     that use files from another source.
-- **Path secret:** one random path per HA interface (`/<22 random characters>`), sent to managed clients in the poll
+- **Path secret:** one random path per HA interface (`/<26 random characters>`), sent to managed clients in the poll
   and in their config download. Never in the unauthenticated `/client/key` answer.
   Only `GET <path>` with a WebSocket upgrade reaches the processor. Anything else gets the **decoy**: a built-in
-  static page (the admin may replace its files). An active prober sees an ordinary web site. No reverse proxy to a
+  static site with cat photos (`internal/app/transport/www`), or the admin's own in `data/ha/www`. The built-in one is
+  public, so a censor can look for it: the guide recommends an own site. An active prober sees an ordinary web site. No reverse proxy to a
   real site: that would make the jumper fetch from the internet whenever a prober asks.
-- **Framing:** one WireGuard datagram per binary WebSocket message, at most 65535 bytes.
+- **Framing:** one WireGuard datagram per binary WebSocket message, at most 16 KB (more than any MTU needs).
 - **Per connection:** after the upgrade, one UDP socket to `wg0` from its own `127.x.y.z`; that address goes into the
   session registry with the connection's remote address.
-- **Limits:** sockets are created only after a valid upgrade; a cap on connections per source IP and in total; an
-  idle timeout of three keepalive intervals; the per-real-IP handshake rate limit (see "Model").
+- **Limits:** sockets are created only for a WebSocket on the secret path; a cap on connections per source IP and in
+  total; an idle timeout of 3 minutes, as for `awg`; the per-real-IP handshake rate limit (see "Model"), shared with `awg`.
+- The session registry gets the client's address with the first packet `wg0` sends it, other than a cookie: only a peer
+  gets one, also when its session goes on over a new connection without a handshake.
 - `github.com/gorilla/websocket` is already a dependency.
 
 ### Client side
@@ -213,12 +216,16 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
 - The certificate is checked against the system's roots. shortcut: no pinning; a state-installed root can therefore
   see that this is a WebSocket tunnel, but not inside WireGuard. Pin the SPKI through the signed poll if that matters.
 - **TLS fingerprint:** Go's `crypto/tls` ClientHello is easy to recognise (JA3/JA4). The client uses
-  `github.com/refraction-networking/utls` (a new dependency) to send a current Chrome ClientHello. Open question:
-  which ALPN list Chrome sends for a WebSocket connection; copy exactly that.
+  `github.com/refraction-networking/utls` to send the ClientHello Chrome 159 sends for a WebSocket (captured 2026-12-17):
+  the uTLS profile of Chrome 133 with only `http/1.1` in ALPN and no ALPS, plus the ML-DSA signature algorithms and the
+  `trust_anchors` extension Chrome added since (`internal/tlsws/hello.go`). It has to follow Chrome from time to time.
+- A lost connection is dialled again after 2 s, to the same jumper; the WireGuard session goes on.
 
 ### Known limits
 - **TCP inside TCP:** WireGuard carries the user's TCP, and the outer TCP retransmits too. On lossy links throughput
-  drops sharply. It is the fallback for networks that block UDP, not the default.
+  drops sharply. It is the fallback for networks that block UDP, not the default. Measured in the lab without loss
+  (2026-12-17, 4 TCP streams, client to client through two jumpers): 470 Mbit/s down, 270 up, against 410 and 360 over
+  `awg` and 1260 and 940 plain.
 - **TLS-in-TLS fingerprinting:** the user's own HTTPS handshakes keep their sizes and timing inside WireGuard inside
   TLS, and some DPI looks for exactly that. Padding and batching the frames against it is future work.
 - **MTU:** TCP removes the path MTU limit for the inner datagrams, so `tls` keeps the interface MTU.
@@ -231,7 +238,7 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
   `[{Kind: "awg", Port: 51801, Awg: {"Jc": "4", ..., "HeaderProtectionKey": "<base64>"}}, {Kind: "tls", Port: 443,
   Path: "/<secret>"}]`. `Awg` is a `map[string]string` (the upstream `domain.AmneziaWGOptions` type, copied). An empty
   list means `plain` only, and no listeners run.
-- `HaNode.TlsHost` (phase 3; until then the jumper lines end in `-`): the jumper's DNS name for the TLS transport; it defaults to the host part of `HaNode.Endpoint`
+- `HaNode.TlsHost` (without one the jumper's line ends in `-`): the jumper's DNS name for the TLS transport; it defaults to the host part of `HaNode.Endpoint`
   if that is a name.
 - **Poll answer** (signed, so a man-in-the-middle cannot downgrade or redirect it):
   - `Transports []clientapi.Transport{Kind string; Port int; Path string; Awg map[string]string}`, from the
@@ -287,7 +294,6 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
 ## Open questions
 - Do the stock AmneziaVPN and AmneziaWG apps on Windows and Android support v3 header protection? If not, plain
   clients cannot use `awg` until they do; managed clients are not affected.
-- Which ALPN list does Chrome send for a WebSocket connection? (copy it in the uTLS hello)
 
 ## Phases (each verified in the lab before the next)
 1. **Groundwork:**

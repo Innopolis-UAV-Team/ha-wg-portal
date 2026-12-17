@@ -237,6 +237,6 @@ type PeerStatData struct {
 
 	LastHandshake    *time.Time `json:"LastHandshake"`
 	EndpointAddress  string     `json:"EndpointAddress"`
-	Transport        string     `json:"Transport"` // HA: how the peer connects: plain, awg; "" = unknown
+	Transport        string     `json:"Transport"` // HA: how the peer connects: plain, awg, tls; "" = unknown
 	LastSessionStart *time.Time `json:"LastSessionStart"`
 }

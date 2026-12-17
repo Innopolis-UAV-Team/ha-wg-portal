@@ -312,9 +312,15 @@ Log 'ALL JUMPERS ACTIVE: both nodes serve, no promotion; the linux client uses t
 $unblock = 'while sudo iptables -t raw -D PREROUTING -p udp --dport 51820 -j DROP 2>/dev/null; do :; done'
 # blocks per client: plain WireGuard from one address only, so the health probes and other clients keep working
 function Block-Plain($ip) { foreach ($vm in 'node-a', 'node-b') { Vssh $vm "sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -s $ip -j DROP" | Out-Null } }
-$unblockClients = 'for ip in 101 103; do for p in 51820 51801; do while sudo iptables -t raw -D PREROUTING -p udp --dport $p -s 192.168.77.$ip -j DROP 2>/dev/null; do :; done; done; done'
+# a network that blocks UDP; packets to the nodes only, Windows also looks for names by multicast
+function Block-Udp($ip) { foreach ($vm in 'node-a', 'node-b') { Vssh $vm "sudo iptables -t raw -I PREROUTING -p udp -m addrtype --dst-type LOCAL -s $ip -j DROP" | Out-Null } }
+$unblockClients = 'for ip in 101 103; do for m in "-p udp --dport 51820" "-p udp --dport 51801" "-p udp -m addrtype --dst-type LOCAL" "-p tcp --dport 443"; do while sudo iptables -t raw -D PREROUTING $m -s 192.168.77.$ip -j DROP 2>/dev/null; do :; done; done; done'
 # an aborted run may have left either node blocked (the managed scenarios block whichever jumper the client uses)
 foreach ($vm in 'node-a', 'node-b') { Vssh $vm "$unblock; $unblockClients" | Out-Null }
+# and client-win with InnoAccess instead of its plain tunnel
+if ($clients -contains 'win') {
+    Vwin 'if (Test-Path "$env:ProgramFiles\InnoAccess") { powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\win-managed.ps1 -Mode plain }' | Out-Null
+}
 if ((Vssh client-linux 'grep ^Endpoint /etc/wireguard/wg0.conf') -notmatch 'vpn\.lab\.test') { Move-Linux 'vpn.lab.test' }
 Wait-For 120 'every node healthy' { -not @((Invoke-RestMethod "$api/ha/status" -Headers $auth).Nodes | Where-Object { -not $_.LastProbeOk }) }
 Wait-For 60 'linux client egress via node-a (real NAT)' { (Egress-Linux) -eq '192.168.77.11' }
@@ -650,6 +656,65 @@ Wait-For 60 "AmneziaWG blocked on ${j1}: moved to $j2, still over AmneziaWG" {
 foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
 Vssh client-linux3 'sudo wgp-client transport-set plain' | Out-Null
 Wait-For 60 'back on plain WireGuard' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
+
+Log 'TLS: WebSocket over TLS on every node; the managed client gets through with all UDP blocked'
+$pki = "$here\.cache\pki"
+if (-not (Test-Path "$pki\node-b.crt")) { # the lab has no public names: a CA of its own instead of Let's Encrypt
+    New-Item -ItemType Directory -Force $pki | Out-Null
+    Vssh orchestrator ('mkdir -p /tmp/pki && cd /tmp/pki && rm -f * && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=HA lab CA" -keyout ca.key -out ca.crt && ' +
+        'for n in node-a node-b; do openssl req -newkey rsa:2048 -nodes -subj "/CN=www.$n.lab.test" -keyout $n.key -out $n.csr && ' +
+        'printf "subjectAltName=DNS:www.$n.lab.test" > ext && openssl x509 -req -in $n.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -extfile ext -out $n.crt; done') | Out-Null
+    foreach ($f in 'ca.crt', 'node-a.key', 'node-a.crt', 'node-b.key', 'node-b.crt') {
+        [IO.File]::WriteAllText("$pki\$f", (Vssh orchestrator "cat /tmp/pki/$f") + "`n") }
+    Vssh orchestrator 'rm -rf /tmp/pki' | Out-Null
+}
+foreach ($vm in 'node-a', 'node-b') {
+    Vscp $vm "$pki\$vm.crt", "$pki\$vm.key" /tmp/
+    Vssh $vm "sudo mkdir -p /opt/wg-portal/data/ha/tls; sudo install -m 600 /tmp/$vm.crt /opt/wg-portal/data/ha/tls/cert.pem; sudo install -m 600 /tmp/$vm.key /opt/wg-portal/data/ha/tls/key.pem; rm /tmp/$vm.key" | Out-Null
+    Invoke-RestMethod @put "$api/ha/nodes/$vm" -Body (@{ Endpoint = ''; TlsHost = "www.$vm.lab.test"; Draining = $false } | ConvertTo-Json) | Out-Null
+}
+Vscp client-linux3 "$pki\ca.crt" /tmp/lab-ca.crt
+Vssh client-linux3 'sudo install -m 644 /tmp/lab-ca.crt /usr/local/share/ca-certificates/ha-lab.crt; sudo update-ca-certificates' | Out-Null
+$wg0 = Invoke-RestMethod "$api/interface/by-id/wg0" -Headers $auth
+if ('tls' -notin $wg0.Transports.Kind) {
+    $wg0.Transports = @($wg0.Transports) + @{ Kind = 'tls' }
+    $wg0 = Invoke-RestMethod @put "$api/interface/by-id/wg0" -Body (ConvertTo-Json -InputObject $wg0 -Depth 10)
+}
+$tlsPath = ($wg0.Transports | Where-Object Kind -eq tls).Path
+if ($tlsPath -notmatch '^/\w{22,}$') { Fail "no secret path: $tlsPath" }
+Block-Udp 192.168.77.103
+$conf3 = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($l3Id))" -Headers $auth
+if ($conf3 -notmatch "# wgp-transport = tls 443 $tlsPath" -or $conf3 -notmatch '# wgp-jumper = node-b \S+ www\.node-b\.lab\.test') {
+    Fail 'the config has no tls transport or no TLS host' }
+[IO.File]::WriteAllText("$here\.cache\client-linux3.wgp.conf", $conf3)
+Vscp client-linux3 "$here\.cache\client-linux3.wgp.conf" /tmp/
+# the web site, for everyone without the path (also with it, but without a WebSocket)
+Wait-For 30 'both nodes are a web site to everyone else' { -not (11, 12 | Where-Object { $n = $_
+    $site = Vssh client-linux3 "curl -sk --max-time 5 https://192.168.77.$n/; curl -sk --max-time 5 -o /dev/null -w 'photo=%{http_code}' https://192.168.77.$n/img/moss.jpg; curl -sk --max-time 5 -o /dev/null -w 'path=%{http_code}' https://192.168.77.$n$tlsPath"
+    $site -notmatch 'Cats of the neighbourhood' -or $site -notmatch 'photo=200path=404' }) }
+$since = Since-L3
+Vssh client-linux3 ('sudo systemctl stop wgp-client; sudo rm -f /var/lib/wgp-client/state.json; ' +
+    'sudo install -m 600 /tmp/client-linux3.wgp.conf /etc/wgp-client/wgp.conf; sudo wgp-client transport-set tls') | Out-Null
+foreach ($vm in 'node-a', 'node-b') { Vssh $vm 'sudo iptables -t raw -Z PREROUTING' | Out-Null }
+Vssh client-linux3 'sudo systemctl start wgp-client' | Out-Null
+Wait-For 60 'all UDP blocked on both nodes: full tunnel over TLS' { (Egress-L3) -in $exitIps }
+Wait-For 200 'the peer shows its real address and the transport tls' {
+    $s = (V0 GET '/peer/iface/d2cw/stats').Stats.$l3Id; $s.Transport -eq 'tls' -and $s.EndpointAddress -match '^192\.168\.77\.103:' }
+function Udp-Dropped($ip) { ('node-a', 'node-b' | ForEach-Object { [int](Vssh $_ "sudo iptables -t raw -nvxL PREROUTING | awk '/$ip/{s+=`$1} END{print s+0}'") } | Measure-Object -Sum).Sum }
+if ($n = Udp-Dropped 192.168.77.103) { Fail "the client sent $n UDP packets to the nodes while TLS is chosen" }
+Ok 'no UDP packet reached the nodes'
+$j1 = if ((Log-L3 $since) -match '(?s).*using jumper (node-.)') { $Matches[1] }; $j2 = Other $j1
+$n0 = Since-L3
+Vssh $j1 'sudo docker restart wg-portal-wg-portal-1' | Out-Null
+Wait-For 60 "wg-portal restarted on ${j1}: connected again" { (Log-L3 $n0) -match 'tls: connected' -and (Egress-L3) -in $exitIps }
+$j1 = if ((Log-L3 $since) -match '(?s).*(?:using jumper|->) (node-.)') { $Matches[1] }; $j2 = Other $j1
+$n0 = Since-L3
+Vssh $j1 'sudo iptables -t raw -I PREROUTING -p tcp --dport 443 -s 192.168.77.103 -j DROP' | Out-Null
+Wait-For 90 "TLS blocked on ${j1}: moved to $j2, still over TLS" {
+    (Log-L3 $n0) -match "FAILOVER jumper $j1 .*-> $j2" -and (Egress-L3) -in $exitIps }
+foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
+Vssh client-linux3 'sudo wgp-client transport-set plain' | Out-Null
+Wait-For 60 'back on plain WireGuard after TLS' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
 # quiet for the next run: the routing reset and exit choices start from plain clients only
 Vssh client-linux3 'sudo systemctl stop wgp-client' | Out-Null
 
@@ -731,6 +796,20 @@ if ($clients -contains 'win') {
         if ($n -ne '0') { Fail "windows sent plain WireGuard to $vm while AmneziaWG is chosen ($n packets)" }
     }
     Ok 'no plain WireGuard packet while connecting over AmneziaWG'
+    foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
+
+    Log 'WINDOWS TLS: all UDP blocked on both nodes, transport-set tls gets through'
+    $session = New-PSSession @winVm
+    Copy-Item "$pki\ca.crt" 'C:\Windows\Temp\lab-ca.crt' -ToSession $session -Force
+    Remove-PSSession $session
+    Vwin 'Import-Certificate C:\Windows\Temp\lab-ca.crt -CertStoreLocation Cert:\LocalMachine\Root' | Out-Null
+    Vwin "$cli disconnect; $cli transport-set tls" | Out-Null
+    Block-Udp 192.168.77.101 # now, so that it only counts what the tls tunnel sends
+    Vwin "$cli connect" | Out-Null
+    Wait-For 90 'windows: full tunnel over TLS' {
+        (Vwin "$cli status") -match 'transport: +tls' -and (Egress-WinM) -in $exitIps }
+    if ($n = Udp-Dropped 192.168.77.101) { Fail "windows sent $n UDP packets to the nodes while TLS is chosen" }
+    Ok 'windows: no UDP packet reached the nodes'
     foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
     Vwin "$cli transport-set plain" | Out-Null
     Wait-For 60 'windows: back on plain WireGuard' { (Jumper-Win) -and (Egress-WinM) -in $exitIps }

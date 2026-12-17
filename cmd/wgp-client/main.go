@@ -30,8 +30,8 @@ commands:
   poll                         ask the coordinator for the current configuration and print it
   exits                        list the exits: tunnel IP, the address they leave from, health, default, yours
   exit-set <exit|none|default> choose the exit (its name or peer id, "none" for split tunnel, or the default)
-  transport-set <plain|awg>    how to reach the jumpers: plain WireGuard, or AmneziaWG for networks that block it
-                               (as root, restarts the service)
+  transport-set <plain|awg|tls> how to reach the jumpers: plain WireGuard, AmneziaWG for networks that block it, or
+                               WebSocket over TLS for networks that block UDP (as root, restarts the service)
   start                        start the systemd unit "wgp-client", which runs the installed config, also at boot
   stop                         stop it, removing the tunnel; it stays stopped after a reboot
 

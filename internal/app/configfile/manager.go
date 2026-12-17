@@ -3,6 +3,7 @@ package configfile
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -232,8 +233,8 @@ func (m Manager) GetPeerConfig(ctx context.Context, id domain.PeerIdentifier, st
 				managed.JumperIp = iface.Addresses[0].Addr
 			}
 			for _, n := range nodes {
-				managed.Jumpers = append(managed.Jumpers, fmt.Sprintf("%s %s -", n.NodeId,
-					net.JoinHostPort(n.PublicIp, strconv.Itoa(iface.ClientPort()))))
+				managed.Jumpers = append(managed.Jumpers, fmt.Sprintf("%s %s %s", n.NodeId,
+					net.JoinHostPort(n.PublicIp, strconv.Itoa(iface.ClientPort())), cmp.Or(n.EffectiveTlsHost(), "-")))
 			}
 		}
 	}

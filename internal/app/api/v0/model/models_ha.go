@@ -12,6 +12,8 @@ type HaNode struct {
 	PublicIp          string     `json:"PublicIp"`
 	Endpoint          string     `json:"Endpoint"`          // set by the admin, "" = PublicIp:port
 	EffectiveEndpoint string     `json:"EffectiveEndpoint"` // what plain clients get: Endpoint, else PublicIp:port
+	TlsHost           string     `json:"TlsHost"`           // set by the admin, "" = the name in Endpoint
+	EffectiveTlsHost  string     `json:"EffectiveTlsHost"`  // "" = the node has no tls transport
 	Draining          bool       `json:"Draining"`
 	RegisteredAt      time.Time  `json:"RegisteredAt"`
 	LastHeartbeat     *time.Time `json:"LastHeartbeat"`
@@ -40,7 +42,9 @@ type HaStatus struct {
 // HaNodeRequest is the body of PUT /ha/nodes/{id}.
 type HaNodeRequest struct {
 	Endpoint string `json:"Endpoint"` // host:port, "" = PublicIp:port
-	Draining bool   `json:"Draining"`
+	// TlsHost is the DNS name of the node's tls transport, "" = the name in Endpoint; omitted = unchanged
+	TlsHost  *string `json:"TlsHost,omitempty"`
+	Draining bool    `json:"Draining"`
 }
 
 type HaJoinTokenRequest struct {
@@ -69,6 +73,8 @@ func NewHaStatus(
 			PublicIp:          n.PublicIp,
 			Endpoint:          n.Endpoint,
 			EffectiveEndpoint: n.EffectiveEndpoint,
+			TlsHost:           n.TlsHost,
+			EffectiveTlsHost:  n.EffectiveTlsHost,
 			Draining:          n.Draining,
 			RegisteredAt:      n.RegisteredAt,
 			LastHeartbeat:     n.LastHeartbeat,

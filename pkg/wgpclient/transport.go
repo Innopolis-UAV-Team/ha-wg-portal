@@ -9,32 +9,46 @@ import (
 	"strings"
 
 	"github.com/h44z/wg-portal/internal/awg"
+	"github.com/h44z/wg-portal/internal/tlsws"
 	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // ValidStrategy checks the name of a transport this client can use.
 func ValidStrategy(name string) error {
-	if name != clientapi.TransportPlain && name != clientapi.TransportAwg {
-		return fmt.Errorf("unknown transport %q: %s or %s", name, clientapi.TransportPlain, clientapi.TransportAwg)
+	switch name {
+	case clientapi.TransportPlain, clientapi.TransportAwg, clientapi.TransportTls:
+		return nil
 	}
-	return nil
+	return fmt.Errorf("unknown transport %q: %s, %s or %s", name, clientapi.TransportPlain, clientapi.TransportAwg,
+		clientapi.TransportTls)
 }
 
-// dialTransport returns the endpoint that reaches the jumper (its plain WireGuard address) over t: the jumper itself
-// for plain, else a processor on this host, which runs until it is closed.
-func dialTransport(t clientapi.Transport, jumper netip.AddrPort) (netip.AddrPort, io.Closer, error) {
-	switch t.Kind {
-	case clientapi.TransportPlain:
+// dialTransport returns the endpoint that reaches the jumper (its plain WireGuard address and its TLS name) over t: the
+// jumper itself for plain, else a processor on this host, which runs until it is closed.
+func dialTransport(t clientapi.Transport, jumper netip.AddrPort, tlsHost string) (netip.AddrPort, io.Closer, error) {
+	if t.Kind == clientapi.TransportPlain {
 		return jumper, nil, nil
+	}
+	if t.Port < 1 || t.Port > 65535 {
+		return netip.AddrPort{}, nil, fmt.Errorf("invalid port %d", t.Port)
+	}
+	addr := netip.AddrPortFrom(jumper.Addr(), uint16(t.Port))
+	switch t.Kind {
 	case clientapi.TransportAwg:
 		p, err := awg.Parse(t.Awg)
 		if err != nil {
 			return netip.AddrPort{}, nil, fmt.Errorf("AmneziaWG profile: %w", err)
 		}
-		if t.Port < 1 || t.Port > 65535 {
-			return netip.AddrPort{}, nil, fmt.Errorf("invalid port %d", t.Port)
+		c, err := awg.Dial(p, addr)
+		if err != nil {
+			return netip.AddrPort{}, nil, err
 		}
-		c, err := awg.Dial(p, netip.AddrPortFrom(jumper.Addr(), uint16(t.Port)))
+		return c.Addr(), c, nil
+	case clientapi.TransportTls:
+		if tlsHost == "" {
+			return netip.AddrPort{}, nil, errors.New("this jumper has no TLS host name")
+		}
+		c, err := tlsws.Dial(tlsHost, t.Path, addr, nil)
 		if err != nil {
 			return netip.AddrPort{}, nil, err
 		}

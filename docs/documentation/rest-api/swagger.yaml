@@ -36,6 +36,9 @@ definitions:
             Port:
                 description: the port clients connect to
                 type: integer
+            TlsHost:
+                description: the DNS name of its tls transport, "" = it has none
+                type: string
         type: object
     clientapi.KeyResponse:
         properties:
@@ -205,6 +208,9 @@ definitions:
             EffectiveEndpoint:
                 description: EffectiveEndpoint is Endpoint, else PublicIp:<port of the first server interface>; read-only.
                 type: string
+            EffectiveTlsHost:
+                description: TlsHost, else the name in Endpoint; "" = no tls transport; read-only
+                type: string
             Endpoint:
                 description: host:port for plain clients' configs, set by the admin; "" = PublicIp:<port>
                 type: string
@@ -232,6 +238,9 @@ definitions:
                 type: string
             RegisteredAt:
                 type: string
+            TlsHost:
+                description: DNS name of the tls transport, set by the admin; "" = the name in Endpoint, if it is one
+                type: string
             Version:
                 description: 'wg-portal version, written with the heartbeat (empty: too old for exits over wgx)'
                 type: string
@@ -250,6 +259,9 @@ definitions:
                 type: boolean
             Endpoint:
                 description: host:port for plain clients' configs, "" = PublicIp:port
+                type: string
+            TlsHost:
+                description: TlsHost is the DNS name of the node's tls transport, "" = the name in Endpoint; omitted = unchanged
                 type: string
         type: object
     models.ConfigOption-array_string:
@@ -472,7 +484,7 @@ definitions:
                 readOnly: true
                 type: integer
             Transports:
-                description: 'Transports are the listeners against DPI every HA node runs for this interface: at most one, AmneziaWG ("awg"). Port 0 picks a free one. Omit it on update to preserve the current setting.'
+                description: 'Transports are the listeners against DPI every HA node runs for this interface: at most one AmneziaWG ("awg"; Port 0 picks a free one) and one WebSocket over TLS ("tls"; without a Path it gets a new secret one). Omit it on update to preserve the current setting.'
                 items:
                     $ref: '#/definitions/clientapi.Transport'
                 type: array
@@ -1008,7 +1020,7 @@ paths:
                   name: id
                   required: true
                   type: string
-                - description: Endpoint and Draining
+                - description: Endpoint, TlsHost and Draining
                   in: body
                   name: request
                   required: true
@@ -1019,7 +1031,7 @@ paths:
                     description: No content
             security:
                 - BasicAuth: []
-            summary: Set a node's endpoint and draining flag.
+            summary: Set a node's endpoint, TLS host name and draining flag.
             tags:
                 - HA
     /ha/register:

@@ -34,7 +34,7 @@ type Repo interface {
 	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string) error
 	AllocateHaNodeMeshIndex(ctx context.Context, id string) (int, error)
 	UpdateHaNodeProbe(ctx context.Context, id string, ok bool, result string, at time.Time) error
-	UpdateHaNodeSettings(ctx context.Context, id, endpoint string, draining bool) error
+	UpdateHaNodeSettings(ctx context.Context, id, endpoint, tlsHost string, draining bool) error
 	DeleteHaNode(ctx context.Context, id string) error
 	GetHaJoinTokens(ctx context.Context) ([]domain.HaJoinToken, error)
 	SaveHaJoinToken(ctx context.Context, token *domain.HaJoinToken) error
@@ -378,6 +378,7 @@ type StatusNode struct {
 	domain.HaNode
 	// EffectiveEndpoint is Endpoint, else PublicIp:<port of the first server interface>; read-only.
 	EffectiveEndpoint string
+	EffectiveTlsHost  string // TlsHost, else the name in Endpoint; "" = no tls transport; read-only
 }
 
 func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
@@ -410,7 +411,7 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 	}
 	statusNodes := make([]StatusNode, len(nodes))
 	for i, n := range nodes {
-		statusNodes[i] = StatusNode{HaNode: n, EffectiveEndpoint: n.Endpoint}
+		statusNodes[i] = StatusNode{HaNode: n, EffectiveEndpoint: n.Endpoint, EffectiveTlsHost: n.EffectiveTlsHost()}
 		if port != 0 {
 			statusNodes[i].EffectiveEndpoint = n.EffectiveEndpoint(port)
 		}
@@ -418,18 +419,27 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 	return &Status{State: *state, Nodes: statusNodes, Tokens: tokens, ConnectedPeers: connected}, nil
 }
 
-// SetNode sets the endpoint ("" = PublicIp:<port>) and the draining flag of a node.
-func (m *Manager) SetNode(ctx context.Context, nodeId, endpoint string, draining bool, actor string) error {
+// SetNode sets the endpoint ("" = PublicIp:<port>), the TLS host name ("" = the endpoint's, nil = unchanged) and the
+// draining flag of a node.
+func (m *Manager) SetNode(ctx context.Context, nodeId, endpoint string, tlsHost *string, draining bool, actor string,
+) error {
 	if endpoint != "" {
 		host, port, err := net.SplitHostPort(endpoint)
 		if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p < 1 || p > 65535 {
 			return fmt.Errorf("%w: endpoint must be host:port, got %q", domain.ErrInvalidData, endpoint)
 		}
 	}
-	if _, err := m.repo.GetHaNode(ctx, nodeId); err != nil {
+	if tlsHost != nil && *tlsHost != "" && !domain.IsDnsName(*tlsHost) {
+		return fmt.Errorf("%w: the TLS host must be a lower-case DNS name, got %q", domain.ErrInvalidData, *tlsHost)
+	}
+	node, err := m.repo.GetHaNode(ctx, nodeId)
+	if err != nil {
 		return fmt.Errorf("node %s: %w", nodeId, err)
 	}
-	if err := m.repo.UpdateHaNodeSettings(ctx, nodeId, endpoint, draining); err != nil {
+	if tlsHost == nil {
+		tlsHost = &node.TlsHost
+	}
+	if err := m.repo.UpdateHaNodeSettings(ctx, nodeId, endpoint, *tlsHost, draining); err != nil {
 		return err
 	}
 	_ = m.repo.SaveAuditEntry(ctx, &domain.AuditEntry{
@@ -437,7 +447,7 @@ func (m *Manager) SetNode(ctx context.Context, nodeId, endpoint string, draining
 		ContextUser: actor,
 		Severity:    domain.AuditSeverityLevelHigh,
 		Origin:      "ha",
-		Message:     fmt.Sprintf("HA: node %s endpoint %q, draining %v", nodeId, endpoint, draining),
+		Message:     fmt.Sprintf("HA: node %s endpoint %q, TLS host %q, draining %v", nodeId, endpoint, *tlsHost, draining),
 	})
 	return nil
 }

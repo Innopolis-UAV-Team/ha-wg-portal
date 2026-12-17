@@ -84,7 +84,7 @@ type Interface struct {
 	// PeerDefPostDown specifies the default action that is executed after the device is down for a new peer.
 	PeerDefPostDown string `json:"PeerDefPostDown"`
 
-	// Transports are the listeners against DPI every HA node runs for this interface: at most one, AmneziaWG ("awg"). Port 0 picks a free one. Omit it on update to preserve the current setting.
+	// Transports are the listeners against DPI every HA node runs for this interface: at most one AmneziaWG ("awg"; Port 0 picks a free one) and one WebSocket over TLS ("tls"; without a Path it gets a new secret one). Omit it on update to preserve the current setting.
 	Transports *[]clientapi.Transport `json:"Transports,omitempty"`
 
 	// Calculated values

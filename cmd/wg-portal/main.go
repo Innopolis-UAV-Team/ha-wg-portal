@@ -129,7 +129,7 @@ func main() {
 	routingManager := routing.NewManager(cfg, eventBus, database, wireGuardManager, policyroute.NewController(cfg))
 	wireGuardManager.SetPeerValidator(routingManager.ValidatePeer)
 
-	transportManager := transport.NewManager(database)
+	transportManager := transport.NewManager(database, cfg.Ha.NodeId, cfg.Ha.DataDir)
 
 	haManager := ha.NewManager(cfg, database, wireGuardManager)
 	haManager.StartBackgroundJobs(ctx)

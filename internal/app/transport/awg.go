@@ -10,8 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/time/rate"
-
 	"github.com/h44z/wg-portal/internal/awg"
 	"github.com/h44z/wg-portal/pkg/clientapi"
 )
@@ -39,11 +37,10 @@ type awgListener struct {
 	wgPort  int
 	conn    *net.UDPConn
 
-	mu       sync.Mutex
-	closed   bool
-	flows    map[netip.AddrPort]*awgFlow
-	perIp    map[netip.Prefix]int
-	limiters map[netip.Prefix]*rate.Limiter // reader goroutine only
+	mu     sync.Mutex
+	closed bool
+	flows  map[netip.AddrPort]*awgFlow
+	perIp  map[netip.Prefix]int
 }
 
 type awgFlow struct {
@@ -60,7 +57,7 @@ func listenAwg(m *Manager, p *awg.Profile, mac1 awg.Mac1, port, wgPort int) (*aw
 		return nil, err
 	}
 	l := &awgListener{m: m, profile: p, mac1: mac1, wgPort: wgPort, conn: conn,
-		flows: map[netip.AddrPort]*awgFlow{}, perIp: map[netip.Prefix]int{}, limiters: map[netip.Prefix]*rate.Limiter{}}
+		flows: map[netip.AddrPort]*awgFlow{}, perIp: map[netip.Prefix]int{}}
 	go l.read()
 	return l, nil
 }
@@ -79,7 +76,7 @@ func (l *awgListener) read() {
 	buf := make([]byte, awg.BufferSize)
 	awg.ReadLoop(l.conn, buf, func(n int, from netip.AddrPort) {
 		msg, t := l.profile.Decode(buf[:n])
-		if t == 0 || t == awg.TypeInitiation && (!l.mac1.Verify(msg) || !l.allow(from.Addr())) {
+		if t == 0 || t == awg.TypeInitiation && (!l.mac1.Verify(msg) || !l.m.allow(from.Addr())) {
 			return
 		}
 		f := l.flow(from, t == awg.TypeInitiation)
@@ -89,29 +86,6 @@ func (l *awgListener) read() {
 		f.last.Store(time.Now().UnixNano())
 		_, _ = f.wg.Write(msg) // lost, as any datagram can be
 	})
-}
-
-// source is what the limits count: an IPv4 address or an IPv6 /64, as the kernel does.
-func source(ip netip.Addr) netip.Prefix {
-	bits := 32
-	if ip.Is6() {
-		bits = 64
-	}
-	p, _ := ip.WithZone("").Prefix(bits)
-	return p
-}
-
-func (l *awgListener) allow(ip netip.Addr) bool {
-	src := source(ip)
-	lim, ok := l.limiters[src]
-	if !ok {
-		if len(l.limiters) >= maxLimiters { // only spoofed addresses get here, and those defeat the limit anyway
-			clear(l.limiters)
-		}
-		lim = rate.NewLimiter(handshakeRate, handshakeBurst)
-		l.limiters[src] = lim
-	}
-	return lim.Allow()
 }
 
 // flow returns the client's flow; with create it starts a missing one, unless a cap is reached. A full table gives up a

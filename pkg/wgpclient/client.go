@@ -225,7 +225,7 @@ func (c *client) connect(addr netip.AddrPort) {
 		slog.Warn("the jumpers do not offer this transport, using plain WireGuard", "transport", s)
 	}
 	var err error
-	if c.endpoint, c.proc, err = dialTransport(c.via, addr); err != nil {
+	if c.endpoint, c.proc, err = dialTransport(c.via, addr, c.jumper.TlsHost); err != nil {
 		slog.Error("cannot start the transport", "transport", c.via.Kind, "jumper", addr, "error", err)
 		if err := c.tun.Remove(); err != nil { // it may still run over plain WireGuard, which the user wants to hide
 			slog.Error("cannot remove "+tunnelName, "error", err)

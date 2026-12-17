@@ -21,7 +21,7 @@ import (
 type HaService interface {
 	Register(ctx context.Context, token string, req ha.RegisterRequest) (*ha.RegisterResponse, error)
 	GetStatus(ctx context.Context) (*ha.Status, error)
-	SetNode(ctx context.Context, nodeId, endpoint string, draining bool, actor string) error
+	SetNode(ctx context.Context, nodeId, endpoint string, tlsHost *string, draining bool, actor string) error
 	CreateJoinToken(ctx context.Context, validFor time.Duration, uses int) (string, error)
 }
 
@@ -77,16 +77,18 @@ func (e HaEndpoint) handleStatusGet() http.HandlerFunc {
 
 type haNodeRequest struct {
 	Endpoint string `json:"Endpoint"` // host:port for plain clients' configs, "" = PublicIp:port
-	Draining bool   `json:"Draining"` // keeps serving, managed clients move away and pick it last
+	// TlsHost is the DNS name of the node's tls transport, "" = the name in Endpoint; omitted = unchanged
+	TlsHost  *string `json:"TlsHost,omitempty"`
+	Draining bool    `json:"Draining"` // keeps serving, managed clients move away and pick it last
 }
 
-// handleNodePut sets the endpoint and the draining flag of a node.
+// handleNodePut sets the endpoint, the TLS host name and the draining flag of a node.
 //
 // @ID ha_handleNodePut
 // @Tags HA
-// @Summary Set a node's endpoint and draining flag.
+// @Summary Set a node's endpoint, TLS host name and draining flag.
 // @Param id path string true "The node id"
-// @Param request body haNodeRequest true "Endpoint and Draining"
+// @Param request body haNodeRequest true "Endpoint, TlsHost and Draining"
 // @Success 204 "No content"
 // @Router /ha/nodes/{id} [put]
 // @Security BasicAuth
@@ -98,7 +100,7 @@ func (e HaEndpoint) handleNodePut() http.HandlerFunc {
 			return
 		}
 		actor := string(domain.GetUserInfo(r.Context()).Id)
-		err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.Draining, actor)
+		err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.TlsHost, req.Draining, actor)
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
 			respond.JSON(w, http.StatusNotFound, models.Error{Code: http.StatusNotFound, Message: err.Error()})

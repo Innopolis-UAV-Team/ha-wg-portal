@@ -228,7 +228,7 @@
                 "tags": [
                     "HA"
                 ],
-                "summary": "Set a node's endpoint and draining flag.",
+                "summary": "Set a node's endpoint, TLS host name and draining flag.",
                 "operationId": "ha_handleNodePut",
                 "parameters": [
                     {
@@ -239,7 +239,7 @@
                         "required": true
                     },
                     {
-                        "description": "Endpoint and Draining",
+                        "description": "Endpoint, TlsHost and Draining",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -1882,6 +1882,10 @@
                 "Port": {
                     "description": "the port clients connect to",
                     "type": "integer"
+                },
+                "TlsHost": {
+                    "description": "the DNS name of its tls transport, \"\" = it has none",
+                    "type": "string"
                 }
             }
         },
@@ -2133,6 +2137,10 @@
                     "description": "EffectiveEndpoint is Endpoint, else PublicIp:\u003cport of the first server interface\u003e; read-only.",
                     "type": "string"
                 },
+                "EffectiveTlsHost": {
+                    "description": "TlsHost, else the name in Endpoint; \"\" = no tls transport; read-only",
+                    "type": "string"
+                },
                 "Endpoint": {
                     "description": "host:port for plain clients' configs, set by the admin; \"\" = PublicIp:\u003cport\u003e",
                     "type": "string"
@@ -2171,6 +2179,10 @@
                 "RegisteredAt": {
                     "type": "string"
                 },
+                "TlsHost": {
+                    "description": "DNS name of the tls transport, set by the admin; \"\" = the name in Endpoint, if it is one",
+                    "type": "string"
+                },
                 "Version": {
                     "description": "wg-portal version, written with the heartbeat (empty: too old for exits over wgx)",
                     "type": "string"
@@ -2197,6 +2209,10 @@
                 },
                 "Endpoint": {
                     "description": "host:port for plain clients' configs, \"\" = PublicIp:port",
+                    "type": "string"
+                },
+                "TlsHost": {
+                    "description": "TlsHost is the DNS name of the node's tls transport, \"\" = the name in Endpoint; omitted = unchanged",
                     "type": "string"
                 }
             }
@@ -2500,7 +2516,7 @@
                     "readOnly": true
                 },
                 "Transports": {
-                    "description": "Transports are the listeners against DPI every HA node runs for this interface: at most one, AmneziaWG (\"awg\"). Port 0 picks a free one. Omit it on update to preserve the current setting.",
+                    "description": "Transports are the listeners against DPI every HA node runs for this interface: at most one AmneziaWG (\"awg\"; Port 0 picks a free one) and one WebSocket over TLS (\"tls\"; without a Path it gets a new secret one). Omit it on update to preserve the current setting.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/clientapi.Transport"

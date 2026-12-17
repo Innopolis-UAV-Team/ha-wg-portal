@@ -438,6 +438,10 @@
         "port": "Port on every node",
         "button-generate": "Generate a new profile"
       },
+      "tls": {
+        "label": "WebSocket over TLS",
+        "description": "Every node also accepts connections on TCP port 443, for networks that block UDP. To everyone else it is a web site with cat pictures. Each node needs a TLS host name on the High Availability page. Turning it off and on again makes a new secret path."
+      },
       "header-peer-hooks": "Hooks",
       "header-state": "State",
       "identifier": {

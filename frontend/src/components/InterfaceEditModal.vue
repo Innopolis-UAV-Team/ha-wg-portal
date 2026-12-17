@@ -174,18 +174,29 @@ watch(() => props.visible, async (newValue, oldValue) => {
     }
 )
 
-// AmneziaWG, the one transport so far (docs/design/transports.md): its profile as the lines of an AmneziaWG config
+// the transports (docs/design/transports.md), at most one of each kind
+const transport = (kind) => formData.value.Transports?.find(tr => tr.Kind === kind)
+const setTransport = (kind, tr) => {
+  formData.value.Transports = (formData.value.Transports || []).filter(o => o.Kind !== kind).concat(tr || [])
+}
+
+// the AmneziaWG profile as the lines of an AmneziaWG config
 const awgProfile = computed({
-  get: () => Object.entries(formData.value.Transports?.[0]?.Awg || {}).map(([k, v]) => `${k} = ${v}`).join("\n"),
+  get: () => Object.entries(transport("awg")?.Awg || {}).map(([k, v]) => `${k} = ${v}`).join("\n"),
   set: (text) => {
     const lines = text.split("\n").map(l => l.trim()).filter(l => l !== "")
-    const port = formData.value.Transports?.[0]?.Port || 0 // 0: the server picks a free one
-    formData.value.Transports = lines.length === 0 ? [] : [{Kind: "awg", Port: port,
+    const port = transport("awg")?.Port || 0 // 0: the server picks a free one
+    setTransport("awg", lines.length === 0 ? null : {Kind: "awg", Port: port,
       Awg: Object.fromEntries(lines.map(l => {
         const i = l.indexOf("=") // the first one, base64 ends in "="
         return i < 0 ? [l, ""] : [l.slice(0, i).trim(), l.slice(i + 1).trim()]
-      }))}]
+      }))})
   },
+})
+
+const tlsEnabled = computed({
+  get: () => !!transport("tls"),
+  set: (on) => setTransport("tls", on ? {Kind: "tls"} : null), // the server adds the port and a new secret path
 })
 
 function generateAwgProfile() {
@@ -537,9 +548,14 @@ async function del() {
               <label class="form-label mt-2" for="awgProfile">{{ $t('modals.interface-edit.awg.label') }}</label>
               <textarea id="awgProfile" v-model.lazy="awgProfile" aria-describedby="awgProfileHelp" class="form-control font-monospace" rows="8"></textarea>
               <small id="awgProfileHelp" class="form-text text-muted">{{ $t('modals.interface-edit.awg.description') }}</small>
-              <div v-if="formData.Transports?.[0]?.Port"><small class="text-muted">{{ $t('modals.interface-edit.awg.port') }}: UDP {{ formData.Transports[0].Port }}</small></div>
+              <div v-if="transport('awg')?.Port"><small class="text-muted">{{ $t('modals.interface-edit.awg.port') }}: UDP {{ transport('awg').Port }}</small></div>
               <button class="btn btn-secondary btn-sm mt-2" type="button" @click.prevent="generateAwgProfile">{{ $t('modals.interface-edit.awg.button-generate') }}</button>
             </div>
+            <div class="form-check form-switch mt-4">
+              <input id="tlsEnabled" v-model="tlsEnabled" aria-describedby="tlsEnabledHelp" class="form-check-input" type="checkbox">
+              <label class="form-check-label" for="tlsEnabled">{{ $t('modals.interface-edit.tls.label') }}</label>
+            </div>
+            <small id="tlsEnabledHelp" class="form-text text-muted">{{ $t('modals.interface-edit.tls.description') }}</small>
           </fieldset>
           <fieldset v-if="isHookSupported">
             <legend class="mt-4">{{ $t('modals.interface-edit.header-hooks') }}</legend>

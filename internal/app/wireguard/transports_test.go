@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,7 +19,7 @@ func TestValidateTransports(t *testing.T) {
 	profile := map[string]string{"S1": "20", "S2": "20", "S3": "20", "S4": "20",
 		"HeaderProtectionKey": base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))}
 	other := domain.Interface{Identifier: "wg1", ListenPort: 51802,
-		Transports: []clientapi.Transport{{Kind: "awg", Port: 51801}}}
+		Transports: []clientapi.Transport{{Kind: "awg", Port: 51801}, {Kind: "tls", Port: 443, Path: "/" + strings.Repeat("x", 22)}}}
 	cfg := &config.Config{}
 	cfg.Ha.Role = config.HaRoleOrchestrator
 	db := &mockDB{interfaces: []domain.Interface{other}}
@@ -50,7 +51,9 @@ func TestValidateTransports(t *testing.T) {
 		"only server":           iface(func(i *domain.Interface) { i.Type = domain.InterfaceTypeClient }),
 		"a free port":           iface(func(i *domain.Interface) { i.Transports[0].Port = 51801 }),
 		"in 51801-51809":        iface(func(i *domain.Interface) { i.Transports[0].Port = 443 }),
-		"the only transport is": iface(func(i *domain.Interface) { i.Transports[0].Kind = "tls" }),
+		"unknown transport":     iface(func(i *domain.Interface) { i.Transports[0].Kind = "quic" }),
+		"two \"awg\"":           iface(func(i *domain.Interface) { i.Transports = append(i.Transports, i.Transports[0]) }),
+		"has no path":           iface(func(i *domain.Interface) { i.Transports[0].Path = "/x" }),
 		"AmneziaWG profile": iface(func(i *domain.Interface) {
 			i.Transports[0].Awg = maps.Clone(profile)
 			i.Transports[0].Awg["S4"] = "4"
@@ -61,6 +64,23 @@ func TestValidateTransports(t *testing.T) {
 		assert.ErrorIs(t, err, domain.ErrInvalidData)
 	}
 	assert.ErrorContains(t, m.validateTransports(ctx, iface(nil), []domain.Peer{peer(1420)}), "peer phone: MTU 1420")
+
+	both := iface(func(i *domain.Interface) { i.Transports = append(i.Transports, clientapi.Transport{Kind: "tls"}) })
+	require.NoError(t, m.validateTransports(ctx, both, nil))
+	tls := both.Transports[1]
+	assert.Equal(t, 443, tls.Port)
+	assert.Regexp(t, tlsPath, tls.Path, "a new random path")
+	require.NoError(t, m.validateTransports(ctx, both, nil))
+	assert.Equal(t, tls, both.Transports[1], "saving again keeps the path")
+	for _, bad := range []clientapi.Transport{{Path: "/short"}, {Path: other.Transports[1].Path}, {Port: 8443}, {Awg: profile},
+		{Path: "/" + strings.Repeat("x", 25) + "\n# wgp-"}} {
+		bad.Kind = "tls"
+		err := m.validateTransports(ctx, iface(func(i *domain.Interface) {
+			i.Mtu, i.Transports = 1420, []clientapi.Transport{bad} // tls alone does not limit the MTU
+		}), nil)
+		assert.ErrorContains(t, err, "WebSocket over TLS needs", bad)
+		assert.ErrorIs(t, err, domain.ErrInvalidData)
+	}
 
 	// a peer saved later must fit too
 	db.iface = ok

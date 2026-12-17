@@ -78,7 +78,8 @@ users ─udp─> a.vpn.example.com ──> NODE A    b.vpn ──> NODE B    c.v
 - The WireGuard listen ports of all server interfaces open on the nodes, for users and the health probes, and the
   UDP ranges `51901-51963` (exits) and `51701-51763` (mesh), which the node compose publishes. The mesh range
   must be reachable between the nodes' public IPs. With [AmneziaWG](#networks-that-block-wireguard) also
-  `51801-51809/udp`, for users. Port `443/tcp` must be unused on the nodes: it is reserved for a later transport.
+  `51801-51809/udp`, and with [WebSocket over TLS](#networks-that-block-udp) `443/tcp`, for users. Port `443/tcp` must be
+  unused on the nodes in any case: the node compose publishes it.
 - Galera ports open between all parties: `4567/tcp+udp`, `4568/tcp` and `4444/tcp`. The traffic is
   authenticated and encrypted with certificates from the cluster CA.
 - One static DNS record per node (for example `a.vpn.example.com` → node A's public IP), created once by hand at
@@ -302,7 +303,7 @@ nodes and exits, and two drop-downs, usable before connecting too: *Connect over
 | `innoaccess-cli import [--coordinator <url>] <file>` | store a config under its file name, replacing a tunnel of that name (its transport is kept); `--coordinator` as on Linux |
 | `innoaccess-cli connect [<tunnel>]`, `disconnect`, `remove <tunnel>` | connected or not is kept over a reboot |
 | `innoaccess-cli exits [<tunnel>]`, `exit-set <exit\|none\|default> [<tunnel>]` | as on Linux, at once |
-| `innoaccess-cli transport-set <plain\|awg> [<tunnel>]` | see *Networks that block WireGuard* |
+| `innoaccess-cli transport-set <plain\|awg\|tls> [<tunnel>]` | see *Networks that block WireGuard* and *Networks that block UDP* |
 | `innoaccess-cli log [-f]` | the log, with the lines of the table above |
 
 Without `<tunnel>` they take the connected tunnel, or the only one.
@@ -341,6 +342,33 @@ packets padded and masked. Plain WireGuard keeps working next to it.
   3 Gbit/s for plain WireGuard.
 - AmneziaWG connections go through the `wg-portal` container, so restarting it interrupts them for some seconds. Plain
   WireGuard is not affected.
+
+### Networks that block UDP
+
+Some networks let only web traffic through. For those, the nodes can carry the tunnel in a WebSocket over TLS on TCP port
+443. To the network it looks like Chrome visiting a web site, and whoever opens the node's address in a browser sees one:
+a page with cat photos. Only managed clients can use it. It is the slowest way in (TCP inside TCP, worse on lossy links),
+so try AmneziaWG first.
+
+1. Give every node a DNS name that points to its public IP. The name is visible to the network, and every name with a
+   public certificate is listed in public logs: choose one that fits a web site, without "vpn" in it.
+2. UI → High Availability → *TLS host*, per node. If the node's endpoint already has a name, that one is used.
+3. UI → edit the server interface → *Against blocking* → *WebSocket over TLS*, then save.
+4. Open `https://<TLS host>/` for each node: the cats mean that it works.
+
+- **Certificates** come from Let's Encrypt by themselves, with the first connection (some seconds) and before they
+  expire; turning this on accepts its terms of service. Let's Encrypt must reach the node on port 443. To use another
+  certificate, put `cert.pem` (with the chain) and `key.pem` into `./data/ha/tls/` on the node; a renewed file is used at
+  once. Clients must trust its CA.
+- **Managed clients** choose it with `transport-set tls`, or *Connect over* → *HTTPS* in InnoAccess. As with AmneziaWG,
+  download the config again for users who may not reach the coordinator.
+- **Your own web site:** put it into `./data/ha/www/` on the node (with an `index.html`, and a `404.html` if you like) and
+  restart `wg-portal` there. Recommended: the built-in page is the same on every installation, so it can be recognised.
+- **Speed** in our lab, one client through two nodes to another client: about 470 Mbit/s down and 270 up, AmneziaWG 410
+  and 360, plain WireGuard 1260 and 940. The lab loses no packets; a bad network hurts TLS much more than the others.
+- **The secret path** decides who reaches WireGuard. Turning the setting off, saving, and turning it on again makes a new
+  one; managed clients get it with their next poll.
+- If a node's log says `no TLS certificate from Let's Encrypt`, check the name's DNS record and port 443.
 
 ### Client API
 
@@ -414,6 +442,7 @@ that database's own tools.
 | Task | How |
 |------|-----|
 | Set a node's endpoint | UI → High Availability → pen icon, or `PUT /api/v1/ha/nodes/{nodeId}` with `{"Endpoint": "b.vpn.example.com:51820", "Draining": false}` (`""` = public IP and client port) |
+| Set a node's TLS host | UI → High Availability → *TLS host*, or `"TlsHost": "www.example.com"` on the same endpoint (omitted = unchanged), see [Networks that block UDP](#networks-that-block-udp) |
 | Decommission a node | **Drain**, wait until its clients moved, then **Remove** (only a draining node can be removed). The API takes `{"Draining": true}` on the same endpoint. |
 | Route clients through an exit | UI → Routing, see [Exit nodes and routing policy](routing-policy.md). Exits run `wgp-client`; their egress IP is the source address of their poll. |
 | Upgrade | One party at a time: orchestrator first, then the nodes. Never restart all parties at once. |

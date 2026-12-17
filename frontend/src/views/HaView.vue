@@ -42,6 +42,11 @@ const editEndpoint = (node) => {
       node.Endpoint)
   if (endpoint !== null) setNode(node, `Endpoint of ${node.NodeId} saved`, {Endpoint: endpoint.trim()})
 }
+const editTlsHost = (node) => {
+  const host = window.prompt(`DNS name of ${node.NodeId} for WebSocket over TLS, empty for the one in its endpoint. ` +
+      `It must point to ${node.PublicIp}, and is visible to the network: no "vpn" in it.`, node.TlsHost)
+  if (host !== null) setNode(node, `TLS host of ${node.NodeId} saved`, {TlsHost: host.trim()})
+}
 const toggleDrain = (node) => setNode(node, node.Draining ? `${node.NodeId} serves again` : `${node.NodeId} is draining`,
     {Draining: !node.Draining})
 const removeNode = (node) => run(`Removed ${node.NodeId}`,
@@ -94,6 +99,7 @@ onUnmounted(() => clearInterval(timer))
           <th scope="col">Node</th>
           <th scope="col">Public IP</th>
           <th scope="col" title="What plain clients' configs can use; the public IP and client port unless set">Endpoint</th>
+          <th scope="col" title="DNS name for the WebSocket over TLS transport; the one in the endpoint unless set">TLS host</th>
           <th scope="col">Probe</th>
           <th scope="col">Heartbeat</th>
           <th scope="col" class="text-center" title="Clients with a recent handshake on this node's kernel">Connected</th>
@@ -113,6 +119,15 @@ onUnmounted(() => clearInterval(timer))
             <span v-if="!node.Endpoint" class="text-muted small ms-1" title="Not set: the public IP and client port">auto</span>
             <button class="btn btn-sm btn-link" :disabled="busy" @click="editEndpoint(node)"
                     :aria-label="`Edit the endpoint of ${node.NodeId}`" title="Edit endpoint">
+              <i class="fa-solid fa-pen"></i>
+            </button>
+          </td>
+          <td>
+            <code v-if="node.EffectiveTlsHost">{{ node.EffectiveTlsHost }}</code>
+            <span v-else class="text-muted small">none</span>
+            <span v-if="node.EffectiveTlsHost && !node.TlsHost" class="text-muted small ms-1" title="Not set: the name in the endpoint">auto</span>
+            <button class="btn btn-sm btn-link" :disabled="busy" @click="editTlsHost(node)"
+                    :aria-label="`Edit the TLS host of ${node.NodeId}`" title="Edit TLS host">
               <i class="fa-solid fa-pen"></i>
             </button>
           </td>

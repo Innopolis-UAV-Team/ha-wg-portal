@@ -2,6 +2,7 @@ package domain
 
 import (
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"time"
@@ -23,6 +24,7 @@ type HaNode struct {
 	MeshPublicKey    string // of <ha.data_dir>/mesh.key, written with the heartbeat: the peer key of its wgm links
 	Endpoint         string // host:port for plain clients' configs, set by the admin; "" = PublicIp:<port>
 	Draining         bool   // keeps serving, but managed clients move away and pick it last (decommissioning)
+	TlsHost          string // DNS name of the tls transport, set by the admin; "" = the name in Endpoint, if it is one
 }
 
 // EffectiveEndpoint returns Endpoint, or PublicIp:port when the admin set none.
@@ -32,6 +34,22 @@ func (n HaNode) EffectiveEndpoint(port int) string {
 	}
 	return net.JoinHostPort(n.PublicIp, strconv.Itoa(port))
 }
+
+// EffectiveTlsHost returns TlsHost, or the host of Endpoint if that is a DNS name, else "".
+func (n HaNode) EffectiveTlsHost() string {
+	if n.TlsHost != "" {
+		return n.TlsHost
+	}
+	if host, _, err := net.SplitHostPort(n.Endpoint); err == nil && IsDnsName(host) {
+		return host
+	}
+	return ""
+}
+
+var dnsName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$`) // no IP: those end in a digit group
+
+// IsDnsName reports whether s is a full lower-case DNS name, such as www.example.com.
+func IsDnsName(s string) bool { return len(s) <= 253 && dnsName.MatchString(s) }
 
 // StatsLeader returns the lowest node id among the nodes with a heartbeat younger than timeout, "" if none. It
 // writes the statistics of peers located nowhere and the interface statuses.

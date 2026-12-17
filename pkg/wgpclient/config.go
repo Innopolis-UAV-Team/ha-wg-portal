@@ -80,7 +80,11 @@ func ParseConfig(r io.Reader) (*Config, error) {
 				if err != nil {
 					return nil, fmt.Errorf("wgp-jumper %q: %w", v, err)
 				}
-				c.Jumpers = append(c.Jumpers, clientapi.Jumper{NodeId: f[0], Ip: ap.Addr().String(), Port: int(ap.Port())})
+				j := clientapi.Jumper{NodeId: f[0], Ip: ap.Addr().String(), Port: int(ap.Port())}
+				if len(f) > 2 && f[2] != "-" {
+					j.TlsHost = f[2]
+				}
+				c.Jumpers = append(c.Jumpers, j)
 			case "jumper-ip":
 				c.JumperIp = v
 			case "transport":

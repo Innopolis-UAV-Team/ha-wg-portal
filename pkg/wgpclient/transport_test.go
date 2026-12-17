@@ -90,6 +90,26 @@ func TestTransportThatCannotConnect(t *testing.T) {
 	l.c.stop()
 }
 
+// TestTls: the processor dials nothing for a jumper without a TLS name, which counts as a failed jumper.
+func TestTls(t *testing.T) {
+	l := newLab(t, false)
+	defer l.c.stop()
+	l.c.strategy = func() string { return clientapi.TransportTls }
+	resp := pollResp()
+	resp.Transports = []clientapi.Transport{{Kind: clientapi.TransportTls, Port: 443, Path: "/secret"}}
+	for i := range resp.Jumpers {
+		if resp.Jumpers[i].NodeId == "node-b" {
+			resp.Jumpers[i].TlsHost = "www.example.com"
+		}
+	}
+	l.c.update(resp)
+	assert.Empty(t, l.tun.applies, "never plain WireGuard instead")
+	l.tick(failThreshold)
+	assert.Equal(t, "node-b", l.c.jumper.NodeId)
+	assert.True(t, isLocal(l.tun.last().spec.Endpoint))
+	assert.False(t, covers(l.tun.last().spec.AllowedIps, "192.168.77.12"), "the jumper stays outside of the tunnel")
+}
+
 const plainConf = `[Interface]
 PrivateKey = cHJpdmF0ZXByaXZhdGVwcml2YXRlcHJpdmF0ZTAwMDA=
 Address = 10.11.12.5/32
@@ -102,13 +122,14 @@ AllowedIPs = 0.0.0.0/0
 
 // TestBootstrap: before any answer the client uses the transports and jumpers of its config.
 func TestBootstrap(t *testing.T) {
-	raw := "# wgp-jumper = node-a 192.168.77.11:51820 -\n# wgp-jumper = node-b 192.168.77.12:51820 -\n" +
+	raw := "# wgp-jumper = node-a 192.168.77.11:51820 www.example.com\n# wgp-jumper = node-b 192.168.77.12:51820 -\n" +
 		"# wgp-transport = " + awgTransport.String() + "\n# wgp-transport = tls 443 /secret\n# wgp-strategy = awg\n" +
 		strings.Replace(plainConf, "vpn.example.com", "192.168.77.12", 1)
 	cfg, err := ParseConfig(strings.NewReader(raw))
 	require.NoError(t, err)
 	assert.Equal(t, awgTransport, cfg.Transports[0])
 	assert.Equal(t, "/secret", cfg.Transports[1].Path)
+	assert.Equal(t, []string{"www.example.com", ""}, []string{cfg.Jumpers[0].TlsHost, cfg.Jumpers[1].TlsHost})
 
 	l := newLab(t, true)
 	l.c = newClient(cfg, l.tun, true)
@@ -181,5 +202,5 @@ func TestWriteStrategy(t *testing.T) {
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "# wgp-strategy = plain\n"+plainConf, string(raw))
-	assert.ErrorContains(t, WriteStrategy(path, "tls"), "unknown transport")
+	assert.ErrorContains(t, WriteStrategy(path, "quic"), "unknown transport")
 }

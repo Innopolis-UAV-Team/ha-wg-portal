@@ -33,7 +33,7 @@ services:
       - "51701-51763:51701-51763/udp" # mesh between nodes: 51700 + mesh index
       - "51801-51809:51801-51809/udp" # transports against DPI, one port per interface (docs/design/transports.md)
       - "51901-51963:51901-51963/udp" # exits (wgx): 51900 + slot
-      - "443:443/tcp" # reserved for the TLS transport
+      - "443:443/tcp" # the TLS transport, and the web site it hides behind
       - "4567:4567/tcp" # Galera, reachable from all members
       - "4567:4567/udp"
       - "4568:4568/tcp"

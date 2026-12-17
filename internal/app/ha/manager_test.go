@@ -127,7 +127,7 @@ func TestRegister(t *testing.T) {
 	}
 
 	// re-registering a known node id (reinstall) only updates its IP and registration time
-	if err := m.SetNode(ctx, "node-a", "a.vpn.example.com:51820", true, "test"); err != nil {
+	if err := m.SetNode(ctx, "node-a", "a.vpn.example.com:51820", nil, true, "test"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.AllocateHaNodeMeshIndex(ctx, "node-a"); err != nil {
@@ -281,17 +281,32 @@ func TestSetNodeAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"a.vpn.example.com", ":51820", "a.vpn.example.com:0", "a.vpn.example.com:x"} {
-		if err := m.SetNode(ctx, "a", bad, false, "test"); !errors.Is(err, domain.ErrInvalidData) {
+		if err := m.SetNode(ctx, "a", bad, nil, false, "test"); !errors.Is(err, domain.ErrInvalidData) {
 			t.Fatalf("%q: got %v", bad, err)
 		}
 	}
-	if err := m.SetNode(ctx, "x", "", true, "test"); !errors.Is(err, domain.ErrNotFound) {
+	ip, name, auto := "203.0.113.1", "www.example.com", ""
+	if err := m.SetNode(ctx, "a", "", &ip, false, "test"); !errors.Is(err, domain.ErrInvalidData) {
+		t.Fatalf("an IP as TLS host: got %v", err)
+	}
+	for _, c := range []struct {
+		tlsHost *string
+		want    string
+	}{{&name, name}, {nil, name}, {&auto, "a.vpn.example.com"}} { // nil = an API client that does not know the field
+		if err := m.SetNode(ctx, "a", "a.vpn.example.com:51820", c.tlsHost, false, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := repo.GetHaNode(ctx, "a"); err != nil || n.EffectiveTlsHost() != c.want {
+			t.Fatalf("want TLS host %q, got %+v %v", c.want, n, err)
+		}
+	}
+	if err := m.SetNode(ctx, "x", "", nil, true, "test"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("unknown node: got %v", err)
 	}
 	if err := m.RemoveNode(ctx, "a"); !errors.Is(err, domain.ErrInvalidData) {
 		t.Fatalf("removing a serving node must fail, got %v", err)
 	}
-	if err := m.SetNode(ctx, "a", "a.vpn.example.com:51820", true, "test"); err != nil {
+	if err := m.SetNode(ctx, "a", "a.vpn.example.com:51820", nil, true, "test"); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.TouchHaNodeHeartbeat(ctx, "a", time.Now(), "v", "key"); err != nil {
@@ -314,7 +329,7 @@ func TestSetNodeAndRemove(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetNode(ctx, "a", "", true, "test"); err != nil {
+	if err := m.SetNode(ctx, "a", "", nil, true, "test"); err != nil {
 		t.Fatal(err)
 	}
 	if s, err = m.GetStatus(ctx); err != nil {
