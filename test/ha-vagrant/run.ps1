@@ -49,7 +49,11 @@ function Vscp($vm, [string[]]$src, $dst) {
     & scp -q @sshOpts -i "$here\.vagrant\machines\$vm\hyperv\private_key" @src "vagrant@$($labIp[$vm]):$dst"
     if ($LASTEXITCODE) { Fail "copy to $vm failed" }
 }
-function Vwin($cmd) { (& $vagrant winrm client-win -c $cmd 2>$null) -join "`n" }
+# PowerShell Direct (run this script in pwsh): vagrant winrm fails to log in now and then after a reboot of the VM
+$winVm = @{ VMName = 'wg-ha-lab-client-win'; Credential = [pscredential]::new('vagrant', (ConvertTo-SecureString 'vagrant' -AsPlainText -Force)) }
+function Vwin($cmd) {
+    (Invoke-Command @winVm -ErrorAction SilentlyContinue -ArgumentList $cmd { param($c) Invoke-Expression $c } 2>$null) -join "`n"
+}
 function Api-Up { try { [bool](Invoke-RestMethod "$api/ha/status" -Headers $auth) } catch { $false } }
 function Node($id) { (Invoke-RestMethod "$api/ha/status" -Headers $auth).Nodes | Where-Object NodeId -eq $id }
 function Resolve-Lab($name) { (Resolve-DnsName $name -Server 192.168.77.53 -DnsOnly -NoHostsFile -Type A).IPAddress -join ',' }
@@ -301,8 +305,11 @@ Log 'ALL JUMPERS ACTIVE: both nodes serve, no promotion; the linux client uses t
 # a repeated run starts from a clean state: no block, client-linux on vpn.lab.test
 # raw PREROUTING: Docker DNATs the published port to the node's container, so INPUT never sees the traffic
 $unblock = 'while sudo iptables -t raw -D PREROUTING -p udp --dport 51820 -j DROP 2>/dev/null; do :; done'
+# blocks per client: plain WireGuard from one address only, so the health probes and other clients keep working
+function Block-Plain($ip) { foreach ($vm in 'node-a', 'node-b') { Vssh $vm "sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -s $ip -j DROP" | Out-Null } }
+$unblockClients = 'for ip in 101 103; do for p in 51820 51801; do while sudo iptables -t raw -D PREROUTING -p udp --dport $p -s 192.168.77.$ip -j DROP 2>/dev/null; do :; done; done; done'
 # an aborted run may have left either node blocked (the managed scenarios block whichever jumper the client uses)
-foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblock | Out-Null }
+foreach ($vm in 'node-a', 'node-b') { Vssh $vm "$unblock; $unblockClients" | Out-Null }
 if ((Vssh client-linux 'grep ^Endpoint /etc/wireguard/wg0.conf') -notmatch 'vpn\.lab\.test') { Move-Linux 'vpn.lab.test' }
 Wait-For 120 'every node healthy' { -not @((Invoke-RestMethod "$api/ha/status" -Headers $auth).Nodes | Where-Object { -not $_.LastProbeOk }) }
 Wait-For 60 'linux client egress via node-a (real NAT)' { (Egress-Linux) -eq '192.168.77.11' }
@@ -600,6 +607,44 @@ Ok 'logged: exit back, full tunnel again'
 Log 'AUTO-HEAL: wgp0 deleted under the running managed client'
 Vssh client-linux3 'sudo ip link del wgp0' | Out-Null
 Wait-For 60 'wgp0 recreated, full tunnel again' { (Egress-L3) -in $exitIps }
+
+Log 'AWG: AmneziaWG on every node; the managed client gets through with plain WireGuard blocked'
+$wg0 = Invoke-RestMethod "$api/interface/by-id/wg0" -Headers $auth
+if (-not $wg0.Transports) {
+    # padding needs room: MTU 1420 - S4 everywhere, peers first
+    foreach ($p in (Invoke-RestMethod "$api/peer/by-interface/wg0" -Headers $auth)) {
+        if ($p.Mtu.Value -eq 0 -or $p.Mtu.Value -gt 1404) {
+            $p.Mtu.Value = 1404
+            Invoke-RestMethod @put "$api/peer/by-id/$([uri]::EscapeDataString($p.Identifier))" -Body (ConvertTo-Json -InputObject $p -Depth 10) | Out-Null
+        }
+    }
+    $key = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($key)
+    $wg0.Mtu = 1404; $wg0.PeerDefMtu = 1404
+    $wg0 | Add-Member -Force Transports @(@{ Kind = 'awg'; Awg = @{ Jc = '4'; Jmin = '40'; Jmax = '200'; S1 = '30'; S2 = '40'
+                S3 = '20'; S4 = '16'; HeaderProtectionKey = [Convert]::ToBase64String($key) } })
+    $wg0 = Invoke-RestMethod @put "$api/interface/by-id/wg0" -Body (ConvertTo-Json -InputObject $wg0 -Depth 10)
+}
+$awgPort = @($wg0.Transports)[0].Port
+Block-Plain 192.168.77.103
+# a fresh config and no cache: the jumpers and the profile come from the config, as for a client behind a block
+$conf3 = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($l3Id))" -Headers $auth
+if ($conf3 -notmatch "# wgp-transport = awg $awgPort ") { Fail 'the config has no # wgp-transport line' }
+[IO.File]::WriteAllText("$here\.cache\client-linux3.wgp.conf", $conf3)
+Vscp client-linux3 "$here\.cache\client-linux3.wgp.conf" /tmp/
+$since = Since-L3
+Vssh client-linux3 ('sudo systemctl stop wgp-client; sudo rm -f /var/lib/wgp-client/state.json; ' +
+    'sudo install -m 600 /tmp/client-linux3.wgp.conf /etc/wgp-client/wgp.conf; sudo wgp-client transport-set awg; sudo systemctl start wgp-client') | Out-Null
+Wait-For 60 'plain WireGuard blocked on both nodes: full tunnel over AmneziaWG' { (Egress-L3) -in $exitIps }
+# 200s: written once a minute, and a tick is lost when the ping checker saves the same row at the same moment
+Wait-For 200 'the peer shows its real address and the transport' {
+    $s = (V0 GET '/peer/iface/d2cw/stats').Stats.$l3Id; $s.Transport -eq 'awg' -and $s.EndpointAddress -match '^192\.168\.77\.103:' }
+$j1 = if ((Log-L3 $since) -match '(?s).*using jumper (node-.)') { $Matches[1] }; $j2 = Other $j1
+Vssh $j1 "sudo iptables -t raw -I PREROUTING -p udp --dport $awgPort -s 192.168.77.103 -j DROP" | Out-Null
+Wait-For 60 "AmneziaWG blocked on ${j1}: moved to $j2, still over AmneziaWG" {
+    (Log-L3 $since) -match "FAILOVER jumper $j1 .*-> $j2" -and (Egress-L3) -in $exitIps }
+foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
+Vssh client-linux3 'sudo wgp-client transport-set plain' | Out-Null
+Wait-For 60 'back on plain WireGuard' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
 # quiet for the next run: the routing reset and exit choices start from plain clients only
 Vssh client-linux3 'sudo systemctl stop wgp-client' | Out-Null
 
@@ -620,8 +665,9 @@ if ($clients -contains 'win') {
     foreach ($f in @(@("$here\.cache\wgp-client.exe", 'C:\Windows\Temp\wgp-client.exe'),
             @("$here\.cache\client-win-managed.conf", 'C:\Windows\Temp\wgp.conf'),
             @("$here\win-managed.ps1", 'C:\Windows\Temp\win-managed.ps1'))) {
-        & $vagrant upload $f[0] $f[1] client-win | Out-Null
-        if ($LASTEXITCODE) { Fail "upload of $($f[0]) to client-win failed" }
+        $session = New-PSSession @winVm
+        Copy-Item $f[0] $f[1] -ToSession $session -Force
+        Remove-PSSession $session
     }
     function Win-Mode($mode) { Vwin "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\win-managed.ps1 -Mode $mode" }
     $out = Win-Mode managed
@@ -670,6 +716,16 @@ if ($clients -contains 'win') {
     Log 'WINDOWS AUTO-HEAL: the wgp0 tunnel service removed under the running client'
     Vwin '& "$env:ProgramFiles\WireGuard\wireguard.exe" /uninstalltunnelservice wgp0' | Out-Null
     Wait-For 90 'windows: wgp0 reinstalled, full tunnel again' { (Egress-WinM) -in $exitIps }
+
+    Log 'WINDOWS AWG: plain WireGuard blocked on both nodes, transport-set awg gets through'
+    Block-Plain 192.168.77.101
+    Wait-For 30 'windows: transport-set awg' {
+        (Vwin '& "$env:ProgramData\wgp-client\wgp-client.exe" transport-set awg; "rc=$LASTEXITCODE"') -match 'rc=0' }
+    Wait-For 90 'windows: full tunnel over AmneziaWG' {
+        (Vwin "$wgw show wgp0 endpoints") -match '127\.0\.0\.1:' -and (Egress-WinM) -in $exitIps }
+    foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
+    Vwin '& "$env:ProgramData\wgp-client\wgp-client.exe" transport-set plain' | Out-Null
+    Wait-For 60 'windows: back on plain WireGuard' { (Jumper-Win) -and (Egress-WinM) -in $exitIps }
 
     Log 'WINDOWS: back to the plain "lab" tunnel for the next run'
     $out = Win-Mode plain

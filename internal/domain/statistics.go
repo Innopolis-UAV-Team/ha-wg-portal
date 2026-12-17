@@ -18,6 +18,7 @@ type PeerStatus struct {
 
 	LastHandshake    *time.Time `gorm:"column:last_handshake" json:"LastHandshake"`
 	Endpoint         string     `gorm:"column:endpoint" json:"Endpoint"`
+	Transport        string     `gorm:"column:transport" json:"Transport"` // HA: how the peer connects (clientapi.Transport*)
 	LastSessionStart *time.Time `gorm:"column:last_session_start" json:"LastSessionStart"`
 }
 

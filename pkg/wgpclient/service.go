@@ -27,6 +27,7 @@ type Service struct {
 	dir, version string
 	pollNow      chan struct{}
 	live         atomic.Pointer[Live] // what the running config reports; Run writes it without s.mu
+	strategy     atomic.Value         // settings.Strategy, read by Run without s.mu
 
 	mu       sync.Mutex
 	ctx      context.Context // set by Serve: nil while the service does not run (install)
@@ -38,6 +39,7 @@ type Service struct {
 type settings struct {
 	Active    string // the active config's name, "" = none
 	Connected bool   // the user wants the tunnel up; kept over a reboot
+	Strategy  string `json:",omitempty"` // the transport of every config (clientapi.Transport*), "" = plain
 }
 
 type running struct {
@@ -48,11 +50,13 @@ type running struct {
 
 // Request is one pipe request. Cmd: status, list, import (Name, Content, Coordinator), remove (Name),
 // connect (Name, "" = the active config), disconnect, poll, exit-set (Exit: a name, peer id, none or default),
+// transport-set (Transport: plain or awg, for every config),
 // export (Name: the config file, keys included; administrator accounts only), log (Offset: what the log has after
 // the Offset of the previous answer; 0 = its end).
 type Request struct {
 	Cmd, Name, Content, Coordinator, Exit string
-	Offset                                int64 `json:",omitempty"`
+	Transport                             string `json:",omitempty"`
+	Offset                                int64  `json:",omitempty"`
 }
 
 type Response struct {
@@ -69,6 +73,7 @@ type Status struct {
 	Managed   bool
 	Connected bool
 	Error     string // why the active config does not run
+	Strategy  string `json:",omitempty"` // the transport the user chose, "" = plain; Live.Transport is the one in use
 	Live
 	Rx, Tx    int64     // bytes received from and sent to the jumper, while running
 	Handshake time.Time // the last handshake with the jumper, zero = none yet
@@ -95,9 +100,12 @@ func ConfigName(path string) string { return strings.TrimSuffix(filepath.Base(pa
 // service installed with "install --config", if that file exists, and connects it.
 func NewService(dir, version, legacy string) (*Service, error) {
 	s := &Service{dir: dir, version: version, pollNow: make(chan struct{}, 1)}
+	s.strategy.Store("")
 	raw, err := os.ReadFile(s.settingsPath())
 	if err == nil {
-		return s, json.Unmarshal(raw, &s.settings)
+		err = json.Unmarshal(raw, &s.settings)
+		s.strategy.Store(s.settings.Strategy)
+		return s, err
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -191,7 +199,7 @@ func (s *Service) startLocked() {
 	r := &running{name: name, cancel: cancel, done: make(chan error, 1)}
 	go func() {
 		err := Run(ctx, cfg, s.version, Hooks{StatePath: s.statePath(name), PollNow: s.pollNow,
-			Report: func(l Live) { s.live.Store(&l) }})
+			Strategy: func() string { return s.strategy.Load().(string) }, Report: func(l Live) { s.live.Store(&l) }})
 		if err != nil {
 			slog.Error("the config stopped", "config", name, "error", err)
 		}
@@ -277,7 +285,7 @@ func (s *Service) Remove(name string) error {
 		return err
 	}
 	if s.settings.Active == name {
-		s.settings = settings{}
+		s.settings = settings{Strategy: s.settings.Strategy}
 		s.stopLocked()
 		if err := s.saveLocked(); err != nil {
 			return err
@@ -301,7 +309,7 @@ func (s *Service) Connect(name string) error {
 	if _, err := s.existing(name); err != nil {
 		return err
 	}
-	s.settings = settings{Active: name, Connected: true}
+	s.settings.Active, s.settings.Connected = name, true
 	if err := s.saveLocked(); err != nil {
 		return err
 	}
@@ -314,6 +322,20 @@ func (s *Service) Disconnect() error {
 	defer s.mu.Unlock()
 	s.settings.Connected = false
 	s.stopLocked()
+	return s.saveLocked()
+}
+
+// SetStrategy chooses the transport of every config. The running one switches within a health round, with a new
+// session.
+func (s *Service) SetStrategy(name string) error {
+	if err := ValidStrategy(name); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings.Strategy = name
+	s.strategy.Store(name)
+	slog.Info("transport chosen", "transport", name)
 	return s.saveLocked()
 }
 
@@ -331,7 +353,8 @@ func (s *Service) Status() *Status {
 		default:
 		}
 	}
-	st := &Status{Config: s.settings.Active, Connected: s.settings.Connected, Error: s.runErr}
+	st := &Status{Config: s.settings.Active, Connected: s.settings.Connected, Error: s.runErr,
+		Strategy: s.settings.Strategy}
 	if l := s.live.Load(); l != nil {
 		st.Live = *l
 	}
@@ -448,6 +471,8 @@ func (s *Service) Handle(ctx context.Context, req Request, admin func() bool) Re
 		resp.Poll, err = s.callCoordinator(ctx, nil)
 	case "exit-set":
 		resp.Poll, err = s.callCoordinator(ctx, &req.Exit)
+	case "transport-set":
+		err = s.SetStrategy(req.Transport)
 	case "export":
 		resp.Content, err = s.export(req.Name, admin())
 	case "log":

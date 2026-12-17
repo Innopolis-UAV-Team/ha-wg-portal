@@ -2547,6 +2547,28 @@
         }
     },
     "definitions": {
+        "clientapi.Transport": {
+            "type": "object",
+            "properties": {
+                "Awg": {
+                    "description": "awg: the profile, the lines of an AmneziaWG config",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "Kind": {
+                    "type": "string"
+                },
+                "Path": {
+                    "description": "tls: the secret path",
+                    "type": "string"
+                },
+                "Port": {
+                    "type": "integer"
+                }
+            }
+        },
         "model.AuditEntry": {
             "type": "object",
             "properties": {
@@ -2947,6 +2969,13 @@
                 },
                 "TotalPeers": {
                     "type": "integer"
+                },
+                "Transports": {
+                    "description": "HA: listeners against DPI, see docs/design/transports.md",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/clientapi.Transport"
+                    }
                 }
             }
         },
@@ -3230,6 +3259,10 @@
                 },
                 "LastSessionStart": {
                     "type": "string"
+                },
+                "Transport": {
+                    "description": "HA: how the peer connects: plain, awg; \"\" = unknown",
+                    "type": "string"
                 }
             }
         },
@@ -3464,6 +3497,9 @@
                     "type": "boolean"
                 },
                 "EditableKeys": {
+                    "type": "boolean"
+                },
+                "HaEnabled": {
                     "type": "boolean"
                 },
                 "LoginFormVisible": {

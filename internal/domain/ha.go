@@ -83,7 +83,8 @@ type HaPeerSession struct {
 	NodeId           string         `gorm:"primaryKey"`
 	PeerIdentifier   PeerIdentifier `gorm:"primaryKey"`
 	LastHandshake    *time.Time
-	Endpoint         string
+	Endpoint         string // the client's real address, also behind a transport
+	Transport        string // how the client connects (clientapi.Transport*), "" = unknown: the node restarted
 	BytesReceived    uint64
 	BytesTransmitted uint64
 	UpdatedAt        time.Time
@@ -159,7 +160,7 @@ func PeerLocations(sessions, local []HaPeerSession, probePeers, exitPeers map[Pe
 // PeerStatus converts the session, IsConnected follows the handshake.
 func (s HaPeerSession) PeerStatus(rekeyTimeout time.Duration) PeerStatus {
 	ps := PeerStatus{PeerId: s.PeerIdentifier, UpdatedAt: s.UpdatedAt, LastHandshake: s.LastHandshake,
-		Endpoint: s.Endpoint, BytesReceived: s.BytesReceived, BytesTransmitted: s.BytesTransmitted}
+		Endpoint: s.Endpoint, Transport: s.Transport, BytesReceived: s.BytesReceived, BytesTransmitted: s.BytesTransmitted}
 	ps.CalcConnected(rekeyTimeout)
 	return ps
 }

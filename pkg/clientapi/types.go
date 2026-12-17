@@ -1,11 +1,67 @@
 package clientapi
 
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+)
+
 const (
 	ModeClient = "client"
 	ModeExit   = "exit"
 
 	ExitNone = "none" // PollResponse.AssignedExit and SetExitRequest.Exit: no exit, split tunnel
+
+	// transports (strategies against DPI), see docs/design/transports.md
+	TransportPlain = "plain" // WireGuard as it is, always offered
+	TransportAwg   = "awg"   // AmneziaWG
 )
+
+// Transport is a listener every jumper runs for the interface besides plain WireGuard.
+type Transport struct {
+	Kind string
+	Port int
+	Path string            `json:",omitempty"` // tls: the secret path
+	Awg  map[string]string `json:",omitempty"` // awg: the profile, the lines of an AmneziaWG config
+}
+
+// String is the value of a "# wgp-transport" config line, which ParseTransport reads: the kind, the port, then the
+// path or the profile.
+func (t Transport) String() string {
+	parts := []string{t.Kind, strconv.Itoa(t.Port)}
+	if t.Path != "" {
+		parts = append(parts, t.Path)
+	}
+	for _, k := range slices.Sorted(maps.Keys(t.Awg)) {
+		parts = append(parts, k+"="+t.Awg[k])
+	}
+	return strings.Join(parts, " ")
+}
+
+func ParseTransport(s string) (Transport, error) {
+	f := strings.Fields(s)
+	if len(f) < 2 {
+		return Transport{}, fmt.Errorf("transport %q: want <kind> <port> ...", s)
+	}
+	port, err := strconv.ParseUint(f[1], 10, 16)
+	if err != nil || port == 0 {
+		return Transport{}, fmt.Errorf("transport %q: invalid port", s)
+	}
+	t := Transport{Kind: f[0], Port: int(port)}
+	for _, opt := range f[2:] {
+		if strings.HasPrefix(opt, "/") {
+			t.Path = opt
+		} else if k, v, ok := strings.Cut(opt, "="); ok {
+			if t.Awg == nil {
+				t.Awg = map[string]string{}
+			}
+			t.Awg[k] = v
+		}
+	}
+	return t, nil
+}
 
 type Jumper struct {
 	NodeId    string
@@ -45,6 +101,7 @@ type SetExitRequest struct {
 type PollResponse struct {
 	Mode            string // ModeExit if the peer is an exit candidate, else ModeClient
 	Jumpers         []Jumper
+	Transports      []Transport // what the jumpers offer besides plain WireGuard
 	Exits           []Exit
 	AssignedExit    string // "" = interface default, ExitNone, or an exit peer id
 	PreferredJumper string // "" = any

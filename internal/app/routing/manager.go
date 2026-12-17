@@ -94,7 +94,8 @@ type Manager struct {
 	exitModes       map[domain.InterfaceIdentifier]bool // as of the last apply
 	warnedDetected  map[domain.PeerIdentifier]bool
 
-	meshKey      string // HA node: private key of the wgm links
+	resolve      func(endpoint string) (remote, transport string) // the client behind a transport's loopback address
+	meshKey      string                                           // HA node: private key of the wgm links
 	locMu        sync.Mutex
 	locations    map[domain.PeerIdentifier]string // peers located on another node -> its node id
 	locationsKey string
@@ -107,7 +108,8 @@ type Manager struct {
 func NewManager(cfg *config.Config, bus EventBus, repo Repo, peers PeerUpdater, policy PolicyController) *Manager {
 	m := &Manager{cfg: cfg, bus: bus, repo: repo, peers: peers, policy: policy, now: time.Now,
 		kick: make(chan struct{}, 1), exitModes: map[domain.InterfaceIdentifier]bool{},
-		warnedDetected: map[domain.PeerIdentifier]bool{}, writerClock: domain.WriterClock{}}
+		warnedDetected: map[domain.PeerIdentifier]bool{}, writerClock: domain.WriterClock{},
+		resolve: func(endpoint string) (string, string) { return endpoint, "" }}
 	m.dns = newDnsForwarder(policy, &m.matcher)
 	_ = bus.Subscribe(app.TopicPeerIdentifierUpdated, m.handlePeerIdentifierUpdated)
 	return m
@@ -128,6 +130,11 @@ func (m *Manager) handlePeerIdentifierUpdated(oldId, newId domain.PeerIdentifier
 
 // SetMeshKey sets the private key of this HA node's wgm links (<ha.data_dir>/mesh.key).
 func (m *Manager) SetMeshKey(key string) { m.meshKey = key }
+
+// SetEndpointResolver sets how the location loop finds the client behind a transport (transport.Manager.Resolve).
+func (m *Manager) SetEndpointResolver(resolve func(endpoint string) (remote, transport string)) {
+	m.resolve = resolve
+}
 
 // Kick triggers an immediate apply in Run (a no-op on the orchestrator, where Run does not execute).
 func (m *Manager) Kick() {

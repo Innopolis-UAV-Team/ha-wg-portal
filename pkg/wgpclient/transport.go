@@ -1,0 +1,67 @@
+package wgpclient
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"strings"
+
+	"github.com/h44z/wg-portal/internal/awg"
+	"github.com/h44z/wg-portal/pkg/clientapi"
+)
+
+// ValidStrategy checks the name of a transport this client can use.
+func ValidStrategy(name string) error {
+	if name != clientapi.TransportPlain && name != clientapi.TransportAwg {
+		return fmt.Errorf("unknown transport %q: %s or %s", name, clientapi.TransportPlain, clientapi.TransportAwg)
+	}
+	return nil
+}
+
+// dialTransport returns the endpoint that reaches the jumper (its plain WireGuard address) over t: the jumper itself
+// for plain, else a processor on this host, which runs until it is closed.
+func dialTransport(t clientapi.Transport, jumper netip.AddrPort) (netip.AddrPort, io.Closer, error) {
+	switch t.Kind {
+	case clientapi.TransportPlain:
+		return jumper, nil, nil
+	case clientapi.TransportAwg:
+		p, err := awg.Parse(t.Awg)
+		if err != nil {
+			return netip.AddrPort{}, nil, fmt.Errorf("AmneziaWG profile: %w", err)
+		}
+		if t.Port < 1 || t.Port > 65535 {
+			return netip.AddrPort{}, nil, fmt.Errorf("invalid port %d", t.Port)
+		}
+		c, err := awg.Dial(p, netip.AddrPortFrom(jumper.Addr(), uint16(t.Port)))
+		if err != nil {
+			return netip.AddrPort{}, nil, err
+		}
+		return c.Addr(), c, nil
+	}
+	return netip.AddrPort{}, nil, errors.New("this client does not know the transport " + t.Kind)
+}
+
+// WriteStrategy puts the strategy into the config at path, as its "# wgp-strategy" line.
+func WriteStrategy(path, name string) error {
+	if err := ValidStrategy(name); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# wgp-strategy = %s\n", name)
+	for line := range strings.Lines(string(raw)) {
+		if !strings.HasPrefix(strings.TrimSpace(line), "# wgp-strategy") {
+			b.WriteString(line)
+		}
+	}
+	tmp := path + ".new" // the config holds the private key: never leave a half-written one
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

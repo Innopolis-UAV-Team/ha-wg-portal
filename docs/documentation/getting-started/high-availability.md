@@ -77,7 +77,8 @@ users ─udp─> a.vpn.example.com ──> NODE A    b.vpn ──> NODE B    c.v
 - MariaDB 10.6+ (the compose files use 11.4) on every party. wg-portal must use `database.type: mysql`.
 - The WireGuard listen ports of all server interfaces open on the nodes, for users and the health probes, and the
   UDP ranges `51901-51963` (exits) and `51701-51763` (mesh), which the node compose publishes. The mesh range
-  must be reachable between the nodes' public IPs.
+  must be reachable between the nodes' public IPs. With [AmneziaWG](#networks-that-block-wireguard) also
+  `51801-51809/udp`, for users. Port `443/tcp` must be unused on the nodes: it is reserved for a later transport.
 - Galera ports open between all parties: `4567/tcp+udp`, `4568/tcp` and `4444/tcp`. The traffic is
   authenticated and encrypted with certificates from the cluster CA.
 - One static DNS record per node (for example `a.vpn.example.com` → node A's public IP), created once by hand at
@@ -161,8 +162,9 @@ Nodes do not use host networking either. A small `net` service owns the network 
 upgrades of both services. What this means:
 
 - **Ports.** `net` publishes the Galera ports, the WireGuard ports in `WG_PORTS` (`.env`, default `51820`) and the
-  fixed ranges `51901-51963/udp` (exits, `51900 + slot`) and `51701-51763/udp` (mesh, `51700 + mesh index`).
-  The ranges are fixed, so adding exits never recreates `net`.
+  fixed ranges `51901-51963/udp` (exits, `51900 + slot`), `51701-51763/udp` (mesh, `51700 + mesh index`) and
+  `51801-51809/udp` plus `443/tcp` (transports against blocking). The ranges are fixed, so adding exits or
+  transports never recreates `net`.
   List every listen port of the cluster's server interfaces as one range, for example `WG_PORTS=51820-51829`.
   A node without the port of an interface fails its health probes. Changing `WG_PORTS` recreates the
   containers, so the node's tunnels drop for a moment: change one node at a time. Ports that Docker publishes
@@ -373,6 +375,31 @@ above); a log above 10 MB moves to `wgp-client.log.old` at the next service star
 `& "$env:ProgramFiles\WireGuard\wireguard.exe" /dumplog`. Inspect with `wg.exe show wgp0`,
 `Get-NetRoute -InterfaceAlias wgp0` and `Get-DnsClientServerAddress -InterfaceAlias wgp0`.
 
+### Networks that block WireGuard
+
+Some networks recognise WireGuard and block it. The nodes can accept AmneziaWG as well: the same tunnel, with its
+packets padded and masked. Plain WireGuard keeps working next to it.
+
+- **Turn it on:** UI → edit the server interface → *Against blocking* → *Generate a new profile*, then save. Every node
+  then listens on one more UDP port for this interface, the first free one of `51801-51809`. The interface, the peer
+  defaults and every peer need an MTU of at most `1420 - S4` (an unset one counts as 1420); the error names what is too
+  large. With `S4 = 16` that is 1404.
+- **Managed clients** use it once the user chooses it: `wgp-client transport-set awg` (as root on Linux), or *Connect over*
+  in the Windows tray. `transport-set plain` goes back. They learn the profile from the coordinator, and before their
+  first contact from the config (`# wgp-transport` and `# wgp-jumper` lines), so download the config after turning it on
+  for users who may not reach the coordinator. After a change of the profile, such users on Linux also delete
+  `/var/lib/wgp-client/state.json`, the last answer of the coordinator, which wins over the config.
+- **AmneziaWG apps** (Android, iOS, Windows) that support header protection (AmneziaWG 3): download or scan the config in
+  the *AmneziaWG* style of the peer dialog. It holds one node, like any plain config.
+- **Changing the profile** disconnects these apps until they get the new config. Managed clients follow at their next
+  poll.
+- A peer's details show `awg` or `plain` and the client's real address. On the node, `wg show` shows a `127.64.x.y`
+  address for such a client; the log line `transport session awg <client> -> 127.64.x.y:port` tells who it is.
+- AmneziaWG costs throughput: about 530 Mbit/s per node in our lab (2 vCPU), shared by its AmneziaWG clients, against
+  3 Gbit/s for plain WireGuard.
+- AmneziaWG connections go through the `wg-portal` container, so restarting it interrupts them for some seconds. Plain
+  WireGuard is not affected.
+
 ### Client API
 
 The orchestrator (and a standalone server) serves a small API for the managed client `wgp-client`, on the same
@@ -449,6 +476,12 @@ that database's own tools.
 | Route clients through an exit | UI → Routing, see [Exit nodes and routing policy](routing-policy.md). Exits run `wgp-client`; their egress IP is the source address of their poll. |
 | Upgrade | One party at a time: orchestrator first, then the nodes. Never restart all parties at once. |
 | Full cluster restart | Standard Galera procedure: start the member with the most recent state first, with `safe_to_bootstrap: 1` in `grastate.dat` |
+
+### Upgrading to transports
+
+The node compose file publishes more ports (`51801-51809/udp`, `443/tcp`). Taking it over recreates `net`: the node's
+tunnels drop for a moment, so do one node at a time, at a quiet hour. Port 443 must be free on the host, or `net` does
+not start; remove the line if something else uses it. Upgrade the orchestrator first, as always.
 
 ### Upgrading to all nodes active
 

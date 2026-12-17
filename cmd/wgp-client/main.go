@@ -32,6 +32,8 @@ commands:
   poll                         ask the coordinator for the current configuration and print it
   exits                        list the exits: tunnel IP, the address they leave from, health, default, yours
   exit-set <exit|none|default> choose the exit (its name or peer id, "none" for split tunnel, or the default)
+  transport-set <plain|awg>    how to reach the jumpers: plain WireGuard, or AmneziaWG for networks that block it.
+                               Windows: for every config; Linux: for this config (as root), restarts the service
 
 Linux: start and stop the systemd unit "wgp-client"; it runs the config /etc/wgp-client/wgp.conf.
   start                        start the service and start it at boot again
@@ -102,7 +104,7 @@ func followLog(follow bool) {
 }
 
 func run(cmd, configPath, coordinatorUrl string, args []string) error {
-	nargs := map[string]int{"exit-set": 1, "import": 1, "remove": 1}[cmd]
+	nargs := map[string]int{"exit-set": 1, "import": 1, "remove": 1, "transport-set": 1}[cmd]
 	if cmd == "connect" && len(args) <= 1 {
 		nargs = len(args)
 	}
@@ -162,6 +164,8 @@ func run(cmd, configPath, coordinatorUrl string, args []string) error {
 	case "remove", "connect", "disconnect":
 		_, err := wgpclient.Call(wgpclient.Request{Cmd: cmd, Name: strings.Join(args, "")})
 		return err
+	case "transport-set":
+		return setTransport(installed, args[0])
 	case "poll", "exits", "exit-set":
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
@@ -229,6 +233,10 @@ func printStatus(st *wgpclient.Status) error {
 	}
 	if st.Jumper != "" {
 		fmt.Printf("jumper:     %s\n", st.Jumper)
+		fmt.Printf("transport:  %s\n", st.Transport)
+		if st.Strategy != "" && st.Strategy != st.Transport {
+			fmt.Printf("            (%s is chosen, but the jumpers do not offer it)\n", st.Strategy)
+		}
 	}
 	if st.SplitTunnel {
 		fmt.Println("exit:       no usable exit, split tunnel")

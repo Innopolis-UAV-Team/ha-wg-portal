@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/yeqown/go-qrcode/v2"
@@ -16,6 +18,7 @@ import (
 	"github.com/h44z/wg-portal/internal/app"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // region dependencies
@@ -36,6 +39,8 @@ type WireguardDatabaseRepo interface {
 	GetHaState(ctx context.Context) (*domain.HaState, error)
 	// GetExitCandidates returns the exit candidates of the interface.
 	GetExitCandidates(ctx context.Context, id domain.InterfaceIdentifier) ([]domain.ExitCandidate, error)
+	// GetHaNodes returns the jumpers of an HA cluster.
+	GetHaNodes(ctx context.Context) ([]domain.HaNode, error)
 }
 
 type FileSystemRepo interface {
@@ -49,8 +54,9 @@ type FileSystemRepo interface {
 type TemplateRenderer interface {
 	// GetInterfaceConfig returns the configuration file for the given interface.
 	GetInterfaceConfig(iface *domain.Interface, peers []domain.Peer) (io.Reader, error)
-	// GetPeerConfig returns the configuration file for the given peer, managed may be nil.
-	GetPeerConfig(peer *domain.Peer, style string, managed *ManagedClient) (io.Reader, error)
+	// GetPeerConfig returns the configuration file for the given peer; awg (the profile for an AmneziaWG app) and
+	// managed may be nil.
+	GetPeerConfig(peer *domain.Peer, style string, awg map[string]string, managed *ManagedClient) (io.Reader, error)
 }
 
 type EventBus interface {
@@ -200,6 +206,14 @@ func (m Manager) GetPeerConfig(ctx context.Context, id domain.PeerIdentifier, st
 		return nil, err
 	}
 
+	iface, err := m.wg.GetInterface(ctx, peer.InterfaceIdentifier)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch interface %s: %w", peer.InterfaceIdentifier, err)
+	}
+	if style == domain.ConfigStyleAwg { // without the managed lines: wgp-client picks its transport itself
+		return m.awgPeerConfig(iface, peer)
+	}
+
 	state, err := m.wg.GetHaState(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load coordinator key: %w", err)
@@ -208,9 +222,38 @@ func (m Manager) GetPeerConfig(ctx context.Context, id domain.PeerIdentifier, st
 	if state.CoordinatorPublicKey != "" {
 		managed = &ManagedClient{Coordinator: m.cfg.Web.ExternalUrl + m.cfg.Web.BasePath,
 			CoordinatorIps: m.cfg.Ha.CoordinatorIps, CoordinatorKey: state.CoordinatorPublicKey}
+		if len(iface.Transports) > 0 {
+			nodes, err := m.wg.GetHaNodes(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("failed to load the nodes: %w", err)
+			}
+			managed.Transports = iface.Transports
+			if len(iface.Addresses) > 0 {
+				managed.JumperIp = iface.Addresses[0].Addr
+			}
+			for _, n := range nodes {
+				managed.Jumpers = append(managed.Jumpers, fmt.Sprintf("%s %s -", n.NodeId,
+					net.JoinHostPort(n.PublicIp, strconv.Itoa(iface.ClientPort()))))
+			}
+		}
 	}
 
-	return m.tplHandler.GetPeerConfig(peer, style, managed)
+	return m.tplHandler.GetPeerConfig(peer, style, nil, managed)
+}
+
+// awgPeerConfig is the config for an AmneziaWG app: the peer's endpoint on the awg port, and the profile.
+func (m Manager) awgPeerConfig(iface *domain.Interface, peer *domain.Peer) (io.Reader, error) {
+	t := iface.Transport(clientapi.TransportAwg)
+	if t == nil {
+		return nil, fmt.Errorf("%w: interface %s has no AmneziaWG transport", domain.ErrInvalidData, iface.Identifier)
+	}
+	host, _, err := net.SplitHostPort(peer.Endpoint.GetValue())
+	if err != nil {
+		return nil, fmt.Errorf("%w: endpoint of peer %s: %w", domain.ErrInvalidData, peer.Identifier, err)
+	}
+	p := *peer
+	p.Endpoint.SetValue(net.JoinHostPort(host, strconv.Itoa(t.Port)))
+	return m.tplHandler.GetPeerConfig(&p, domain.ConfigStyleWgQuick, t.Awg, nil)
 }
 
 // validatePeerConfigAccess allows the owner and admins; the configs of exits only admins (the exit key would
@@ -245,7 +288,15 @@ func (m Manager) GetPeerConfigQrCode(ctx context.Context, id domain.PeerIdentifi
 		return nil, err
 	}
 
-	cfgData, err := m.tplHandler.GetPeerConfig(peer, style, nil) // comments are stripped below
+	var cfgData io.Reader
+	if style == domain.ConfigStyleAwg {
+		var iface *domain.Interface
+		if iface, err = m.wg.GetInterface(ctx, peer.InterfaceIdentifier); err == nil {
+			cfgData, err = m.awgPeerConfig(iface, peer)
+		}
+	} else {
+		cfgData, err = m.tplHandler.GetPeerConfig(peer, style, nil, nil) // comments are stripped below
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get peer config for %s: %w", id, err)
 	}

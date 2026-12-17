@@ -19,6 +19,7 @@ func TestMeshGateAndLocation(t *testing.T) {
 	m.cfg.Ha.Role, m.cfg.Ha.NodeId = config.HaRoleNode, "a"
 	m.cfg.Backend.ReKeyTimeoutInterval = 180 * time.Second
 	m.SetMeshKey("mesh-key-a")
+	m.SetEndpointResolver(func(ep string) (string, string) { return "real-" + ep, "awg" })
 	require.NoError(t, repo.SaveInterface(ctx, "wg0", func(*domain.Interface) (*domain.Interface, error) {
 		return &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer, Backend: "local",
 			Addresses: cidrs("10.11.12.1/24")}, nil
@@ -77,6 +78,7 @@ func TestMeshGateAndLocation(t *testing.T) {
 	}
 	assert.Len(t, got, 3, "upserted c1, exit-a and probe; deleted gone; skipped the stale c2")
 	assert.EqualValues(t, 7, got["c1"].BytesReceived)
+	assert.Equal(t, "real-1.2.3.4:5 awg", got["probe"].Endpoint+" "+got["probe"].Transport, "resolved behind a transport")
 	assert.WithinDuration(t, *ago(time.Second), *got["exit-a"].LastHandshake, time.Millisecond)
 	assert.Equal(t, map[domain.PeerIdentifier]string{"c2": "b"}, m.locations, "c1 stays local, b's handshake is older")
 	assert.Len(t, m.kick, 1, "a location change triggers an apply")

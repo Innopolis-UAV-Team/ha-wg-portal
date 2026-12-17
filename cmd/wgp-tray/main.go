@@ -49,8 +49,8 @@ type tray struct {
 	cur                                                     state
 	seen                                                    bool // cur holds a fetched state
 	refresh                                                 chan struct{}
-	statusMenu, configsMenu, editMenu, removeMenu, exitMenu *walk.Menu
-	statusAct, configsAct, editAct, removeAct, exitAct      *walk.Action
+	statusMenu, configsMenu, editMenu, removeMenu, exitMenu, transportMenu *walk.Menu
+	statusAct, configsAct, editAct, removeAct, exitAct, transportAct      *walk.Action
 	lineActs, detailActs                                    []*walk.Action // the status lines of the menu last built
 
 	mu    sync.Mutex
@@ -75,7 +75,7 @@ func run() error {
 		menu **walk.Menu
 		act  **walk.Action
 		text string
-	}{{&t.statusMenu, &t.statusAct, "Status"}, {&t.configsMenu, &t.configsAct, "Configs"}, {&t.editMenu, &t.editAct, "Edit config"}, {&t.removeMenu, &t.removeAct, "Remove config"}, {&t.exitMenu, &t.exitAct, "Exit"}} {
+	}{{&t.statusMenu, &t.statusAct, "Status"}, {&t.configsMenu, &t.configsAct, "Configs"}, {&t.editMenu, &t.editAct, "Edit config"}, {&t.removeMenu, &t.removeAct, "Remove config"}, {&t.exitMenu, &t.exitAct, "Exit"}, {&t.transportMenu, &t.transportAct, "Connect over"}} {
 		if *m.menu, err = walk.NewMenu(); err != nil {
 			return err
 		}
@@ -244,6 +244,14 @@ func (t *tray) buildMenu() {
 			t.exitItem(em, "None (split tunnel)", "none", s.st.AssignedExit == clientapi.ExitNone)
 			_ = top.Add(t.exitAct)
 		}
+		if s.st.Managed {
+			tm := t.transportMenu.Actions()
+			_ = tm.Clear()
+			t.transportItem(tm, "WireGuard", clientapi.TransportPlain, s.st.Strategy != clientapi.TransportAwg)
+			t.transportItem(tm, "AmneziaWG (if WireGuard is blocked)", clientapi.TransportAwg,
+				s.st.Strategy == clientapi.TransportAwg)
+			_ = top.Add(t.transportAct)
+		}
 		t.add(top, "Show log", t.showLog)
 	}
 	_ = top.Add(walk.NewSeparatorAction())
@@ -266,6 +274,12 @@ func (t *tray) add(l *walk.ActionList, text string, f func()) *walk.Action {
 
 func (t *tray) exitItem(l *walk.ActionList, text, exit string, checked bool) {
 	a := t.add(l, text, t.do(wgpclient.Request{Cmd: "exit-set", Exit: exit}, ""))
+	_ = a.SetCheckable(true)
+	_ = a.SetChecked(checked)
+}
+
+func (t *tray) transportItem(l *walk.ActionList, text, kind string, checked bool) {
+	a := t.add(l, text, t.do(wgpclient.Request{Cmd: "transport-set", Transport: kind}, ""))
 	_ = a.SetCheckable(true)
 	_ = a.SetChecked(checked)
 }

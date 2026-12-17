@@ -215,6 +215,7 @@ func NewPeerStats(enabled bool, src []domain.PeerStatus) *PeerStats {
 			BytesTransmitted: srcStat.BytesTransmitted,
 			LastHandshake:    srcStat.LastHandshake,
 			EndpointAddress:  srcStat.Endpoint,
+			Transport:        srcStat.Transport,
 			LastSessionStart: srcStat.LastSessionStart,
 		}
 	}
@@ -236,5 +237,6 @@ type PeerStatData struct {
 
 	LastHandshake    *time.Time `json:"LastHandshake"`
 	EndpointAddress  string     `json:"EndpointAddress"`
+	Transport        string     `json:"Transport"` // HA: how the peer connects: plain, awg; "" = unknown
 	LastSessionStart *time.Time `json:"LastSessionStart"`
 }

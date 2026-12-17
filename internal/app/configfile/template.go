@@ -8,6 +8,7 @@ import (
 	"text/template"
 
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 //go:embed tpl_files/*
@@ -59,15 +60,23 @@ type ManagedClient struct {
 	Coordinator    string // the coordinator URL
 	CoordinatorIps []string
 	CoordinatorKey string // base64 X25519 public key
+
+	// with transports, the client also gets the jumpers: a network that blocks plain WireGuard may block the poll too
+	Jumpers    []string // "<node id> <ip>:<port> <TLS host or ->"
+	JumperIp   string   // their tunnel address
+	Transports []clientapi.Transport
 }
 
-// GetPeerConfig returns the rendered configuration file for a WireGuard peer. managed may be nil.
-func (c TemplateHandler) GetPeerConfig(peer *domain.Peer, style string, managed *ManagedClient) (io.Reader, error) {
+// GetPeerConfig returns the rendered configuration file for a WireGuard peer. awg is the profile for an AmneziaWG
+// app; it and managed may be nil.
+func (c TemplateHandler) GetPeerConfig(peer *domain.Peer, style string, awg map[string]string,
+	managed *ManagedClient) (io.Reader, error) {
 	var tplBuff bytes.Buffer
 
 	err := c.templates.ExecuteTemplate(&tplBuff, "wg_peer.tpl", map[string]any{
 		"Style":   style,
 		"Peer":    peer,
+		"Awg":     awg,
 		"Managed": managed,
 		"Portal": map[string]any{
 			"Version": "unknown",

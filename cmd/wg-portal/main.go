@@ -27,6 +27,7 @@ import (
 	"github.com/h44z/wg-portal/internal/app/mail"
 	"github.com/h44z/wg-portal/internal/app/route"
 	"github.com/h44z/wg-portal/internal/app/routing"
+	"github.com/h44z/wg-portal/internal/app/transport"
 	"github.com/h44z/wg-portal/internal/app/users"
 	"github.com/h44z/wg-portal/internal/app/webhooks"
 	"github.com/h44z/wg-portal/internal/app/wireguard"
@@ -128,6 +129,8 @@ func main() {
 	routingManager := routing.NewManager(cfg, eventBus, database, wireGuardManager, policyroute.NewController(cfg))
 	wireGuardManager.SetPeerValidator(routingManager.ValidatePeer)
 
+	transportManager := transport.NewManager(database)
+
 	haManager := ha.NewManager(cfg, database, wireGuardManager)
 	haManager.StartBackgroundJobs(ctx)
 	if cfg.Ha.IsNode() {
@@ -138,6 +141,7 @@ func main() {
 	internal.AssertNoError(err)
 	if cfg.Ha.IsNode() { // each peer's statistics are written by the node it is located on
 		statisticsCollector.SetOwner(routingManager)
+		statisticsCollector.SetEndpointResolver(transportManager.Resolve)
 	}
 	// the orchestrator has no kernel state: the nodes write the statuses and Galera replicates them
 	if !cfg.Ha.IsOrchestrator() {
@@ -162,6 +166,8 @@ func main() {
 	internal.AssertNoError(err)
 
 	if cfg.Ha.IsNode() { // the mesh and the location loop exist only on nodes
+		go transportManager.Run(ctx, cfg.Ha.ReconcileInterval)
+		routingManager.SetEndpointResolver(transportManager.Resolve)
 		routingManager.SetMeshKey(haManager.MeshPrivateKey())
 		go routingManager.RunLocation(ctx)
 	}

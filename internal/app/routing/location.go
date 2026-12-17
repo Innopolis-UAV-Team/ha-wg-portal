@@ -93,6 +93,9 @@ func (m *Manager) locate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for i := range kernel {
+		kernel[i].Endpoint, kernel[i].Transport = m.resolve(kernel[i].Endpoint)
+	}
 	now := m.now()
 	own := ownSessions(kernel, self, now, m.cfg.Backend.ReKeyTimeoutInterval)
 	if err := m.repo.SyncHaPeerSessions(ctx, self, own); err != nil {

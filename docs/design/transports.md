@@ -1,7 +1,7 @@
 # Transports: getting past DPI and blocking
 
-Status: design, 2026-12-17, revised after review rounds 1 and 2 (AmneziaWG facts checked against `amneziawg-go`),
-nothing implemented. It builds on `docs/design/jumpers.md` (jumpers, the poll, the location loop) and changes none of
+Status: design, 2026-12-17, revised after review rounds 1 and 2 (AmneziaWG facts checked against `amneziawg-go`).
+Phases 1 and 2 (`awg`) are implemented; `tls` and `auto` are not. It builds on `docs/design/jumpers.md` (jumpers, the poll, the location loop) and changes none of
 its routing. Keep this file updated when the implementation diverges.
 
 ## Why
@@ -141,12 +141,13 @@ Linux, wireguard-go on Android) and needs no AmneziaWG driver.
 - **Flow table on the jumper:**
   - a flow (real source IP:port → own `127.x.y.z` socket to `wg0`) is created **only by a verified initiation**; data
     from an unknown source is dropped, and a NAT rebinding recovers through WireGuard's own re-handshake;
-  - caps on flows per real IP (generous: carrier-grade NAT) and in total;
+  - caps on flows per real IP (generous: carrier-grade NAT) and in total; a full table gives up a flow that `wg0` has
+    not answered, so a flood by someone who knows the profile displaces itself, not the clients;
   - a flow expires after 3 minutes without packets, or 10 s if `wg0` never answered it.
 - **Amplification:** the only answer `wg0` gives to an unauthenticated initiation is the cookie reply, so the profile
   must keep `64+S3 ≤ 148+S1`. Responses only follow authenticated initiations.
-- **Interop is tested against `amneziawg-go`** (a test-only dependency): handshakes, cookies and data in both
-  directions, client and server.
+- **Interop is tested against `amneziawg-go`** (a test-only dependency): handshakes and data in both
+  directions, client and server. Cookie replies are covered by our own round-trip test only.
 - **`I1`–`I5` on the managed client:** not in the first version (they need the signature-packet language). Add them
   if junk plus header protection is detected in the field.
 
@@ -161,8 +162,9 @@ Linux, wireguard-go on Android) and needs no AmneziaWG driver.
 - **Plain clients get it too**, if their app supports v3 header protection: the config download offers an
   AmneziaWG variant: endpoint `<jumper>:51801` and the profile lines in `[Interface]`. It is the zero-code Android
   path through the stock AmneziaWG app.
-- shortcut: every data packet of an `awg` client crosses the translator in user space on the jumper. If that limits
-  throughput (measure in the lab), move the jumper side to a native AmneziaWG interface (the kernel module, as on the
+- shortcut: every data packet of an `awg` client crosses the translator in user space on the jumper. Measured on a lab
+  jumper (2 vCPU, one client, 4 TCP streams, 2026-12-17): about 530 Mbit/s each way over `awg` against 3.1 Gbit/s plain,
+  with one reader goroutine per listener. If that limits throughput, first add readers; then move the jumper side to a native AmneziaWG interface (the kernel module, as on the
   upstream branch). Clients do not notice: the wire format is the same. That costs the kernel module on every jumper
   and a second client interface in the routing (`iif awg0` rules, `/32 dev awg0` overlay routes), which is why it is
   not the first step.
@@ -229,7 +231,7 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
   `[{Kind: "awg", Port: 51801, Awg: {"Jc": "4", ..., "HeaderProtectionKey": "<base64>"}}, {Kind: "tls", Port: 443,
   Path: "/<secret>"}]`. `Awg` is a `map[string]string` (the upstream `domain.AmneziaWGOptions` type, copied). An empty
   list means `plain` only, and no listeners run.
-- `HaNode.TlsHost`: the jumper's DNS name for the TLS transport; it defaults to the host part of `HaNode.Endpoint`
+- `HaNode.TlsHost` (phase 3; until then the jumper lines end in `-`): the jumper's DNS name for the TLS transport; it defaults to the host part of `HaNode.Endpoint`
   if that is a name.
 - **Poll answer** (signed, so a man-in-the-middle cannot downgrade or redirect it):
   - `Transports []clientapi.Transport{Kind string; Port int; Path string; Awg map[string]string}`, from the
@@ -241,13 +243,15 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
   ```
   # wgp-jumper = alfa 200.165.225.127:41489 cdn-a.example.org
   # wgp-jumper = bravo 138.16.191.39:41489 -
+  # wgp-jumper-ip = 10.11.12.1
   # wgp-transport = awg 51801 Jc=4 Jmin=40 Jmax=70 S1=20 S2=24 S3=16 S4=16 HeaderProtectionKey=<base64>
   # wgp-transport = tls 443 /<secret>
   ```
-  A jumper line is `<node id> <ip>:<port> <TlsHost or ->`; a transport line is `<kind> <port>` and then `key=value`
+  A jumper line is `<node id> <ip>:<port> <TlsHost or ->`; `wgp-jumper-ip` is their tunnel address, which the health
+  pings need when the config routes nothing but `0.0.0.0/0`. A transport line is `<kind> <port>` and then `key=value`
   options (`awg`, split at the first `=`, as base64 ends in `=`) or the path (`tls`). Before the first poll, `start()`
   (`client.go`, today only `cfg.PeerEndpoint`) uses these jumpers and transports, and `excluded()` includes their IPs.
-  A later poll overrides them. A config made managed with `wgp-client --coordinator` has none until its first poll.
+  A later poll overrides them; so does a cached answer, unless it has no transports. A config made managed with `wgp-client --coordinator` has none until its first poll.
 - None of these values is a secret in the cryptographic sense: every client knows them. The path secret only keeps
   probers away, and a new one is a UI click (clients pick it up at the next poll).
 
@@ -275,13 +279,12 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
   all jumpers failed, and starts with the last working strategy next time.
 - **Other platforms:**
   - Windows: the processors run in the service (today) or in the tunnel service of the planned wireguard-windows fork
-    (`wgp-client-gui.md`). Open question: does WireGuardNT accept a `127.0.0.1` endpoint? (spike, phase 1)
+    (`wgp-client-gui.md`). WireGuardNT accepts a `127.0.0.1` endpoint (checked in the lab).
   - Android (later): the processors' sockets must be passed to `VpnService.protect()`, or they would loop into the
     tunnel.
   - Linux: a kernel WireGuard endpoint on `127.0.0.1` works (as with `udp2raw` and `wstunnel` setups).
 
 ## Open questions
-- Does WireGuardNT accept a `127.0.0.1` endpoint? (spike, phase 1)
 - Do the stock AmneziaVPN and AmneziaWG apps on Windows and Android support v3 header protection? If not, plain
   clients cannot use `awg` until they do; managed clients are not affected.
 - Which ALPN list does Chrome send for a WebSocket connection? (copy it in the uTLS hello)
@@ -289,7 +292,8 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
 ## Phases (each verified in the lab before the next)
 1. **Groundwork:**
    - the port reservation in the node compose (first, see above);
-   - the session registry and endpoint lookup in the location loop, `HaPeerSession.Transport`, and the UI columns;
+   - the session registry and endpoint lookup in the location loop, `HaPeerSession.Transport`, and the transport in the
+     UI's peer details (not on the HA page, which lists no single peers);
    - the poll fields, the interface `Transports` settings (UI and API), and the transports in the managed config
      download;
    - the client's transport layer with `plain` and the endpoint split, the `excluded()` fix, the strategy setting and

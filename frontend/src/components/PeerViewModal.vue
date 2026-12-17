@@ -84,9 +84,11 @@ const title = computed(() => {
 })
 
 const configStyle = ref("wgquick")
+const hasAwg = computed(() => !!selectedInterface.value.Transports?.some(tr => tr.Kind === "awg"))
 
 watch(() => props.visible, async (newValue, oldValue) => {
   if (oldValue === false && newValue === true) { // if modal is shown
+    if (configStyle.value === "awg" && !hasAwg.value) configStyle.value = "wgquick" // kept from a peer that had it
     if (hasStoredPrivateKey.value) {
       await peers.LoadPeerConfig(selectedPeer.value.Identifier, configStyle.value)
       configString.value = peers.configuration
@@ -145,6 +147,10 @@ function ConfigQrUrl() {
           <label class="btn btn-outline-dark btn-sm" for="raw">Raw</label>
           <input type="radio" class="btn-check" name="configstyle" id="wgquick" value="wgquick" autocomplete="off" checked="" v-model="configStyle">
           <label class="btn btn-outline-dark btn-sm" for="wgquick">WG-Quick</label>
+          <template v-if="hasAwg">
+            <input type="radio" class="btn-check" name="configstyle" id="awg" value="awg" autocomplete="off" v-model="configStyle">
+            <label class="btn btn-outline-dark btn-sm" for="awg">AmneziaWG</label>
+          </template>
         </div>
       </div>
       <div class="accordion" id="peerInformation">
@@ -208,7 +214,8 @@ function ConfigQrUrl() {
                     <li>{{ $t('modals.peer-view.pingable') }}: {{ selectedStats.IsPingable }}</li>
                     <li>{{ $t('modals.peer-view.handshake') }}: {{ selectedStats.LastHandshake }}</li>
                     <li>{{ $t('modals.peer-view.connected-since') }}: {{ selectedStats.LastSessionStart }}</li>
-                    <li>{{ $t('modals.peer-view.endpoint') }}: {{ selectedStats.EndpointAddress }}</li>
+                    <li>{{ $t('modals.peer-view.endpoint') }}: {{ selectedStats.EndpointAddress }}
+                      <span v-if="selectedStats.Transport" class="badge bg-secondary">{{ selectedStats.Transport }}</span></li>
                   </ul>
                 </div>
               </div>

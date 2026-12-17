@@ -43,6 +43,8 @@ export function freshInterface() {
     PeerDefPreDown: "",
     PeerDefPostDown: "",
 
+    Transports: [],
+
     TotalPeers: 0,
     EnabledPeers: 0,
     Filename: ""

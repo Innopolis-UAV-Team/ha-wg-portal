@@ -77,6 +77,9 @@ func (m *Manager) SetPeerValidator(fn PeerValidator) {
 }
 
 func (m Manager) validatePeer(ctx context.Context, peer *domain.Peer) error {
+	if err := m.validatePeerTransports(ctx, peer); err != nil {
+		return err
+	}
 	if m.peerValidator == nil { // Manager literals in tests
 		return nil
 	}

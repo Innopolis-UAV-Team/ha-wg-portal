@@ -3,7 +3,7 @@ definitions:
     clientapi.Exit:
         properties:
             EgressIp:
-                description: 'the public address its traffic leaves from (the source of its last poll); "" before'
+                description: the public address its traffic leaves from (the source of its last poll); "" before
                 type: string
             Healthy:
                 description: the exit polled within 3 poll intervals
@@ -89,6 +89,11 @@ definitions:
                 items:
                     type: string
                 type: array
+            Transports:
+                description: what the jumpers offer besides plain WireGuard
+                items:
+                    $ref: '#/definitions/clientapi.Transport'
+                type: array
             TunnelIp:
                 description: 'exit mode: the exit''s own tunnel address'
                 type: string
@@ -98,6 +103,21 @@ definitions:
             Exit:
                 description: '"" = interface default, ExitNone, or an exit peer id'
                 type: string
+        type: object
+    clientapi.Transport:
+        properties:
+            Awg:
+                additionalProperties:
+                    type: string
+                description: 'awg: the profile, the lines of an AmneziaWG config'
+                type: object
+            Kind:
+                type: string
+            Path:
+                description: 'tls: the secret path'
+                type: string
+            Port:
+                type: integer
         type: object
     domain.HaJoinToken:
         properties:
@@ -451,6 +471,11 @@ definitions:
                 description: TotalPeers is the total number of peers for this interface.
                 readOnly: true
                 type: integer
+            Transports:
+                description: 'Transports are the listeners against DPI every HA node runs for this interface: at most one, AmneziaWG ("awg"). Port 0 picks a free one. Omit it on update to preserve the current setting.'
+                items:
+                    $ref: '#/definitions/clientapi.Transport'
+                type: array
         required:
             - Identifier
             - Mode
@@ -918,8 +943,7 @@ paths:
                     description: Service Unavailable
                     schema:
                         $ref: '#/definitions/models.Error'
-            summary: The coordinator's client API public key and pinned addresses (used
-                by wgp-client --coordinator).
+            summary: The coordinator's client API public key and pinned addresses (used by wgp-client --coordinator).
             tags:
                 - Client
     /client/poll:
@@ -1145,7 +1169,7 @@ paths:
         put:
             description: |-
                 This endpoint updates an existing interface with the provided data. All required fields must be filled (e.g. name, private key, public key, ...).
-                Backend must be a configured backend ID. Omitted Backend and CreateDefaultPeer fields preserve their existing values. Server-managed metadata is preserved.
+                Backend must be a configured backend ID. Omitted Backend, CreateDefaultPeer and Transports fields preserve their existing values. Server-managed metadata is preserved.
             operationId: interfaces_handleUpdatePut
             parameters:
                 - description: The interface identifier.

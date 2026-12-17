@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/netip"
 	"strings"
+
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // Config is a managed config: a wg-quick config plus the "# wgp-*" coordinator lines.
@@ -27,6 +29,12 @@ type Config struct {
 	Coordinator    string       // base URL, e.g. https://portal.example.com
 	CoordinatorIps []netip.Addr // pinned addresses of the coordinator
 	CoordinatorKey string       // base64 X25519 public key
+
+	// before the first poll, which may be blocked as well; the poll answer replaces them
+	Jumpers    []clientapi.Jumper
+	JumperIp   string // their tunnel address, for the health pings
+	Transports []clientapi.Transport
+	Strategy   string // Linux: the transport to use, written by transport-set; "" = plain
 }
 
 // PublicKey returns the public key of the config's private key.
@@ -63,6 +71,26 @@ func ParseConfig(r io.Reader) (*Config, error) {
 				c.CoordinatorIps = append(c.CoordinatorIps, ip)
 			case "coordinator-key":
 				c.CoordinatorKey = v
+			case "jumper":
+				f := strings.Fields(v) // <node id> <ip>:<port> <TLS host or ->
+				if len(f) < 2 {
+					return nil, fmt.Errorf("wgp-jumper %q: want <node id> <ip>:<port>", v)
+				}
+				ap, err := netip.ParseAddrPort(f[1])
+				if err != nil {
+					return nil, fmt.Errorf("wgp-jumper %q: %w", v, err)
+				}
+				c.Jumpers = append(c.Jumpers, clientapi.Jumper{NodeId: f[0], Ip: ap.Addr().String(), Port: int(ap.Port())})
+			case "jumper-ip":
+				c.JumperIp = v
+			case "transport":
+				t, err := clientapi.ParseTransport(v)
+				if err != nil {
+					return nil, fmt.Errorf("wgp-transport: %w", err)
+				}
+				c.Transports = append(c.Transports, t)
+			case "strategy":
+				c.Strategy = v
 			}
 			continue
 		}

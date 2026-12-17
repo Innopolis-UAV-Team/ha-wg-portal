@@ -3,10 +3,12 @@ package wgpclient
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -66,7 +68,11 @@ type client struct {
 	resp        *clientapi.PollResponse // the coordinator's answer, live or cached; nil before the first
 	pickExit    bool                    // nothing was cached: pick a random exit at the first poll
 	jumper      clientapi.Jumper        // NodeId "": the config's endpoint, before any answer
-	endpoint    netip.AddrPort          // the pinned endpoint; invalid until the tunnel is up
+	addr        netip.AddrPort          // the jumper's plain WireGuard address; invalid until a jumper is chosen
+	strategy    func() string           // the transport the user wants
+	via         clientapi.Transport     // the transport in use
+	proc        io.Closer               // its processor on this host, nil for plain
+	endpoint    netip.AddrPort          // the tunnel's pinned endpoint: addr, or the processor; invalid without one
 	jumperFails int
 	failed      map[string]time.Time // jumper node id -> when it failed
 	exitFails   map[string]int       // exit peer id -> failed pings in a row (on the current jumper)
@@ -76,8 +82,13 @@ type client struct {
 }
 
 func newClient(cfg *Config, tun Tunnel, pickExit bool) *client {
-	return &client{cfg: cfg, tun: tun, ping: pingICMP, now: time.Now, rng: rand.New(rand.NewPCG(rand.Uint64(), 0)),
-		pickExit: pickExit, failed: map[string]time.Time{}, exitFails: map[string]int{}, healBackoff: healMin}
+	c := &client{cfg: cfg, tun: tun, ping: pingICMP, now: time.Now, rng: rand.New(rand.NewPCG(rand.Uint64(), 0)),
+		pickExit: pickExit, failed: map[string]time.Time{}, exitFails: map[string]int{}, healBackoff: healMin,
+		strategy: func() string { return cfg.Strategy }}
+	if len(cfg.Jumpers) > 0 { // what the config knows stands in for the first answer
+		c.resp = &clientapi.PollResponse{Jumpers: cfg.Jumpers, JumperIp: cfg.JumperIp, Transports: cfg.Transports}
+	}
+	return c
 }
 
 func pingICMP(ctx context.Context, ip netip.Addr) bool {
@@ -101,7 +112,7 @@ func (c *client) update(resp *clientapi.PollResponse) (string, bool) {
 		if len(order) == 0 {
 			break // keep the config's endpoint
 		}
-		if ep, _ := jumperEndpoint(order[0]); ep == c.endpoint {
+		if ep, _ := jumperEndpoint(order[0]); ep == c.addr {
 			c.jumper = order[0] // the config's endpoint is that jumper: keep the session
 		} else {
 			c.use(order[0], "first coordinator answer")
@@ -115,12 +126,12 @@ func (c *client) update(resp *clientapi.PollResponse) (string, bool) {
 			c.use(j, "preferred jumper changed")
 		}
 	default:
-		if ep, _ := jumperEndpoint(cur); ep != c.endpoint {
+		if ep, _ := jumperEndpoint(cur); ep != c.addr {
 			c.use(cur, "endpoint changed")
 		}
 		c.jumper = cur
 	}
-	c.applyTunnel(false) // allowed IPs and MTU may have changed
+	c.refresh() // allowed IPs, MTU and transports may have changed
 
 	if resp.AssignedExit != "" {
 		c.pickExit = false
@@ -140,22 +151,23 @@ func (c *client) update(resp *clientapi.PollResponse) (string, bool) {
 
 // tick is one round of the health loop. It returns an exit to set with PUT /client/exit, if any.
 func (c *client) tick(ctx context.Context) (string, bool) {
-	if !c.endpoint.IsValid() {
+	if !c.addr.IsValid() {
 		c.start()
-		if !c.endpoint.IsValid() {
+		if !c.addr.IsValid() {
 			return "", false
 		}
 	}
-	if ep, err := c.tun.Endpoint(); err == nil && ep.IsValid() && ep != c.endpoint {
+	if ep, err := c.tun.Endpoint(); err == nil && ep.IsValid() && c.endpoint.IsValid() && ep != c.endpoint {
 		slog.Warn(fmt.Sprintf("endpoint roamed to %s, reset to %s", ep, c.endpoint))
 		c.applyTunnel(true)
 	} else {
-		c.applyTunnel(false) // recreates a deleted interface, follows changes of the host's networks
+		c.refresh() // recreates a deleted interface, follows changes of the host's networks and of the strategy
 	}
 
-	if ip := c.jumperIp(); ip.IsValid() && !c.ping(ctx, ip) {
+	// a transport that cannot connect counts as a failed ping
+	if ip := c.jumperIp(); ip.IsValid() && (!c.endpoint.IsValid() || !c.ping(ctx, ip)) {
 		c.jumperFails++
-		slog.Info("jumper does not answer", "jumper", jumperName(c.jumper, c.endpoint), "ping", ip,
+		slog.Info("jumper does not answer", "jumper", jumperName(c.jumper, c.addr), "transport", c.via.Kind, "ping", ip,
 			"failures", c.jumperFails)
 		if c.jumperFails >= failThreshold {
 			c.failover(fmt.Sprintf("%d pings to %s failed", c.jumperFails, ip))
@@ -166,18 +178,74 @@ func (c *client) tick(ctx context.Context) (string, bool) {
 	return c.checkExits(ctx)
 }
 
-// start uses the config's endpoint: there is no coordinator answer, not even a cached one.
+// start uses the config's endpoint: there is no coordinator answer, not even a cached one. If its name does not
+// resolve, one of the config's jumpers will do.
 func (c *client) start() {
 	addr, err := net.ResolveUDPAddr("udp", c.cfg.PeerEndpoint)
 	if err != nil {
 		slog.Error("cannot resolve the config's endpoint", "endpoint",
 			c.cfg.PeerEndpoint, "error", err)
+		if order := jumperOrder(c.resp, c.rng); len(order) > 0 {
+			c.use(order[0], "")
+		}
 		return
 	}
 	ap := addr.AddrPort()
-	c.jumper, c.endpoint, c.jumperFails = clientapi.Jumper{}, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), 0
-	slog.Info("using the config's endpoint", "endpoint", c.endpoint)
+	ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+	c.jumper = clientapi.Jumper{}
+	if c.resp != nil {
+		for _, j := range c.resp.Jumpers {
+			if ep, ok := jumperEndpoint(j); ok && ep == ap {
+				c.jumper = j
+			}
+		}
+	}
+	slog.Info("using the config's endpoint", "endpoint", ap)
+	c.connect(ap)
+}
+
+// transport is the one to use now: the user's strategy if the jumpers offer it, else plain WireGuard.
+func (c *client) transport() clientapi.Transport {
+	if c.resp != nil {
+		for _, t := range c.resp.Transports {
+			if t.Kind == c.strategy() {
+				return t
+			}
+		}
+	}
+	return clientapi.Transport{Kind: clientapi.TransportPlain}
+}
+
+// connect points the tunnel at the jumper address addr, through the transport, with a new session. The old processor
+// closes last, so no stale packet of the old jumper reaches the tunnel.
+func (c *client) connect(addr netip.AddrPort) {
+	old := c.proc
+	c.addr, c.jumperFails, c.via = addr, 0, c.transport()
+	if s := c.strategy(); s != "" && s != c.via.Kind {
+		slog.Warn("the jumpers do not offer this transport, using plain WireGuard", "transport", s)
+	}
+	var err error
+	if c.endpoint, c.proc, err = dialTransport(c.via, addr); err != nil {
+		slog.Error("cannot start the transport", "transport", c.via.Kind, "jumper", addr, "error", err)
+		if err := c.tun.Remove(); err != nil { // it may still run over plain WireGuard, which the user wants to hide
+			slog.Error("cannot remove "+tunnelName, "error", err)
+		}
+	}
 	c.applyTunnel(true)
+	if old != nil {
+		_ = old.Close()
+	}
+}
+
+// refresh applies the current state to the tunnel; a changed strategy or transport setting reconnects.
+func (c *client) refresh() {
+	if c.addr.IsValid() && (!c.endpoint.IsValid() || !reflect.DeepEqual(c.via, c.transport())) {
+		fails := c.jumperFails // a transport that keeps failing must still count up to a failover
+		c.connect(c.addr)
+		c.jumperFails = fails
+		return
+	}
+	c.applyTunnel(false)
 }
 
 // failover leaves the current jumper after failThreshold failed pings. When every jumper failed within
@@ -200,7 +268,7 @@ func (c *client) failover(reason string) {
 	if order := jumperOrder(c.resp, c.rng); len(order) > 0 {
 		c.use(order[0], reason+", every jumper failed, starting over")
 	} else {
-		c.endpoint = netip.AddrPort{} // resolve the config's endpoint again
+		c.addr, c.endpoint = netip.AddrPort{}, netip.AddrPort{} // resolve the config's endpoint again
 		c.start()
 	}
 }
@@ -208,14 +276,14 @@ func (c *client) failover(reason string) {
 // use switches to jumper j with a new session.
 func (c *client) use(j clientapi.Jumper, reason string) {
 	ep, _ := jumperEndpoint(j)
-	if c.endpoint.IsValid() && j.NodeId != "" {
-		slog.Warn(fmt.Sprintf("FAILOVER jumper %s -> %s: %s", jumperName(c.jumper, c.endpoint), jumperName(j, ep),
+	if c.addr.IsValid() && j.NodeId != "" {
+		slog.Warn(fmt.Sprintf("FAILOVER jumper %s -> %s: %s", jumperName(c.jumper, c.addr), jumperName(j, ep),
 			reason))
 	} else if j.NodeId != "" {
 		slog.Info("using jumper " + jumperName(j, ep))
 	}
-	c.jumper, c.endpoint, c.jumperFails = j, ep, 0
-	c.applyTunnel(true)
+	c.jumper = j
+	c.connect(ep)
 }
 
 func (c *client) checkExits(ctx context.Context) (string, bool) {
@@ -320,13 +388,17 @@ func (c *client) stop() {
 	if err := c.tun.Remove(); err != nil {
 		slog.Warn("cannot remove "+tunnelName, "error", err)
 	}
+	if c.proc != nil {
+		_ = c.proc.Close()
+	}
+	c.proc, c.endpoint = nil, netip.AddrPort{} // refresh reconnects, if the client starts again
 }
 
 // excluded are the addresses that always take the host's normal route: the coordinator and every jumper.
 func (c *client) excluded() []netip.Addr {
 	out := append([]netip.Addr{}, c.cfg.CoordinatorIps...)
-	if c.endpoint.IsValid() {
-		out = append(out, c.endpoint.Addr())
+	if c.addr.IsValid() {
+		out = append(out, c.addr.Addr())
 	}
 	if c.resp != nil {
 		for _, s := range c.resp.CoordinatorIps {

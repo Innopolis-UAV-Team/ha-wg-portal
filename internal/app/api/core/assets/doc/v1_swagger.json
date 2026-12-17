@@ -427,7 +427,7 @@
                 ]
             },
             "put": {
-                "description": "This endpoint updates an existing interface with the provided data. All required fields must be filled (e.g. name, private key, public key, ...).\nBackend must be a configured backend ID. Omitted Backend and CreateDefaultPeer fields preserve their existing values. Server-managed metadata is preserved.",
+                "description": "This endpoint updates an existing interface with the provided data. All required fields must be filled (e.g. name, private key, public key, ...).\nBackend must be a configured backend ID. Omitted Backend, CreateDefaultPeer and Transports fields preserve their existing values. Server-managed metadata is preserved.",
                 "produces": [
                     "application/json"
                 ],
@@ -1960,6 +1960,13 @@
                         "type": "string"
                     }
                 },
+                "Transports": {
+                    "description": "what the jumpers offer besides plain WireGuard",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/clientapi.Transport"
+                    }
+                },
                 "TunnelIp": {
                     "description": "exit mode: the exit's own tunnel address",
                     "type": "string"
@@ -1972,6 +1979,28 @@
                 "Exit": {
                     "description": "\"\" = interface default, ExitNone, or an exit peer id",
                     "type": "string"
+                }
+            }
+        },
+        "clientapi.Transport": {
+            "type": "object",
+            "properties": {
+                "Awg": {
+                    "description": "awg: the profile, the lines of an AmneziaWG config",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "Kind": {
+                    "type": "string"
+                },
+                "Path": {
+                    "description": "tls: the secret path",
+                    "type": "string"
+                },
+                "Port": {
+                    "type": "integer"
                 }
             }
         },
@@ -2469,6 +2498,13 @@
                     "description": "TotalPeers is the total number of peers for this interface.",
                     "type": "integer",
                     "readOnly": true
+                },
+                "Transports": {
+                    "description": "Transports are the listeners against DPI every HA node runs for this interface: at most one, AmneziaWG (\"awg\"). Port 0 picks a free one. Omit it on update to preserve the current setting.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/clientapi.Transport"
+                    }
                 }
             }
         },

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/h44z/wg-portal/internal/app/routing"
@@ -125,6 +124,7 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 	resp := &clientapi.PollResponse{
 		Mode:            clientapi.ModeClient,
 		Jumpers:         []clientapi.Jumper{},
+		Transports:      iface.Transports,
 		Exits:           []clientapi.Exit{},
 		AssignedExit:    state.Exit,
 		PreferredJumper: state.PreferredJumper,
@@ -142,7 +142,7 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 		resp.JumperIp = iface.Addresses[0].Addr
 	}
 
-	port, _ := strconv.Atoi(probePort(*iface))
+	port := iface.ClientPort()
 	if m.cfg.Ha.IsOrchestrator() {
 		nodes, err := m.repo.GetHaNodes(ctx)
 		if err != nil {

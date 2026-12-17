@@ -59,7 +59,8 @@ type StatisticsCollector struct {
 
 	peerChangeEvent chan domain.PeerIdentifier
 
-	owner StatisticsOwner // HA nodes only; nil: this instance writes everything
+	owner   StatisticsOwner // HA nodes only; nil: this instance writes everything
+	resolve func(endpoint string) (remote, transport string)
 }
 
 // StatisticsOwner decides which HA node writes which statistics, so nodes never fight over rows: see "Statistics" in
@@ -73,6 +74,11 @@ type StatisticsOwner interface {
 
 func (c *StatisticsCollector) SetOwner(owner StatisticsOwner) {
 	c.owner = owner
+}
+
+// SetEndpointResolver sets how to find the client behind a transport (transport.Manager.Resolve), on HA nodes.
+func (c *StatisticsCollector) SetEndpointResolver(resolve func(endpoint string) (remote, transport string)) {
+	c.resolve = resolve
 }
 
 func (c *StatisticsCollector) writesPeer(id domain.PeerIdentifier) bool {
@@ -255,6 +261,9 @@ func (c *StatisticsCollector) collectPeerData(ctx context.Context) {
 							p.BytesReceived = peer.BytesUpload      // store bytes that where uploaded from the peer and received by the server
 							p.BytesTransmitted = peer.BytesDownload // store bytes that where received from the peer and sent by the server
 							p.Endpoint = peer.Endpoint
+							if c.resolve != nil {
+								p.Endpoint, p.Transport = c.resolve(peer.Endpoint)
+							}
 							p.LastHandshake = lastHandshake
 							p.CalcConnected(c.cfg.Backend.ReKeyTimeoutInterval)
 

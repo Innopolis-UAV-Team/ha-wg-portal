@@ -1,5 +1,20 @@
 basePath: /api/v0
 definitions:
+  clientapi.Transport:
+    properties:
+      Awg:
+        additionalProperties:
+          type: string
+        description: 'awg: the profile, the lines of an AmneziaWG config'
+        type: object
+      Kind:
+        type: string
+      Path:
+        description: 'tls: the secret path'
+        type: string
+      Port:
+        type: integer
+    type: object
   model.AuditEntry:
     properties:
       ContextUser:
@@ -281,6 +296,11 @@ definitions:
         type: boolean
       TotalPeers:
         type: integer
+      Transports:
+        description: 'HA: listeners against DPI, see docs/design/transports.md'
+        items:
+          $ref: '#/definitions/clientapi.Transport'
+        type: array
     type: object
   model.LoginProviderInfo:
     properties:
@@ -459,6 +479,9 @@ definitions:
         type: string
       LastSessionStart:
         type: string
+      Transport:
+        description: 'HA: how the peer connects: plain, awg; "" = unknown'
+        type: string
     type: object
   model.PeerStats:
     properties:
@@ -615,6 +638,8 @@ definitions:
       CreateDefaultPeer:
         type: boolean
       EditableKeys:
+        type: boolean
+      HaEnabled:
         type: boolean
       LoginFormVisible:
         type: boolean

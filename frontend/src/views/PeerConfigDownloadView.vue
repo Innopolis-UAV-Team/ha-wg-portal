@@ -80,7 +80,7 @@ onMounted(async () => {
   }
 
   const styleParam = route.query.style
-  if (styleParam === "wgquick" || styleParam === "raw") {
+  if (["wgquick", "raw", "awg"].includes(styleParam)) {
     configStyle = styleParam
   }
 

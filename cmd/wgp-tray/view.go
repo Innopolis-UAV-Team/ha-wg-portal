@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/h44z/wg-portal/pkg/clientapi"
 	"github.com/h44z/wg-portal/pkg/wgpclient"
 )
 
@@ -67,6 +68,11 @@ func (s state) lines() []string {
 	}
 	if st.Jumper != "" {
 		l = append(l, "Node: "+st.Jumper)
+	}
+	if st.Transport == clientapi.TransportAwg {
+		l = append(l, "Over AmneziaWG")
+	} else if st.Strategy == clientapi.TransportAwg {
+		l = append(l, "Over WireGuard: the nodes do not offer AmneziaWG")
 	}
 	if e := exitInUse(st); e != "" {
 		l = append(l, "Exit: "+e)

@@ -6,6 +6,7 @@ import (
 	"github.com/h44z/wg-portal/internal"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 type Interface struct {
@@ -48,6 +49,8 @@ type Interface struct {
 	PeerDefPostUp   string `json:"PeerDefPostUp"`   // default action that is executed after the device is up
 	PeerDefPreDown  string `json:"PeerDefPreDown"`  // default action that is executed before the device is down
 	PeerDefPostDown string `json:"PeerDefPostDown"` // default action that is executed after the device is down
+
+	Transports []clientapi.Transport `json:"Transports"` // HA: listeners against DPI, see docs/design/transports.md
 
 	// Calculated values
 
@@ -93,6 +96,7 @@ func NewInterface(src *domain.Interface, peers []domain.Peer) *Interface {
 		PeerDefPostUp:              src.PeerDefPostUp,
 		PeerDefPreDown:             src.PeerDefPreDown,
 		PeerDefPostDown:            src.PeerDefPostDown,
+		Transports:                 src.Transports,
 
 		EnabledPeers: 0,
 		TotalPeers:   0,
@@ -174,6 +178,7 @@ func NewDomainInterface(src *Interface) *domain.Interface {
 		PeerDefPostUp:              src.PeerDefPostUp,
 		PeerDefPreDown:             src.PeerDefPreDown,
 		PeerDefPostDown:            src.PeerDefPostDown,
+		Transports:                 src.Transports,
 	}
 
 	if src.Disabled {

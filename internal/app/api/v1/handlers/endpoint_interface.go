@@ -187,7 +187,7 @@ func (e InterfaceEndpoint) handleCreatePost() http.HandlerFunc {
 // @Tags Interfaces
 // @Summary Update an interface record.
 // @Description This endpoint updates an existing interface with the provided data. All required fields must be filled (e.g. name, private key, public key, ...).
-// @Description Backend must be a configured backend ID. Omitted Backend and CreateDefaultPeer fields preserve their existing values. Server-managed metadata is preserved.
+// @Description Backend must be a configured backend ID. Omitted Backend, CreateDefaultPeer and Transports fields preserve their existing values. Server-managed metadata is preserved.
 // @Param id path string true "The interface identifier."
 // @Param request body models.Interface true "The interface data."
 // @Produce json
@@ -225,7 +225,7 @@ func (e InterfaceEndpoint) handleUpdatePut() http.HandlerFunc {
 		}
 
 		domainInterface := models.NewDomainInterface(&iface)
-		if iface.Backend == nil || iface.CreateDefaultPeer == nil {
+		if iface.Backend == nil || iface.CreateDefaultPeer == nil || iface.Transports == nil {
 			existing, _, err := e.interfaces.GetById(r.Context(), domain.InterfaceIdentifier(id))
 			if err != nil {
 				status, model := ParseServiceError(err)
@@ -237,6 +237,9 @@ func (e InterfaceEndpoint) handleUpdatePut() http.HandlerFunc {
 			}
 			if iface.CreateDefaultPeer == nil {
 				domainInterface.CreateDefaultPeer = existing.CreateDefaultPeer
+			}
+			if iface.Transports == nil {
+				domainInterface.Transports = existing.Transports
 			}
 		}
 

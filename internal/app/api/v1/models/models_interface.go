@@ -6,6 +6,7 @@ import (
 	"github.com/h44z/wg-portal/internal"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // Interface represents a WireGuard interface.
@@ -83,6 +84,9 @@ type Interface struct {
 	// PeerDefPostDown specifies the default action that is executed after the device is down for a new peer.
 	PeerDefPostDown string `json:"PeerDefPostDown"`
 
+	// Transports are the listeners against DPI every HA node runs for this interface: at most one, AmneziaWG ("awg"). Port 0 picks a free one. Omit it on update to preserve the current setting.
+	Transports *[]clientapi.Transport `json:"Transports,omitempty"`
+
 	// Calculated values
 
 	// EnabledPeers is the number of enabled peers for this interface. Only enabled peers are able to connect.
@@ -134,6 +138,7 @@ func NewInterface(src *domain.Interface, peers []domain.Peer) *Interface {
 		PeerDefPostUp:              src.PeerDefPostUp,
 		PeerDefPreDown:             src.PeerDefPreDown,
 		PeerDefPostDown:            src.PeerDefPostDown,
+		Transports:                 &src.Transports,
 
 		EnabledPeers: 0,
 		TotalPeers:   0,
@@ -214,6 +219,9 @@ func NewDomainInterface(src *Interface) *domain.Interface {
 	}
 	if src.CreateDefaultPeer != nil {
 		res.CreateDefaultPeer = *src.CreateDefaultPeer
+	}
+	if src.Transports != nil {
+		res.Transports = *src.Transports
 	}
 
 	return res

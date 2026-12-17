@@ -165,3 +165,11 @@ func TestInterface_CreateDefaultPeers(t *testing.T) {
 	iface4.CreateDefaultPeer = true
 	assert.False(t, iface4.CreateDefaultPeers())
 }
+
+func TestInterface_ClientPort(t *testing.T) {
+	for endpoint, want := range map[string]int{
+		"vpn.example.com:41489": 41489, "[2001:db8::1]:41489": 41489, "vpn.example.com": 41488, "": 41488} {
+		iface := Interface{PeerDefEndpoint: endpoint, ListenPort: 41488}
+		assert.Equal(t, want, iface.ClientPort(), endpoint)
+	}
+}

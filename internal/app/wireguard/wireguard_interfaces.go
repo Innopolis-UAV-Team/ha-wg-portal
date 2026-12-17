@@ -438,6 +438,9 @@ func (m Manager) CreateInterface(ctx context.Context, in *domain.Interface) (*do
 	if err := m.validateInterfaceCreation(ctx, existingInterface, in); err != nil {
 		return nil, fmt.Errorf("creation not allowed: %w", err)
 	}
+	if err := m.validateTransports(ctx, in, nil); err != nil {
+		return nil, fmt.Errorf("creation not allowed: %w", err)
+	}
 
 	in, err = m.saveInterface(ctx, in)
 	if err != nil {
@@ -461,6 +464,9 @@ func (m Manager) UpdateInterface(ctx context.Context, in *domain.Interface) (*do
 	}
 
 	if err := m.validateInterfaceModifications(ctx, existingInterface, in); err != nil {
+		return nil, nil, fmt.Errorf("update not allowed: %w", err)
+	}
+	if err := m.validateTransports(ctx, in, existingPeers); err != nil {
 		return nil, nil, fmt.Errorf("update not allowed: %w", err)
 	}
 

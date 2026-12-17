@@ -16,6 +16,15 @@
 # wgp-coordinator-ip = {{ . }}
 {{- end}}
 # wgp-coordinator-key = {{ .CoordinatorKey }}
+{{- range .Jumpers}}
+# wgp-jumper = {{ . }}
+{{- end}}
+{{- with .JumperIp}}
+# wgp-jumper-ip = {{ . }}
+{{- end}}
+{{- range .Transports}}
+# wgp-transport = {{ . }}
+{{- end}}
 {{- end}}
 
 [Interface]
@@ -32,6 +41,9 @@
 
 # Core settings
 PrivateKey = {{ .Peer.Interface.KeyPair.PrivateKey }}
+{{- range $name, $value := .Awg}}
+{{ $name }} = {{ $value }}
+{{- end}}
 {{- if eq .Style "wgquick"}}
 Address = {{ CidrsToString .Peer.Interface.Addresses }}
 {{- end}}

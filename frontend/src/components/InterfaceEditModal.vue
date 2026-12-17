@@ -167,11 +167,34 @@ watch(() => props.visible, async (newValue, oldValue) => {
           formData.value.PeerDefPostUp = selectedInterface.value.PeerDefPostUp
           formData.value.PeerDefPreDown = selectedInterface.value.PeerDefPreDown
           formData.value.PeerDefPostDown = selectedInterface.value.PeerDefPostDown
+          formData.value.Transports = selectedInterface.value.Transports || []
 
         }
       }
     }
 )
+
+// AmneziaWG, the one transport so far (docs/design/transports.md): its profile as the lines of an AmneziaWG config
+const awgProfile = computed({
+  get: () => Object.entries(formData.value.Transports?.[0]?.Awg || {}).map(([k, v]) => `${k} = ${v}`).join("\n"),
+  set: (text) => {
+    const lines = text.split("\n").map(l => l.trim()).filter(l => l !== "")
+    const port = formData.value.Transports?.[0]?.Port || 0 // 0: the server picks a free one
+    formData.value.Transports = lines.length === 0 ? [] : [{Kind: "awg", Port: port,
+      Awg: Object.fromEntries(lines.map(l => {
+        const i = l.indexOf("=") // the first one, base64 ends in "="
+        return i < 0 ? [l, ""] : [l.slice(0, i).trim(), l.slice(i + 1).trim()]
+      }))}]
+  },
+})
+
+function generateAwgProfile() {
+  const rnd = (min, max) => min + crypto.getRandomValues(new Uint32Array(1))[0] % (max - min + 1)
+  const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+  const jmin = rnd(40, 200)
+  awgProfile.value = `Jc = ${rnd(4, 8)}\nJmin = ${jmin}\nJmax = ${jmin + rnd(200, 700)}\n` +
+      `S1 = ${rnd(12, 100)}\nS2 = ${rnd(12, 100)}\nS3 = ${rnd(12, 60)}\nS4 = ${rnd(12, 20)}\nHeaderProtectionKey = ${key}`
+}
 
 function close() {
   formData.value = freshInterface()
@@ -274,6 +297,7 @@ function handleChangePeerDefDnsSearch(tags) {
 async function save() {
   if (isSaving.value) return
   isSaving.value = true
+  if (formData.value.Mode !== 'server') formData.value.Transports = [] // the field is hidden, and the server refuses them
   try {
     if (props.interfaceId!=='#NEW#') {
       await interfaces.UpdateInterface(selectedInterface.value.Identifier, formData.value)
@@ -505,6 +529,16 @@ async function del() {
               </div>
               <div class="form-group col-md-6">
               </div>
+            </div>
+          </fieldset>
+          <fieldset v-if="formData.Mode==='server' && settings.Setting('HaEnabled')">
+            <legend class="mt-4">{{ $t('modals.interface-edit.header-transports') }}</legend>
+            <div class="form-group">
+              <label class="form-label mt-2" for="awgProfile">{{ $t('modals.interface-edit.awg.label') }}</label>
+              <textarea id="awgProfile" v-model.lazy="awgProfile" aria-describedby="awgProfileHelp" class="form-control font-monospace" rows="8"></textarea>
+              <small id="awgProfileHelp" class="form-text text-muted">{{ $t('modals.interface-edit.awg.description') }}</small>
+              <div v-if="formData.Transports?.[0]?.Port"><small class="text-muted">{{ $t('modals.interface-edit.awg.port') }}: UDP {{ formData.Transports[0].Port }}</small></div>
+              <button class="btn btn-secondary btn-sm mt-2" type="button" @click.prevent="generateAwgProfile">{{ $t('modals.interface-edit.awg.button-generate') }}</button>
             </div>
           </fieldset>
           <fieldset v-if="isHookSupported">

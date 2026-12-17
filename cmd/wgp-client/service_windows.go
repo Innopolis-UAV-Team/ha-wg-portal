@@ -238,6 +238,12 @@ func stopService() error {
 	})
 }
 
+// setTransport asks the service: the strategy is one setting for all its configs.
+func setTransport(_, name string) error {
+	_, err := wgpclient.Call(wgpclient.Request{Cmd: "transport-set", Transport: name})
+	return err
+}
+
 func withService(f func(s *mgr.Service) error) error {
 	m, err := mgr.Connect()
 	if err != nil {

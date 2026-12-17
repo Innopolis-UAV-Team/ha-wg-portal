@@ -16,6 +16,7 @@ type Settings struct {
 	AvailableBackends         []SettingsBackendNames `json:"AvailableBackends"`
 	LoginFormVisible          bool                   `json:"LoginFormVisible"`
 	CreateDefaultPeer         bool                   `json:"CreateDefaultPeer"`
+	HaEnabled                 bool                   `json:"HaEnabled"`
 }
 
 type SettingsBackendNames struct {

@@ -14,7 +14,7 @@ func TestGetPeerConfigManagedLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	render := func(managed *ManagedClient) string {
-		r, err := h.GetPeerConfig(&domain.Peer{Identifier: "peer"}, domain.ConfigStyleWgQuick, managed)
+		r, err := h.GetPeerConfig(&domain.Peer{Identifier: "peer"}, domain.ConfigStyleWgQuick, nil, managed)
 		if err != nil {
 			t.Fatal(err)
 		}

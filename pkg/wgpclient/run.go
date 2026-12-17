@@ -56,12 +56,14 @@ type Hooks struct {
 	StatePath string          // the cache of the last poll answer; "" = StatePath()
 	Report    func(Live)      // called after every round with what the tunnel does now
 	PollNow   <-chan struct{} // poll at once, e.g. after the exit was changed over the pipe
+	Strategy  func() string   // the transport to use (clientapi.Transport*), asked every round; nil = the config's
 	Tunnel    Tunnel          // the tunnel to drive; nil = wgp0 of this platform (InnoAccess passes its adapter)
 }
 
 // Live is what the running config does now.
 type Live struct {
 	Jumper       string // the jumper in use, or the config's endpoint before any coordinator answer
+	Transport    string // how it is reached now (clientapi.Transport*)
 	Jumpers      []clientapi.Jumper
 	Exits        []clientapi.Exit
 	AssignedExit string // as in clientapi.PollResponse
@@ -69,11 +71,16 @@ type Live struct {
 	FullTunnel   bool   // internet traffic goes to an exit (client.fullTunnel)
 }
 
-func (h Hooks) tunnel(cfg *Config) Tunnel {
-	if h.Tunnel != nil {
-		return h.Tunnel
+func (h Hooks) client(cfg *Config, pickExit bool) *client {
+	tun := h.Tunnel
+	if tun == nil {
+		tun = newTunnel(cfg)
 	}
-	return newTunnel(cfg)
+	c := newClient(cfg, tun, pickExit)
+	if h.Strategy != nil {
+		c.strategy = h.Strategy
+	}
+	return c
 }
 
 func (h Hooks) report(c *client) {
@@ -81,8 +88,8 @@ func (h Hooks) report(c *client) {
 		return
 	}
 	l := Live{SplitTunnel: c.noExit, FullTunnel: c.fullTunnel()}
-	if c.endpoint.IsValid() {
-		l.Jumper = jumperName(c.jumper, c.endpoint)
+	if c.addr.IsValid() {
+		l.Jumper, l.Transport = jumperName(c.jumper, c.addr), c.via.Kind
 	}
 	if c.resp != nil {
 		l.Jumpers, l.Exits, l.AssignedExit = c.resp.Jumpers, c.resp.Exits, c.resp.AssignedExit
@@ -110,8 +117,10 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 	if err != nil {
 		cached = nil
 		slog.Info("no cached coordinator answer", "file", statePath, "error", err)
+	} else if len(cached.Transports) == 0 { // cached before they were turned on; the config may be newer
+		cached.Transports = cfg.Transports
 	}
-	c := newClient(cfg, h.tunnel(cfg), cached == nil)
+	c := h.client(cfg, cached == nil)
 	mode := ""               // before any answer: client mode with the config's endpoint
 	waiting := cached == nil // a first start waits for the first poll: an exit host must not come up as a client
 	defer func() {
@@ -230,12 +239,12 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 // runPlain keeps the tunnel of a plain config up: the config's endpoint, no coordinator, no failover or exits.
 func runPlain(ctx context.Context, cfg *Config, h Hooks) error {
 	slog.Info("plain config (no # wgp-coordinator lines): no failover, no exits")
-	c := newClient(cfg, h.tunnel(cfg), false)
+	c := h.client(cfg, false)
 	defer c.stop()
 	t := time.NewTicker(healthInterval)
 	defer t.Stop()
 	for {
-		if !c.endpoint.IsValid() {
+		if !c.addr.IsValid() {
 			c.start() // shortcut: the endpoint name is resolved once; restart the service after it moves
 		} else {
 			c.applyTunnel(false) // recreates a deleted interface, follows changes of the host's networks

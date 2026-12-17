@@ -65,4 +65,5 @@ const (
 
 	ConfigStyleRaw     = "raw"
 	ConfigStyleWgQuick = "wgquick"
+	ConfigStyleAwg     = "awg" // wg-quick for an AmneziaWG app: the awg transport's port and profile
 )

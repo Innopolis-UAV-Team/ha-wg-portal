@@ -431,6 +431,13 @@
       "header-network": "Network",
       "header-crypto": "Cryptography",
       "header-hooks": "Interface Hooks",
+      "header-transports": "Against blocking",
+      "awg": {
+        "label": "AmneziaWG profile",
+        "description": "Every node also accepts AmneziaWG with this profile, for networks that block WireGuard; empty turns it off. It needs an MTU (interface, peer defaults and peers) of at most 1420 - S4. Changing it disconnects clients of AmneziaWG apps until they download their config again; managed clients follow by themselves.",
+        "port": "Port on every node",
+        "button-generate": "Generate a new profile"
+      },
       "header-peer-hooks": "Hooks",
       "header-state": "State",
       "identifier": {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/h44z/wg-portal/internal"
 	"github.com/h44z/wg-portal/internal/config"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 const (
@@ -82,6 +83,9 @@ type Interface struct {
 	PeerDefPreDown  string // default action that is executed before the device is down
 	PeerDefPostDown string // default action that is executed after the device is down
 
+	// Transports are the listeners against DPI every HA node runs for this interface (docs/design/transports.md)
+	Transports []clientapi.Transport `gorm:"serializer:json"`
+
 	// Self-provisioning access control
 	LdapAllowedUsers map[string][]UserIdentifier `gorm:"serializer:json"` // Materialised during LDAP sync, keyed by ProviderName
 }
@@ -144,6 +148,27 @@ func (i *Interface) IsDisabled() bool {
 		return true
 	}
 	return i.Disabled != nil
+}
+
+// ClientPort is the port clients connect to: the one in the peers' default endpoint, which differs from the listen
+// port behind a port forward.
+func (i *Interface) ClientPort() int {
+	if _, port, err := net.SplitHostPort(i.PeerDefEndpoint); err == nil && port != "" {
+		if n, err := strconv.Atoi(port); err == nil {
+			return n
+		}
+	}
+	return i.ListenPort
+}
+
+// Transport returns the interface's transport of that kind, nil if it has none.
+func (i *Interface) Transport(kind string) *clientapi.Transport {
+	for n := range i.Transports {
+		if i.Transports[n].Kind == kind {
+			return &i.Transports[n]
+		}
+	}
+	return nil
 }
 
 func (i *Interface) AddressStr() string {

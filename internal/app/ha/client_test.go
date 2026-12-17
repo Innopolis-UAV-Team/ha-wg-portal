@@ -49,9 +49,11 @@ func TestClientApi(t *testing.T) {
 
 	addr, err := domain.CidrFromString("10.11.12.1/24")
 	require.NoError(t, err)
+	transports := []clientapi.Transport{{Kind: clientapi.TransportAwg, Port: 51801, Awg: map[string]string{"S1": "12"}}}
 	require.NoError(t, repo.SaveInterface(ctx, "wg0", func(*domain.Interface) (*domain.Interface, error) {
 		return &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer, ListenPort: 51820,
-			PeerDefEndpoint: "vpn.example.com:51821", PeerDefMtu: 1380, Addresses: []domain.Cidr{addr}}, nil
+			PeerDefEndpoint: "vpn.example.com:51821", PeerDefMtu: 1380, Addresses: []domain.Cidr{addr},
+			Transports: transports}, nil
 	}))
 	client, _ := domain.NewFreshKeypair()
 	exit, _ := domain.NewFreshKeypair()
@@ -88,6 +90,7 @@ func TestClientApi(t *testing.T) {
 		Mode: clientapi.ModeClient,
 		Jumpers: []clientapi.Jumper{{NodeId: "node-a", MeshIndex: 1, Ip: "203.0.113.10", Port: 51821,
 			Healthy: true, Draining: true}}, // the IP, never the Endpoint name
+		Transports:      transports,
 		Exits:           []clientapi.Exit{{PeerId: string(exitId), Name: "10.11.12.20/32", TunnelIp: "10.11.12.20"}},
 		PreferredJumper: "node-a",
 		Mtu:             1380,

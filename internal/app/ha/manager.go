@@ -269,7 +269,7 @@ func (m *Manager) probeTarget(ctx context.Context) (ProbeTarget, error) {
 				continue
 			}
 			return ProbeTarget{
-				Endpoint:        probePort(iface),
+				Endpoint:        strconv.Itoa(iface.ClientPort()),
 				ServerPublicKey: iface.PublicKey,
 				ClientKeys:      peer.Interface.KeyPair,
 				PresharedKey:    peer.PresharedKey,
@@ -279,15 +279,6 @@ func (m *Manager) probeTarget(ctx context.Context) (ProbeTarget, error) {
 		}
 	}
 	return ProbeTarget{}, errors.New("no enabled server interface with a probe peer")
-}
-
-// probePort is the port clients connect to: the one in the peers' default endpoint, which differs from the
-// listen port behind a port forward. The host part is ignored, probeVia dials every node IP directly.
-func probePort(iface domain.Interface) string {
-	if _, port, err := net.SplitHostPort(iface.PeerDefEndpoint); err == nil && port != "" {
-		return port
-	}
-	return strconv.Itoa(iface.ListenPort)
 }
 
 // ensureProbePeers creates the node probe peer for every server interface that misses one, and deletes the probe
@@ -413,7 +404,7 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 	port := 0
 	for _, iface := range interfaces {
 		if iface.Type == domain.InterfaceTypeServer && !iface.IsDisabled() {
-			port, _ = strconv.Atoi(probePort(iface))
+			port = iface.ClientPort()
 			break
 		}
 	}
