@@ -2,6 +2,7 @@
 #   WG_PORTAL_HA_ORCHESTRATOR_URL=https://portal.example.com WG_PORTAL_HA_JOIN_TOKEN=<token> docker compose -f docker-compose.ha-node.yml up -d
 # Afterwards the token is no longer needed (./data/ha/joined exists).
 # Optional in .env: WG_PORTS (default 51820): every WireGuard listen port of the cluster, a range like 51820-51829.
+#   WG_PORTAL_HA_RECONCILE_INTERVAL (default 5s here): how often the node applies database changes.
 # No host networking: the WireGuard interfaces live in the network namespace of the "net" service. Inspect them with
 #   docker compose -f docker-compose.ha-node.yml exec wg-portal wg show
 services:
@@ -69,6 +70,8 @@ services:
     depends_on: [mariadb]
     environment:
       WG_PORTAL_CONFIG: /app/data/ha/config.yml # written by ha-init
+      # how soon DB changes reach this node's kernel, e.g. a managed client's exit choice (wg-portal's default: 30s)
+      WG_PORTAL_HA_RECONCILE_INTERVAL: ${WG_PORTAL_HA_RECONCILE_INTERVAL:-5s}
     volumes:
       - /etc/wireguard:/etc/wireguard
       - ./data:/app/data

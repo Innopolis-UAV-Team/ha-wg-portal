@@ -506,7 +506,7 @@ node has published its key, the others have no `wgm` link to it and route its cl
 | `data_dir` | `data/ha` | CA, certificates, `galera.cnf`, generated node config |
 | `heartbeat_interval` | `10s` | Node heartbeat |
 | `heartbeat_timeout` | `60s` | A node with an older heartbeat does not write the statistics of peers located nowhere |
-| `reconcile_interval` | `30s` | How often nodes apply database changes to the kernel |
+| `reconcile_interval` | `30s` | How often nodes apply database changes to the kernel (`docker-compose.ha-node.yml` sets `5s`, so a managed client's exit change applies within seconds) |
 | `probe_interval` / `probe_timeout` | `30s` / `15s` | Health probes (information for the UI and managed clients) |
 | `probe_url` | `<web.external_url><web.base_path>/api/v1/client/ip` | Returns the caller IP as plain text |
 | `coordinator_ips` | `public_ip` | Orchestrator addresses pinned in managed client configs (list) |
