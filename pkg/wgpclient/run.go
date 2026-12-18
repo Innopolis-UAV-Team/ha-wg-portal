@@ -1,6 +1,7 @@
 package wgpclient
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -42,7 +43,9 @@ type Hooks struct {
 	Report    func(Live)      // called after every round with what the tunnel does now
 	PollNow   <-chan struct{} // poll at once, e.g. after the exit was changed
 	Strategy  func() string   // the transport to use (clientapi.Transport*), asked every round; nil = the config's
-	Tunnel    Tunnel          // the tunnel to drive; nil = wgp0 of this host (Linux)
+	Tunnel    Tunnel          // the tunnel to drive; nil = a WireGuard interface of this host (Linux)
+	Interface string          // its name; "" = wgp0
+	Userspace bool            // WireGuard in this process (wireguard-go) even if the kernel has it
 }
 
 // Live is what the running config does now.
@@ -59,7 +62,7 @@ type Live struct {
 func (h Hooks) client(cfg *Config, pickExit bool) *client {
 	tun := h.Tunnel
 	if tun == nil {
-		tun = newTunnel(cfg)
+		tun = newTunnel(cfg, cmp.Or(h.Interface, "wgp0"), h.Userspace)
 	}
 	c := newClient(cfg, tun, pickExit)
 	if h.Strategy != nil {

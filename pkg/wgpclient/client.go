@@ -15,7 +15,6 @@ import (
 	"time"
 
 	probing "github.com/prometheus-community/pro-bing"
-	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/h44z/wg-portal/pkg/clientapi"
@@ -27,7 +26,6 @@ import (
 // third-party host.
 
 const (
-	tunnelName     = "wgp0"
 	healthInterval = 5 * time.Second
 	pingTimeout    = 2 * time.Second
 	failThreshold  = 3               // failed pings in a row before a jumper or an exit counts as failed
@@ -228,7 +226,7 @@ func (c *client) connect(addr netip.AddrPort) {
 	if c.endpoint, c.proc, err = dialTransport(c.via, addr, c.jumper.TlsHost); err != nil {
 		slog.Error("cannot start the transport", "transport", c.via.Kind, "jumper", addr, "error", err)
 		if err := c.tun.Remove(); err != nil { // it may still run over plain WireGuard, which the user wants to hide
-			slog.Error("cannot remove "+tunnelName, "error", err)
+			slog.Error("cannot remove the tunnel", "error", err)
 		}
 	}
 	c.applyTunnel(true)
@@ -258,9 +256,9 @@ func (c *client) failover(reason string) {
 	}
 	c.failed = map[string]time.Time{}
 	if !c.now().Before(c.nextHeal) {
-		slog.Warn("AUTO-HEAL: every jumper failed, recreating "+tunnelName, "retryIn", c.healBackoff)
+		slog.Warn("AUTO-HEAL: every jumper failed, recreating the tunnel", "retryIn", c.healBackoff)
 		if err := c.tun.Remove(); err != nil {
-			slog.Error("cannot remove "+tunnelName, "error", err)
+			slog.Error("cannot remove the tunnel", "error", err)
 		}
 		c.nextHeal = c.now().Add(c.healBackoff)
 		c.healBackoff = min(2*c.healBackoff, healMax)
@@ -358,7 +356,7 @@ func (c *client) applyTunnel(newSession bool) {
 	s := TunnelSpec{Endpoint: c.endpoint, Mtu: c.mtu(),
 		AllowedIps: allowedIps(prefixes, split, c.excluded(), c.tun.LocalPrefixes(), vpn)}
 	if err := c.tun.Apply(s, newSession); err != nil {
-		slog.Error("cannot configure "+tunnelName, "error", err)
+		slog.Error("cannot configure the tunnel", "error", err)
 	}
 }
 
@@ -386,7 +384,7 @@ func defaultRoutes(addrs []netip.Prefix) []netip.Prefix {
 
 func (c *client) stop() {
 	if err := c.tun.Remove(); err != nil {
-		slog.Warn("cannot remove "+tunnelName, "error", err)
+		slog.Warn("cannot remove the tunnel", "error", err)
 	}
 	if c.proc != nil {
 		_ = c.proc.Close()
@@ -598,19 +596,4 @@ func deviceConfig(cfg *Config, s TunnelSpec, newSession bool) (wgtypes.Config, e
 		c.ReplacePeers, c.ListenPort = true, &port
 	}
 	return c, nil
-}
-
-// deviceEndpoint is the peer endpoint of wgp0 as WireGuard uses it now.
-func deviceEndpoint() (netip.AddrPort, error) {
-	wg, err := wgctrl.New()
-	if err != nil {
-		return netip.AddrPort{}, err
-	}
-	defer wg.Close()
-	dev, err := wg.Device(tunnelName)
-	if err != nil || len(dev.Peers) == 0 || dev.Peers[0].Endpoint == nil {
-		return netip.AddrPort{}, err
-	}
-	ap := dev.Peers[0].Endpoint.AddrPort()
-	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
 }

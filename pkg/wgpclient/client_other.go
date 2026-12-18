@@ -12,7 +12,7 @@ type noTunnel struct{}
 
 var errNoClientMode = errors.New("client mode runs on Linux only; on Windows use InnoAccess")
 
-func newTunnel(*Config) Tunnel { return noTunnel{} }
+func newTunnel(*Config, string, bool) Tunnel { return noTunnel{} }
 
 func (noTunnel) Apply(TunnelSpec, bool) error      { return errNoClientMode }
 func (noTunnel) Endpoint() (netip.AddrPort, error) { return netip.AddrPort{}, errNoClientMode }

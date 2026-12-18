@@ -5,6 +5,7 @@ package wgpclient
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -14,33 +15,43 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/ipc"
+	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/wgctrl"
 )
 
-// Client mode on Linux: wgp0 by netlink + wgctrl, the allowed IPs as routes in the main table, DNS by resolvectl.
+// Client mode on Linux: one WireGuard interface (wgp0 unless the host names it) by netlink + wgctrl, the allowed IPs
+// as routes in the main table, DNS by resolvectl. Without WireGuard in the kernel, or when asked, the interface is a
+// tun device run by wireguard-go in this process; wgctrl reaches it through its socket in /var/run/wireguard, so
+// everything else stays the same.
 //
 // Debugging: wg show wgp0; ip route show dev wgp0; resolvectl status wgp0; journalctl -u wgp-client.
 
 type linuxTunnel struct {
-	cfg  *Config
-	last *TunnelSpec // what was applied to the current wgp0
+	cfg       *Config
+	name      string
+	userspace bool        // always wireguard-go
+	last      *TunnelSpec // what was applied to the current interface
+	device    io.Closer   // the wireguard-go device of the current interface, nil for a kernel one
 }
 
-func newTunnel(cfg *Config) Tunnel { return &linuxTunnel{cfg: cfg} }
+func newTunnel(cfg *Config, name string, userspace bool) Tunnel {
+	return &linuxTunnel{cfg: cfg, name: name, userspace: userspace}
+}
 
 func (t *linuxTunnel) Apply(s TunnelSpec, newSession bool) error {
-	link, err := netlink.LinkByName(tunnelName)
+	// shortcut: an interface of that name left by a crash is reused even if it is a kernel one and userspace is
+	// forced; it is replaced at the next AUTO-HEAL or restart
+	link, err := netlink.LinkByName(t.name)
 	if err != nil {
-		attrs := netlink.NewLinkAttrs()
-		attrs.Name = tunnelName
-		if err := netlink.LinkAdd(&netlink.GenericLink{LinkAttrs: attrs, LinkType: "wireguard"}); err != nil {
-			return fmt.Errorf("ip link add %s: %w", tunnelName, err)
-		}
-		if link, err = netlink.LinkByName(tunnelName); err != nil {
+		t.closeDevice() // its interface vanished: free its socket for the new one
+		if link, err = t.create(s.Mtu); err != nil {
 			return err
 		}
 		t.last = nil
-		slog.Info("created "+tunnelName, "endpoint", s.Endpoint)
+		slog.Info("created "+t.name, "endpoint", s.Endpoint, "userspace", t.device != nil)
 	}
 	if !newSession && t.last != nil && reflect.DeepEqual(*t.last, s) {
 		return nil
@@ -67,23 +78,98 @@ func (t *linuxTunnel) Apply(s TunnelSpec, newSession bool) error {
 		return fmt.Errorf("wgctrl: %w", err)
 	}
 	defer wg.Close()
-	if err := wg.ConfigureDevice(tunnelName, devCfg); err != nil {
-		return fmt.Errorf("configure %s: %w", tunnelName, err)
+	if err := wg.ConfigureDevice(t.name, devCfg); err != nil {
+		return fmt.Errorf("configure %s: %w", t.name, err)
 	}
 	if err := netlink.LinkSetUp(link); err != nil {
-		return fmt.Errorf("ip link set %s up: %w", tunnelName, err)
+		return fmt.Errorf("ip link set %s up: %w", t.name, err)
 	}
 	if err := setRoutes(link, s.AllowedIps); err != nil {
 		return err
 	}
 	if created {
-		setDns(t.cfg.Dns)
+		setDns(t.name, t.cfg.Dns)
 	}
 	t.last = &s
 	return nil
 }
 
-// setRoutes keeps exactly the allowed IPs as routes dev wgp0 in the main table.
+// create makes the interface: a kernel WireGuard link, or a wireguard-go device if the kernel has no WireGuard
+// (EOPNOTSUPP, what it says for an unknown link type after trying to load the module) or userspace is set. Any other
+// error, such as EPERM, is returned: a missing capability must not look like a missing module.
+func (t *linuxTunnel) create(mtu int) (netlink.Link, error) {
+	if !t.userspace {
+		attrs := netlink.NewLinkAttrs()
+		attrs.Name = t.name
+		err := netlink.LinkAdd(&netlink.GenericLink{LinkAttrs: attrs, LinkType: "wireguard"})
+		if err == nil {
+			return netlink.LinkByName(t.name)
+		}
+		if !errors.Is(err, unix.EOPNOTSUPP) {
+			return nil, fmt.Errorf("ip link add %s: %w", t.name, err)
+		}
+		slog.Warn("no WireGuard in the kernel, using wireguard-go", "interface", t.name)
+	}
+	dev, err := startUserspace(t.name, mtu)
+	if err != nil {
+		return nil, fmt.Errorf("wireguard-go %s: %w", t.name, err)
+	}
+	t.device = dev
+	return netlink.LinkByName(t.name)
+}
+
+// userspaceDevice is a wireguard-go device with its UAPI socket, which is how wgctrl configures it.
+type userspaceDevice struct {
+	dev  *device.Device
+	uapi net.Listener
+}
+
+func startUserspace(name string, mtu int) (*userspaceDevice, error) {
+	tdev, err := tun.CreateTUN(name, mtu)
+	if err != nil {
+		return nil, err
+	}
+	logger := &device.Logger{Verbosef: device.DiscardLogf, Errorf: func(format string, args ...any) {
+		slog.Warn(fmt.Sprintf(format, args...), "interface", name)
+	}}
+	dev := device.NewDevice(tdev, conn.NewDefaultBind(), logger) // owns tdev from here on
+	file, err := ipc.UAPIOpen(name)
+	if err != nil {
+		dev.Close()
+		return nil, err
+	}
+	uapi, err := ipc.UAPIListen(name, file) // deletes the socket file when closed, so a new device can reopen it
+	file.Close()
+	if err != nil {
+		dev.Close()
+		return nil, err
+	}
+	go func() {
+		for {
+			c, err := uapi.Accept()
+			if err != nil {
+				return
+			}
+			go dev.IpcHandle(c)
+		}
+	}()
+	return &userspaceDevice{dev: dev, uapi: uapi}, nil
+}
+
+func (u *userspaceDevice) Close() error {
+	u.uapi.Close()
+	u.dev.Close() // removes the tun interface
+	return nil
+}
+
+func (t *linuxTunnel) closeDevice() {
+	if t.device != nil {
+		t.device.Close()
+		t.device = nil
+	}
+}
+
+// setRoutes keeps exactly the allowed IPs as routes dev <tunnel> in the main table.
 func setRoutes(link netlink.Link, allowed []netip.Prefix) error {
 	keep := map[string]bool{}
 	for _, p := range allowed {
@@ -94,13 +180,13 @@ func setRoutes(link netlink.Link, allowed []netip.Prefix) error {
 				slog.Warn("ip -6 route failed, IPv6 is not tunnelled", "route", p, "error", err)
 				continue
 			}
-			return fmt.Errorf("ip route replace %s dev %s: %w", p, tunnelName, err)
+			return fmt.Errorf("ip route replace %s dev %s: %w", p, link.Attrs().Name, err)
 		}
 		keep[dst.String()] = true
 	}
 	routes, err := netlink.RouteList(link, netlink.FAMILY_ALL)
 	if err != nil {
-		return fmt.Errorf("ip route list dev %s: %w", tunnelName, err)
+		return fmt.Errorf("ip route list dev %s: %w", link.Attrs().Name, err)
 	}
 	for _, r := range routes {
 		if r.Dst != nil && r.Protocol != unix.RTPROT_KERNEL && !keep[r.Dst.String()] {
@@ -110,8 +196,8 @@ func setRoutes(link netlink.Link, allowed []netip.Prefix) error {
 	return nil
 }
 
-// setDns makes wgp0's DNS servers the default for every lookup (~.), as wg-quick does with resolvconf.
-func setDns(dns []string) {
+// setDns makes the tunnel's DNS servers the default for every lookup (~.), as wg-quick does with resolvconf.
+func setDns(name string, dns []string) {
 	var servers []string
 	domains := []string{"~."}
 	for _, d := range dns {
@@ -124,8 +210,8 @@ func setDns(dns []string) {
 	if len(servers) == 0 {
 		return
 	}
-	for _, args := range [][]string{append([]string{"dns", tunnelName}, servers...),
-		append([]string{"domain", tunnelName}, domains...)} {
+	for _, args := range [][]string{append([]string{"dns", name}, servers...),
+		append([]string{"domain", name}, domains...)} {
 		if out, err := exec.Command("resolvectl", args...).CombinedOutput(); err != nil {
 			slog.Warn("resolvectl failed, DNS is not set", "args", args, "error", err,
 				"output", strings.TrimSpace(string(out)))
@@ -133,7 +219,20 @@ func setDns(dns []string) {
 	}
 }
 
-func (t *linuxTunnel) Endpoint() (netip.AddrPort, error) { return deviceEndpoint() }
+// Endpoint is the peer endpoint of the interface as WireGuard uses it now.
+func (t *linuxTunnel) Endpoint() (netip.AddrPort, error) {
+	wg, err := wgctrl.New()
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	defer wg.Close()
+	dev, err := wg.Device(t.name)
+	if err != nil || len(dev.Peers) == 0 || dev.Peers[0].Endpoint == nil {
+		return netip.AddrPort{}, err
+	}
+	ap := dev.Peers[0].Endpoint.AddrPort()
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
+}
 
 func (t *linuxTunnel) LocalPrefixes() []netip.Prefix {
 	addrs, err := netlink.AddrList(nil, netlink.FAMILY_ALL)
@@ -141,7 +240,7 @@ func (t *linuxTunnel) LocalPrefixes() []netip.Prefix {
 		slog.Warn("ip addr list failed", "error", err)
 		return nil
 	}
-	own, _ := netlink.LinkByName(tunnelName)
+	own, _ := netlink.LinkByName(t.name)
 	var out []netip.Prefix
 	for _, a := range addrs {
 		if own != nil && a.LinkIndex == own.Attrs().Index {
@@ -158,7 +257,11 @@ func (t *linuxTunnel) LocalPrefixes() []netip.Prefix {
 
 func (t *linuxTunnel) Remove() error {
 	t.last = nil
-	link, err := netlink.LinkByName(tunnelName)
+	if t.device != nil {
+		t.closeDevice()
+		return nil
+	}
+	link, err := netlink.LinkByName(t.name)
 	if err != nil {
 		var notFound netlink.LinkNotFoundError
 		if errors.As(err, &notFound) {
