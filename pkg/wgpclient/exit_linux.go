@@ -5,13 +5,16 @@ package wgpclient
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -32,6 +35,7 @@ const (
 	markRulePref     = 5750
 	markTableBase    = 0x5750
 	maxMeshIndex     = 63
+	exitPortBase     = 51900 // domain.ExitPortBase: wgx<slot> on the jumper listens on exitPortBase + slot
 )
 
 type ipFamily struct {
@@ -86,6 +90,18 @@ func applyExit(cfg *Config, resp *clientapi.PollResponse) error {
 		return fmt.Errorf("wgctrl: %w", err)
 	}
 	defer wg.Close()
+	seen := map[linkKey]bool{}
+	for _, j := range resp.Jumpers {
+		if ip, err := netip.ParseAddr(j.Ip); err == nil {
+			seen[linkKey{j.MeshIndex, ip, resp.ExitPort}] = true
+		}
+	}
+	for key, l := range exitLinks { // jumpers that left, or whose address or exit port changed
+		if !seen[key] {
+			l.close()
+			delete(exitLinks, key)
+		}
+	}
 	want := map[int]bool{}
 	for _, j := range resp.Jumpers {
 		ip, err := netip.ParseAddr(j.Ip)
@@ -94,8 +110,17 @@ func applyExit(cfg *Config, resp *clientapi.PollResponse) error {
 				"ip", j.Ip)
 			continue
 		}
-		endpoint := net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, uint16(resp.ExitPort)))
-		if err := ensureJumperLink(wg, cfg, resp.Mtu, j.MeshIndex, endpoint, subnets); err != nil {
+		key := linkKey{j.MeshIndex, ip, resp.ExitPort}
+		l, newPort, old := climb(key, j, resp, lastHandshake(wg, jumperLinkPrefix+strconv.Itoa(j.MeshIndex)))
+		endpoint := netip.AddrPortFrom(ip, uint16(resp.ExitPort))
+		if l.proc != nil {
+			endpoint = l.local
+		}
+		err = ensureJumperLink(wg, cfg, resp.Mtu, j.MeshIndex, net.UDPAddrFromAddrPort(endpoint), subnets, newPort)
+		if old != nil {
+			old.Close() // after the endpoint moved: no packet of the tunnel goes to a closed socket
+		}
+		if err != nil {
 			return fmt.Errorf("%s%d: %w", jumperLinkPrefix, j.MeshIndex, err)
 		}
 		want[j.MeshIndex] = true
@@ -109,8 +134,91 @@ func applyExit(cfg *Config, resp *clientapi.PollResponse) error {
 	return applyExitChains(want, subnets)
 }
 
+// exitStale is how long a link may go without a handshake before it takes the next step; the jumper stops using an exit
+// link after the same time (domain.ExitHandshakeFresh).
+const exitStale = 180 * time.Second
+
+// exitLink is the ladder state of one jumper link (docs/design/exit-transports.md): plain, plain on a new port, then
+// TLS. Only applyExit and removeExit use it, on Run's goroutine.
+type exitLink struct {
+	step  int       // 1 plain, 2 plain on a new port, 3 and up: TLS if the jumper offers it, else again a new port
+	since time.Time // when the step was taken
+	proc  io.Closer // the TLS processor, nil on plain
+	local netip.AddrPort
+}
+
+type linkKey struct {
+	n    int
+	ip   netip.Addr
+	port int
+}
+
+var (
+	exitLinks = map[linkKey]*exitLink{}
+	clock     = time.Now // for the tests
+	dialExit  = dialTransport
+)
+
+func (l *exitLink) close() {
+	if l.proc != nil {
+		l.proc.Close()
+		l.proc = nil
+	}
+}
+
+// climb returns the link's state for this apply: a stale link takes the next step, which always means a new listen
+// port (a new flow on the path) and from step 3 a new TLS processor. old is the processor to close once the endpoint
+// moved. A jumper the coordinator cannot reach starts over on plain: it may be down, not blocked.
+func climb(key linkKey, j clientapi.Jumper, resp *clientapi.PollResponse, handshake time.Time) (l *exitLink,
+	newPort bool, old io.Closer) {
+	now := clock()
+	l = exitLinks[key]
+	if l == nil || !j.Healthy { // every unhealthy poll: once it is back, the link gets its full 180 s
+		if l != nil {
+			old = l.proc
+		}
+		l = &exitLink{step: 1, since: now}
+		exitLinks[key] = l
+		return l, false, old
+	}
+	if now.Sub(handshake) <= exitStale || now.Sub(l.since) <= exitStale {
+		if l.proc == nil && l.step > 1 && handshake.After(l.since) {
+			l.step = 1 // a new port worked: the next loss tries another one before TLS
+		}
+		return l, false, nil
+	}
+	l.step, l.since = l.step+1, now
+	slog.Warn("exit link without handshake, next step", "interface", jumperLinkPrefix+strconv.Itoa(key.n),
+		"jumper", j.NodeId, "step", l.step)
+	if l.step < 3 {
+		return l, true, nil
+	}
+	i := slices.IndexFunc(resp.Transports, func(t clientapi.Transport) bool { return t.Kind == clientapi.TransportTls })
+	if i < 0 || j.TlsHost == "" {
+		return l, true, nil
+	}
+	t := resp.Transports[i]
+	t.Path += "/x" + strconv.Itoa(resp.ExitPort-exitPortBase) // the node's route to wgx<slot>
+	local, proc, err := dialExit(t, netip.AddrPortFrom(key.ip, 0), j.TlsHost)
+	if err != nil {
+		slog.Warn("exit link: cannot start TLS", "jumper", j.NodeId, "error", err)
+		return l, true, nil
+	}
+	old, l.proc, l.local = l.proc, proc, local
+	return l, true, old
+}
+
+// lastHandshake of the link's peer; zero without one or without the link.
+func lastHandshake(wg *wgctrl.Client, name string) time.Time {
+	dev, err := wg.Device(name)
+	if err != nil || len(dev.Peers) == 0 {
+		return time.Time{}
+	}
+	return dev.Peers[0].LastHandshakeTime
+}
+
 func ensureJumperLink(wg *wgctrl.Client, cfg *Config, mtu, n int, endpoint *net.UDPAddr,
-	subnets []netip.Prefix) error {
+	subnets []netip.Prefix, newPort bool) error {
 	name := jumperLinkPrefix + strconv.Itoa(n)
 	link, err := netlink.LinkByName(name)
 	if err != nil {
@@ -169,7 +277,12 @@ func ensureJumperLink(wg *wgctrl.Client, cfg *Config, mtu, n int, endpoint *net.
 	peers = append(peers, wgtypes.PeerConfig{PublicKey: pub, PresharedKey: &psk, Endpoint: endpoint,
 		PersistentKeepaliveInterval: &ka, ReplaceAllowedIPs: true, AllowedIPs: allowed})
 	// never ReplacePeers: the running session survives
-	if err := wg.ConfigureDevice(name, wgtypes.Config{PrivateKey: &key, Peers: peers}); err != nil {
+	conf := wgtypes.Config{PrivateKey: &key, Peers: peers}
+	if newPort {
+		zero := 0 // the kernel binds a free random port
+		conf.ListenPort = &zero
+	}
+	if err := wg.ConfigureDevice(name, conf); err != nil {
 		return err
 	}
 	if err := netlink.LinkSetUp(link); err != nil {
@@ -300,6 +413,10 @@ func applyExitChains(want map[int]bool, subnets []netip.Prefix) error {
 
 // removeExit removes everything applyExit added; the sysctls stay.
 func removeExit() error {
+	for key, l := range exitLinks {
+		l.close()
+		delete(exitLinks, key)
+	}
 	for _, f := range ipFamilies {
 		for _, c := range exitChains {
 			for range 10 {

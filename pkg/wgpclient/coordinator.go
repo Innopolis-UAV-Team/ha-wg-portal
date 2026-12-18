@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,10 +61,10 @@ func (c *Coordinator) SetIps(ips []netip.Addr) {
 	if port == "" {
 		port = map[bool]string{true: "443", false: "80"}[c.base.Scheme == "https"]
 	}
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialOnce := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialer := &net.Dialer{Timeout: dialTimeout}
 		if len(ips) == 0 {
 			return dialer.DialContext(ctx, network, addr)
 		}
@@ -77,7 +78,36 @@ func (c *Coordinator) SetIps(ips []netip.Addr) {
 		}
 		return nil, errors.Join(errs...)
 	}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return redial(ctx, func() (net.Conn, error) { return dialOnce(ctx, network, addr) })
+	}
 	c.http = &http.Client{Transport: transport, Timeout: 15 * time.Second}
+}
+
+const (
+	dialTimeout = 3 * time.Second  // a connection that works is up in well under 1 s
+	dialFor     = 15 * time.Second // the redials' own deadline: http.Transport detaches dials from the request
+)
+
+// redial dials again while dials time out, each time a new socket: a path that drops whole connections (by flow
+// hash, seen between Russia and some addresses) lets a new source port through. Other errors return at once.
+func redial(ctx context.Context, dial func() (net.Conn, error)) (net.Conn, error) {
+	start := time.Now()
+	for {
+		conn, err := dial()
+		if err == nil || !timedOut(err) || time.Since(start) >= dialFor || ctx.Err() != nil {
+			return conn, err
+		}
+	}
+}
+
+// timedOut: err, or any of the errors joined in it (one per pinned coordinator IP), is a timeout.
+func timedOut(err error) bool {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return slices.ContainsFunc(j.Unwrap(), timedOut)
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 // Manage makes the plain config at path a managed one: it asks the coordinator at base for its public key

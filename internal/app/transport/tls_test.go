@@ -198,3 +198,17 @@ func TestTlsLimits(t *testing.T) {
 	_, err = NewManager(nil, "", "").listenTls(clientapi.Transport{Kind: clientapi.TransportTls, Path: testPath}, 9)
 	assert.ErrorContains(t, err, "no TLS host name")
 }
+
+// TestExitRoute: <path>/x<n> reaches wgx<n> behind the route of <path>; nothing else does.
+func TestExitRoute(t *testing.T) {
+	r := &tlsRoute{path: "/secret", wgPort: 51820}
+	s := &tlsServer{routes: map[string]*tlsRoute{"/secret": r}}
+	for path, want := range map[string]int{"/secret": 51820, "/secret/x1": 51901, "/secret/x63": 51963,
+		"/secret/x0": 0, "/secret/x64": 0, "/secret/x01": 0, "/secret/x": 0, "/secret/y1": 0, "/other/x1": 0,
+		"/x1": 0, "/secret/x1/x2": 0, "": 0} {
+		got, port := s.route(path)
+		if port != want || (want != 0) != (got == r) {
+			t.Errorf("%q: port %d, want %d", path, port, want)
+		}
+	}
+}

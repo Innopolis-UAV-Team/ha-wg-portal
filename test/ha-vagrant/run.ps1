@@ -715,6 +715,72 @@ Wait-For 90 "TLS blocked on ${j1}: moved to $j2, still over TLS" {
 foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
 Vssh client-linux3 'sudo wgp-client transport-set plain' | Out-Null
 Wait-For 60 'back on plain WireGuard after TLS' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
+
+Log 'COORDINATOR REDIAL: half of the connections to the coordinator are dropped for good (by source port), polls still succeed'
+# as seen between Russia and one exit address (docs/design/exit-transports.md): per flow, so TCP's own retries never help
+$dropHalf = '-p tcp -s 192.168.77.103 --dport 8888 -m tcp --sport 32768:46883 -j DROP'
+Vssh orchestrator "sudo iptables -t raw -I PREROUTING $dropHalf" | Out-Null
+$n0 = Since-L3
+# a new connection for every poll: the client keeps idle ones for 90 s
+Vssh client-linux3 'for i in $(seq 9); do sudo ss -K state established dst 192.168.77.10 dport = 8888 >/dev/null 2>&1; sleep 20; done' | Out-Null
+Vssh orchestrator "sudo iptables -t raw -D PREROUTING $dropHalf" | Out-Null
+$failed = ([regex]::Matches((Log-L3 $n0), 'poll failed')).Count
+if ($failed -gt 1) { Fail "$failed polls failed in 3 minutes with half the connections dropped" }
+Ok "3 minutes with half the connections dropped: $failed failed polls"
+
+Log 'EXIT LADDER: exit-a''s link to the client''s jumper loses its flow, then all UDP; a new port, then TLS'
+Vscp exit-a "$pki\ca.crt" /tmp/lab-ca.crt
+Vssh exit-a 'sudo install -m 644 /tmp/lab-ca.crt /usr/local/share/ca-certificates/ha-lab.crt; sudo update-ca-certificates >/dev/null' | Out-Null
+if ((Vssh client-linux3 "sudo wgp-client exit-set --config /etc/wgp-client/wgp.conf $($exitId['exit-a']) >/dev/null && echo set") -ne 'set') {
+    Fail 'exit-set exit-a on client-linux3' }
+Wait-For 120 'client-linux3 leaves from exit-a' { (Egress-L3) -eq '192.168.77.20' }
+$j = Jumper-L3; $jIp = $labIp[$j]
+# exit-a's link to $j: wgpj<n> with the endpoint <$j>:<51900 + slot>
+$m = [regex]::Match((Vssh exit-a 'sudo wg show all endpoints'), "(?m)^(wgpj\d+)\s+\S+\s+$([regex]::Escape($jIp)):(\d+)\s*$")
+if (-not $m.Success) { Fail "exit-a has no link to $j" }
+$link = @{ If = $m.Groups[1].Value; Slot = [int]$m.Groups[2].Value - 51900 }
+function ExitA-Endpoint { (Vssh exit-a "sudo wg show $($link.If) endpoints") -replace '^\S+\s+', '' }
+function ExitA-Port { (Vssh exit-a "sudo wg show $($link.If) listen-port").Trim() }
+$netNs = 'sudo nsenter -n -t $(sudo docker inspect -f {{.State.Pid}} wg-portal-net-1)'
+function Wgx-Fresh { $t = (Vssh $j "$netNs wg show wgx$($link.Slot) latest-handshakes") -replace '^\S+\s+', ''
+    $now = [int](Vssh $j 'date +%s'); [int]$t -gt 0 -and $now - [int]$t -lt 150 }
+function ExitA-Log($since) { Vssh exit-a "sudo journalctl -u wgp-client --since '$since' --no-pager -o cat" }
+$port0 = ExitA-Port
+$since = (Vssh exit-a 'date "+%Y-%m-%d %H:%M:%S"').Trim()
+$dropFlow = "-p udp -s 192.168.77.20 --sport $port0 --dport $(51900 + $link.Slot) -j DROP"
+Vssh $j "sudo iptables -t raw -I PREROUTING $dropFlow" | Out-Null
+Wait-For 330 "exit-a's flow to $j dropped: a new listen port, $j's wgx$($link.Slot) handshakes again (the client may leave exit-a meanwhile)" {
+    (ExitA-Port) -ne $port0 -and (ExitA-Endpoint) -match "^$([regex]::Escape($jIp)):" -and (Wgx-Fresh) }
+if ((ExitA-Log $since) -notmatch 'exit link without handshake, next step.*step=2') { Fail 'no step 2 in the exit log' }
+$port1 = ExitA-Port
+$dropAll = '-p udp -s 192.168.77.20 -m addrtype --dst-type LOCAL -j DROP'
+Vssh $j "sudo iptables -t raw -I PREROUTING $dropAll" | Out-Null
+Wait-For 600 "all UDP from exit-a to $j dropped: another new port, then TLS, and it handshakes" {
+    (ExitA-Endpoint) -match '^127\.0\.0\.1:' -and (ExitA-Port) -ne $port1 -and (Wgx-Fresh) }
+# the managed client left exit-a while its link was dead (its pings failed): choose it again
+Vssh client-linux3 "sudo wgp-client exit-set --config /etc/wgp-client/wgp.conf $($exitId['exit-a']) >/dev/null" | Out-Null
+Wait-For 120 "client-linux3 on $j leaves from exit-a over the TLS link" { (Jumper-L3) -eq $j -and (Egress-L3) -eq '192.168.77.20' }
+Start-Sleep -Seconds 65
+if ((ExitA-Endpoint) -notmatch '^127\.0\.0\.1:') { Fail 'the link left TLS within two polls' }
+Ok 'still on TLS two polls later'
+$other = Vssh exit-a 'sudo wg show all endpoints' | Out-String
+if ($other -notmatch "$([regex]::Escape($labIp[(Other $j)])):519\d\d") { Fail "exit-a's link to $(Other $j) left plain: $other" }
+Ok "exit-a's link to $(Other $j) stayed plain"
+# reported, not asserted: whether the peer stats carry an exit's transport is not settled
+$st = (V0 GET '/peer/iface/d2cw/stats').Stats.($exitId['exit-a'])
+Write-Host "info: exit-a's peer stats: transport '$($st.Transport)', endpoint '$($st.EndpointAddress)'"
+Vssh $j "sudo iptables -t raw -D PREROUTING $dropAll; sudo iptables -t raw -D PREROUTING $dropFlow" | Out-Null
+# the coordinator probes through each node's WireGuard: without it, the poll answer marks $j unhealthy
+$dropProbe = '-p udp -s 192.168.77.10 --dport 51820 -j DROP'
+$n0 = (Vssh exit-a 'date "+%Y-%m-%d %H:%M:%S"').Trim()
+Vssh $j "sudo iptables -t raw -I PREROUTING $dropProbe" | Out-Null
+Wait-For 180 "$j unhealthy: exit-a's link back on plain" { (ExitA-Endpoint) -match "^$([regex]::Escape($jIp)):" }
+Start-Sleep -Seconds 10
+if ((Vssh exit-a "sudo journalctl -u wgp-client --since '-8s' -o cat --no-pager | grep -c 'tls:'").Trim() -ne '0') { Fail 'the TLS processor still runs' }
+Ok 'the TLS processor is closed'
+Vssh $j "sudo iptables -t raw -D PREROUTING $dropProbe" | Out-Null
+Wait-For 240 "$j healthy again: exit-a's plain link handshakes" { (Wgx-Fresh) -and (ExitA-Endpoint) -match "^$([regex]::Escape($jIp)):" }
+Assert-NodesHealthy 'after the exit ladder'
 # quiet for the next run: the routing reset and exit choices start from plain clients only
 Vssh client-linux3 'sudo systemctl stop wgp-client' | Out-Null
 

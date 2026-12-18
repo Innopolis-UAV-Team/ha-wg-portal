@@ -2,7 +2,9 @@ package wgpclient
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -171,4 +173,48 @@ func TestManage(t *testing.T) {
 	assert.Equal(t, 1, fetches)
 	_, err = Manage(context.Background(), path, "https://other.example.com")
 	assert.ErrorContains(t, err, "already managed")
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+// TestRedial: dials that time out are tried again, other errors are not.
+func TestRedial(t *testing.T) {
+	dials := 0
+	conn, err := redial(context.Background(), func() (net.Conn, error) {
+		if dials++; dials < 3 {
+			return nil, timeoutErr{}
+		}
+		c, _ := net.Pipe()
+		return c, nil
+	})
+	if err != nil || conn == nil || dials != 3 {
+		t.Fatalf("after two timeouts: %v, %d dials", err, dials)
+	}
+	dials = 0
+	if _, err := redial(context.Background(), func() (net.Conn, error) {
+		dials++
+		return nil, errors.New("connection refused")
+	}); err == nil || dials != 1 {
+		t.Fatalf("refused: %v, %d dials", err, dials)
+	}
+	dials = 0 // several pinned IPs: one refused, one timed out, as the dialer reports them
+	if _, err := redial(context.Background(), func() (net.Conn, error) {
+		if dials++; dials < 2 {
+			return nil, errors.Join(errors.New("connection refused"),
+				&net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded})
+		}
+		return nil, errors.New("connection refused")
+	}); err == nil || dials != 2 {
+		t.Fatalf("joined: %v, %d dials", err, dials)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dials = 0
+	if _, err := redial(ctx, func() (net.Conn, error) { dials++; return nil, timeoutErr{} }); err == nil || dials != 1 {
+		t.Fatalf("cancelled: %v, %d dials", err, dials)
+	}
 }

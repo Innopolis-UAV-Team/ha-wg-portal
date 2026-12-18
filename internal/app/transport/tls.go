@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/crypto/acme/autocert"
 
 	"github.com/h44z/wg-portal/internal/awg"
+	"github.com/h44z/wg-portal/internal/domain"
 	"github.com/h44z/wg-portal/internal/tlsws"
 	"github.com/h44z/wg-portal/pkg/clientapi"
 )
@@ -154,18 +156,37 @@ func website(dir string) http.Handler {
 }
 
 func (s *tlsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	route := s.routes[r.URL.Path]
-	s.mu.Unlock()
+	route, wgPort := s.route(r.URL.Path)
 	if route != nil && websocket.IsWebSocketUpgrade(r) {
-		route.serve(w, r)
+		route.serve(w, r, wgPort)
 		return
 	}
 	s.site.ServeHTTP(w, r)
 }
 
+// route finds the route of path and the WireGuard port behind it: the interface's, or for <route path>/x<n> that of
+// exit n's wgx<n> (docs/design/exit-transports.md). Only the exit's key completes a handshake there.
+func (s *tlsServer) route(path string) (*tlsRoute, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if route := s.routes[path]; route != nil {
+		return route, route.wgPort
+	}
+	i := strings.LastIndex(path, "/")
+	if i <= 0 {
+		return nil, 0
+	}
+	slot, ok := strings.CutPrefix(path[i+1:], "x")
+	n, err := strconv.Atoi(slot)
+	if route := s.routes[path[:i]]; route != nil && ok && err == nil && n >= 1 && n <= domain.MaxExitSlot &&
+		strconv.Itoa(n) == slot { // one spelling per slot
+		return route, domain.ExitPortBase + n
+	}
+	return nil, 0
+}
+
 // serve carries one client's datagrams to WireGuard and back, until either side closes or the client is silent.
-func (r *tlsRoute) serve(w http.ResponseWriter, req *http.Request) {
+func (r *tlsRoute) serve(w http.ResponseWriter, req *http.Request, wgPort int) {
 	s := r.s
 	remote, err := netip.ParseAddrPort(req.RemoteAddr)
 	if err != nil {
@@ -177,7 +198,7 @@ func (r *tlsRoute) serve(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer s.release(source(remote.Addr()))
-	wg, err := s.m.dial(r.wgPort)
+	wg, err := s.m.dial(wgPort)
 	if err != nil {
 		slog.Warn("transport: cannot open a socket to WireGuard", "error", err)
 		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
