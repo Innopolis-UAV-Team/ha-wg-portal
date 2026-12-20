@@ -295,7 +295,7 @@ described above. There is no exit mode on Windows. Administrators only.
 
 Install the MSI (`innoaccess-<arch>-<version>.msi`); it works next to WireGuard for Windows and updates itself. Then
 *Import tunnel(s) from file*, pick the downloaded config and *Activate*. The status pane shows the node, the health of
-nodes and exits, and two drop-downs, usable before connecting too: *Connect over* (WireGuard or AmneziaWG) and *Exit*.
+nodes and exits, and two drop-downs, usable before connecting too: *Connect over* (*Automatic*, the default, WireGuard, AmneziaWG or HTTPS) and *Exit*.
 
 `innoaccess-cli`, in an administrator console, does the same:
 
@@ -305,7 +305,7 @@ nodes and exits, and two drop-downs, usable before connecting too: *Connect over
 | `innoaccess-cli import [--coordinator <url>] <file>` | store a config under its file name, replacing a tunnel of that name (its transport is kept); `--coordinator` as on Linux |
 | `innoaccess-cli connect [<tunnel>]`, `disconnect`, `remove <tunnel>` | connected or not is kept over a reboot |
 | `innoaccess-cli exits [<tunnel>]`, `exit-set <exit\|none\|default> [<tunnel>]` | as on Linux, at once |
-| `innoaccess-cli transport-set <plain\|awg\|tls> [<tunnel>]` | see *Networks that block WireGuard* and *Networks that block UDP* |
+| `innoaccess-cli transport-set <auto\|plain\|awg\|tls> [<tunnel>]` | see *Networks that block WireGuard*, *Networks that block UDP* and *Choosing the transport automatically* |
 | `innoaccess-cli log [-f]` | the log, with the lines of the table above |
 
 Without `<tunnel>` they take the connected tunnel, or the only one.
@@ -329,7 +329,7 @@ packets padded and masked. Plain WireGuard keeps working next to it.
   then listens on one more UDP port for this interface, the first free one of `51801-51809`. The interface, the peer
   defaults and every peer need an MTU of at most `1420 - S4` (an unset one counts as 1420); the error names what is too
   large. With `S4 = 16` that is 1404.
-- **Managed clients** use it once the user chooses it: `innoaccess transport-set awg` (as root on Linux), or *Connect over*
+- **Managed clients** use it on their own with `auto` (see below), or once the user chooses it: `innoaccess transport-set awg` (as root on Linux), or *Connect over*
   in InnoAccess (`innoaccess-cli transport-set awg`). `transport-set plain` goes back. They learn the profile from the coordinator, and before their
   first contact from the config (`# wgp-transport` and `# wgp-jumper` lines), so download the config after turning it on
   for users who may not reach the coordinator. After a change of the profile, such users on Linux also delete
@@ -371,6 +371,18 @@ so try AmneziaWG first.
 - **The secret path** decides who reaches WireGuard. Turning the setting off, saving, and turning it on again makes a new
   one; managed clients get it with their next poll.
 - If a node's log says `no TLS certificate from Let's Encrypt`, check the name's DNS record and port 443.
+
+### Choosing the transport automatically
+
+`auto` tries plain WireGuard, then AmneziaWG, then TLS, as far as the nodes offer them. It moves to the next one when no
+node answers over the current one (about 30 s with two nodes), and goes back to the first after the last. The one that
+worked is remembered (`/var/lib/innoaccess/<tunnel>.transport` on Linux, next to the cached answer on Windows), so the
+next start begins with it. It stays on a heavier transport while that works, also after the block is gone; choosing
+`transport-set auto` again does not reset that, deleting the file does.
+
+- **Windows:** the default for every tunnel without a choice (*Connect over* → *Automatic*).
+- **Linux:** `innoaccess transport-set auto`; the default stays plain WireGuard.
+- The log says `AUTO TRANSPORT: every jumper failed over plain, trying awg` at each step.
 
 ### Client API
 

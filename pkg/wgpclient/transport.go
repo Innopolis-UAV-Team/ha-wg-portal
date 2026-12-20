@@ -16,11 +16,11 @@ import (
 // ValidStrategy checks the name of a transport this client can use.
 func ValidStrategy(name string) error {
 	switch name {
-	case clientapi.TransportPlain, clientapi.TransportAwg, clientapi.TransportTls:
+	case clientapi.TransportPlain, clientapi.TransportAwg, clientapi.TransportTls, clientapi.TransportAuto:
 		return nil
 	}
-	return fmt.Errorf("unknown transport %q: %s, %s or %s", name, clientapi.TransportPlain, clientapi.TransportAwg,
-		clientapi.TransportTls)
+	return fmt.Errorf("unknown transport %q: %s, %s, %s or %s", name, clientapi.TransportPlain, clientapi.TransportAwg,
+		clientapi.TransportTls, clientapi.TransportAuto)
 }
 
 // dialTransport returns the endpoint that reaches the jumper (its plain WireGuard address and its TLS name) over t: the

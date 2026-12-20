@@ -1,7 +1,7 @@
 # Transports: getting past DPI and blocking
 
 Status: design, 2026-12-17, revised after review rounds 1 and 2 (AmneziaWG facts checked against `amneziawg-go`).
-Phases 1 to 3 (`awg` and `tls`) are implemented; `auto` is not. It builds on `docs/design/jumpers.md` (jumpers, the poll, the location loop) and changes none of
+Phases 1 to 4 (`awg`, `tls` and `auto`) are implemented; `auto` is the default in InnoAccess for Windows. It builds on `docs/design/jumpers.md` (jumpers, the poll, the location loop) and changes none of
 its routing. Keep this file updated when the implementation diverges.
 
 ## Why
@@ -263,8 +263,8 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
   probers away, and a new one is a UI click (clients pick it up at the next poll).
 
 ## Managed client
-- **Strategy setting:** per config: `plain`, `awg` or `tls` (and `auto` from phase 4).
-  Default: `plain`. A strategy the coordinator does not offer falls back to `plain` with a warning in the log.
+- **Strategy setting:** per config: `plain`, `awg`, `tls` or `auto`.
+  Default: `plain` in the core and on Linux; InnoAccess for Windows passes `auto` for a config without the line. A strategy the coordinator does not offer falls back to `plain` with a warning in the log.
   - It is a `# wgp-strategy = <name>` line in the config.
   - Windows (InnoAccess): set in the status pane or with `innoaccess-cli transport-set <name>`; a running tunnel switches
     at once (a new session). Its adapter has no peer until the managed loop chose the transport, and loses it when the
@@ -283,8 +283,12 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
   one. That keeps the guarantee of today's new session: no stale packet of the old jumper reaches the tunnel.
 - **Failover:** a transport that cannot connect counts as a failed jumper ping, so the existing failover moves to
   the next jumper with the same strategy.
-- **`auto`** (phase 4): tries `plain`, then `awg`, then `tls`. It moves to the next strategy after a full round over
-  all jumpers failed, and starts with the last working strategy next time.
+- **`auto`** (phase 4): tries `plain`, then `awg`, then `tls` (those the jumpers offer). It moves to the next strategy
+  after a full round over all jumpers failed (the "every jumper failed" branch of `failover`, logged as
+  `AUTO TRANSPORT: every jumper failed over X, trying Y`), wraps around after the last, and starts with the last
+  working strategy next time: `Run` keeps it next to the cached answer (`<state file without .json>.transport`).
+  shortcut: it does not move back to a lighter transport while the current one works (a laptop that left a blocking
+  network stays on `tls`); probe the lighter ones now and then if that matters.
 - **Other platforms:**
   - Windows: the processors run in the tunnel service of InnoAccess. WireGuardNT accepts a `127.0.0.1` endpoint (checked in the lab).
   - Android (later): the processors' sockets must be passed to `VpnService.protect()`, or they would loop into the

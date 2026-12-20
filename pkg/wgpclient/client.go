@@ -68,6 +68,9 @@ type client struct {
 	jumper      clientapi.Jumper        // NodeId "": the config's endpoint, before any answer
 	addr        netip.AddrPort          // the jumper's plain WireGuard address; invalid until a jumper is chosen
 	strategy    func() string           // the transport the user wants
+	autoKind    string                  // the transport the auto strategy tries now; "" = from the start
+	autoWorked  func(kind string)       // called when the auto strategy's transport works; nil = not remembered
+	autoSaved   string                  // the kind autoWorked was last called with
 	via         clientapi.Transport     // the transport in use
 	proc        io.Closer               // its processor on this host, nil for plain
 	endpoint    netip.AddrPort          // the tunnel's pinned endpoint: addr, or the processor; invalid without one
@@ -173,6 +176,10 @@ func (c *client) tick(ctx context.Context) (string, bool) {
 		return "", false
 	}
 	c.jumperFails, c.healBackoff = 0, healMin
+	if c.strategy() == clientapi.TransportAuto && c.autoWorked != nil && c.via.Kind != c.autoSaved {
+		c.autoSaved = c.via.Kind
+		c.autoWorked(c.via.Kind)
+	}
 	return c.checkExits(ctx)
 }
 
@@ -204,9 +211,17 @@ func (c *client) start() {
 
 // transport is the one to use now: the user's strategy if the jumpers offer it, else plain WireGuard.
 func (c *client) transport() clientapi.Transport {
+	want := c.strategy()
+	if want == clientapi.TransportAuto {
+		kinds := c.autoKinds()
+		if !slices.Contains(kinds, c.autoKind) {
+			c.autoKind = kinds[0]
+		}
+		want = c.autoKind
+	}
 	if c.resp != nil {
 		for _, t := range c.resp.Transports {
-			if t.Kind == c.strategy() {
+			if t.Kind == want {
 				return t
 			}
 		}
@@ -214,12 +229,23 @@ func (c *client) transport() clientapi.Transport {
 	return clientapi.Transport{Kind: clientapi.TransportPlain}
 }
 
+// autoKinds are the transports the auto strategy tries, in its order: plain, then those the jumpers offer.
+func (c *client) autoKinds() []string {
+	kinds := []string{clientapi.TransportPlain}
+	for _, k := range []string{clientapi.TransportAwg, clientapi.TransportTls} {
+		if c.resp != nil && slices.ContainsFunc(c.resp.Transports, func(t clientapi.Transport) bool { return t.Kind == k }) {
+			kinds = append(kinds, k)
+		}
+	}
+	return kinds
+}
+
 // connect points the tunnel at the jumper address addr, through the transport, with a new session. The old processor
 // closes last, so no stale packet of the old jumper reaches the tunnel.
 func (c *client) connect(addr netip.AddrPort) {
 	old := c.proc
 	c.addr, c.jumperFails, c.via = addr, 0, c.transport()
-	if s := c.strategy(); s != "" && s != c.via.Kind {
+	if s := c.strategy(); s != "" && s != clientapi.TransportAuto && s != c.via.Kind {
 		slog.Warn("the jumpers do not offer this transport, using plain WireGuard", "transport", s)
 	}
 	var err error
@@ -255,6 +281,12 @@ func (c *client) failover(reason string) {
 		return
 	}
 	c.failed = map[string]time.Time{}
+	if c.strategy() == clientapi.TransportAuto {
+		kinds := c.autoKinds()
+		next := kinds[(slices.Index(kinds, c.via.Kind)+1)%len(kinds)]
+		slog.Warn(fmt.Sprintf("AUTO TRANSPORT: every jumper failed over %s, trying %s", c.via.Kind, next))
+		c.autoKind = next
+	}
 	if !c.now().Before(c.nextHeal) {
 		slog.Warn("AUTO-HEAL: every jumper failed, recreating the tunnel", "retryIn", c.healBackoff)
 		if err := c.tun.Remove(); err != nil {

@@ -719,6 +719,28 @@ foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
 Vssh client-linux3 'sudo innoaccess transport-set plain l3' | Out-Null
 Wait-For 60 'back on plain WireGuard after TLS' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
 
+Log 'AUTO: transport-set auto; plain WireGuard blocked, then all UDP: AmneziaWG, then TLS; a restart starts with TLS'
+Vssh client-linux3 'sudo rm -f /var/lib/innoaccess/l3.transport; sudo innoaccess transport-set auto l3' | Out-Null
+Wait-For 30 'auto: on plain WireGuard first' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
+$since = Since-L3
+Block-Plain 192.168.77.103
+# a full round: 3 failed pings 5 s apart on each of the two nodes
+Wait-For 120 'auto: plain WireGuard blocked on both nodes, over AmneziaWG' {
+    (Log-L3 $since) -match 'AUTO TRANSPORT: every jumper failed over plain, trying awg' -and (Egress-L3) -in $exitIps }
+foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
+Block-Udp 192.168.77.103
+Wait-For 120 'auto: all UDP blocked, over TLS' {
+    (Log-L3 $since) -match 'every jumper failed over awg, trying tls' -and (Egress-L3) -in $exitIps }
+Wait-For 30 'auto: TLS remembered' { (Vssh client-linux3 'sudo cat /var/lib/innoaccess/l3.transport').Trim() -eq 'tls' }
+$since = Since-L3
+Vssh client-linux3 'sudo systemctl restart innoaccess@l3' | Out-Null
+Wait-For 60 'auto after a restart: over TLS at once' { (Egress-L3) -in $exitIps }
+if ((Log-L3 $since) -match 'AUTO TRANSPORT') { Fail 'the restart did not start with the remembered TLS' }
+Ok 'no round over plain and AmneziaWG after the restart'
+foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
+Vssh client-linux3 'sudo innoaccess transport-set plain l3' | Out-Null
+Wait-For 60 'back on plain WireGuard after auto' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
+
 Log 'COORDINATOR REDIAL: half of the connections to the coordinator are dropped for good (by source port), polls still succeed'
 # as seen between Russia and one exit address (docs/design/exit-transports.md): per flow, so TCP's own retries never help
 $dropHalf = '-p tcp -s 192.168.77.103 --dport 8888 -m tcp --sport 32768:46883 -j DROP'
@@ -849,6 +871,16 @@ if ($clients -contains 'win') {
     Ok 'logged: NO EXIT'
     foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start innoaccess@exit' | Out-Null }
     Wait-For 180 'windows: full tunnel again through an exit' { (Egress-WinM) -in $exitIps }
+
+    Log 'WINDOWS AUTO (the default): plain WireGuard blocked on both nodes, it moves to AmneziaWG by itself'
+    if ((Vwin "$cli status") -notmatch 'chosen automatically') { Fail "windows: auto is not the default: $(Vwin "$cli status")" }
+    $n0 = Now-Win
+    Block-Plain 192.168.77.101
+    Wait-For 120 'windows auto: over AmneziaWG' {
+        (Vwin "$cli status") -match 'transport: +awg' -and (Egress-WinM) -in $exitIps }
+    if ((Log-Win $n0) -notmatch 'AUTO TRANSPORT') { Fail 'no "AUTO TRANSPORT" in the windows log' }
+    Ok 'logged: AUTO TRANSPORT'
+    foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
 
     Log 'WINDOWS AWG: plain WireGuard blocked on both nodes, transport-set awg gets through'
     Block-Plain 192.168.77.101

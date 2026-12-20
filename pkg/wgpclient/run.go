@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/h44z/wg-portal/pkg/clientapi"
@@ -117,6 +118,21 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 		cached.Transports = cfg.Transports
 	}
 	c := h.client(cfg, cached == nil)
+	// the auto strategy starts with the transport that worked last
+	autoPath := strings.TrimSuffix(statePath, filepath.Ext(statePath)) + ".transport"
+	if raw, err := os.ReadFile(autoPath); err == nil {
+		c.autoKind = strings.TrimSpace(string(raw))
+		c.autoSaved = c.autoKind
+	}
+	c.autoWorked = func(kind string) {
+		err := os.MkdirAll(filepath.Dir(autoPath), 0o700)
+		if err == nil {
+			err = os.WriteFile(autoPath, []byte(kind+"\n"), 0o600)
+		}
+		if err != nil {
+			slog.Warn("cannot remember the working transport", "file", autoPath, "error", err)
+		}
+	}
 	mode := ""               // before any answer: client mode with the config's endpoint
 	waiting := cached == nil // a first start waits for the first poll: an exit host must not come up as a client
 	defer func() {

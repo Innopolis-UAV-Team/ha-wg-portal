@@ -18,6 +18,7 @@ const (
 	TransportPlain = "plain" // WireGuard as it is, always offered
 	TransportAwg   = "awg"   // AmneziaWG
 	TransportTls   = "tls"   // WebSocket over TLS
+	TransportAuto  = "auto"  // a strategy, no transport: plain, awg, tls in turn, the next after every jumper failed
 
 	TlsPort = 443 // of the tls transport: the certificates need it, and a web site is nowhere else
 )
