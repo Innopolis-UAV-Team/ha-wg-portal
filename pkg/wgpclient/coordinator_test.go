@@ -128,6 +128,9 @@ func TestCoordinatorCall(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, clientapi.ModeClient, resp.Mode)
 			assert.Equal(t, http.MethodPut, resp.AssignedExit)
+			resp, err = ChooseJumper(context.Background(), c, "any")
+			require.NoError(t, err)
+			assert.Equal(t, http.MethodPut, resp.AssignedExit)
 		})
 	}
 }

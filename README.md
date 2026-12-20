@@ -100,7 +100,7 @@ AmneziaWG to TLS.
    the network blocks WireGuard.
 
 The same from an administrator console: `innoaccess-cli status`, `exits`, `exit-set <exit|none|default>`,
-`transport-set <auto|plain|awg|tls>`, `connect`, `disconnect`, and `log -f` when something is wrong.
+`jumper-set <node|any>`, `transport-set <auto|plain|awg|tls>`, `connect`, `disconnect`, and `log -f` when something is wrong.
 
 ### Linux users
 
@@ -112,6 +112,7 @@ innoaccess install --config office.conf   # tunnel "office": a service, started 
 innoaccess status                         # node, transport, exits, handshake
 innoaccess exits                          # the exits; then: innoaccess exit-set <exit|none|default>
 innoaccess transport-set auto             # plain by default; awg or tls on blocking networks
+innoaccess jumper-set charlie             # stay on one node (servers there talk without a hop); any: undo
 innoaccess down / innoaccess up           # stop, and start again (kept over reboots)
 journalctl -u innoaccess@office           # the log
 ```

@@ -447,3 +447,35 @@ func TestExtraIps(t *testing.T) {
 	_, err = ParseConfig(strings.NewReader("# wgp-jumper = node-a 192.168.77.11:51820 - x\n" + plainConf))
 	assert.Error(t, err)
 }
+
+// After a failover the client goes back to its preferred jumper, but only at night and at most once an hour.
+func TestNightReturn(t *testing.T) {
+	resp := pollResp()
+	resp.PreferredJumper = "node-b"
+	l := newLab(t, false)
+	l.now = time.Date(2026, 12, 21, 12, 0, 0, 0, time.Local)
+	l.c.update(resp)
+	require.Equal(t, epB, l.tun.last().spec.Endpoint)
+	l.down[epB.String()] = true
+	l.tick(3)
+	require.Equal(t, epA, l.tun.last().spec.Endpoint)
+	l.down[epB.String()] = false
+
+	l.c.update(resp) // midday: stays
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint)
+	l.now = time.Date(2026, 12, 22, 3, 30, 0, 0, time.Local)
+	resp.Jumpers[1].Healthy = false // the coordinator does not see it yet: stays
+	l.c.update(resp)
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint)
+	resp.Jumpers[1].Healthy = true
+	l.c.update(resp)
+	assert.Equal(t, epB, l.tun.last().spec.Endpoint)
+
+	l.down[epB.String()] = true // still broken from here: away again, and not back within the hour
+	l.tick(3)
+	require.Equal(t, epA, l.tun.last().spec.Endpoint)
+	l.down[epB.String()] = false
+	l.now = l.now.Add(30 * time.Minute)
+	l.c.update(resp)
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint)
+}

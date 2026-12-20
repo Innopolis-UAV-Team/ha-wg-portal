@@ -265,12 +265,16 @@ What it does:
   instead. Exit `none` is split tunnel too. This only applies while the client's traffic uses an exit: its own, or
   the interface's default exit when it has none of its own. Without either, dead exits change nothing.
 - **`innoaccess exit-set <exit name|none|default>`** sets the exit; the service polls at once.
+- **`innoaccess jumper-set <node|any>`** sets the node the client prefers (the admin can set it on the Routing page
+  too; the last write wins). Servers that talk to each other on one node avoid a hop between nodes. It moves there at
+  once; after a failover it comes back only at night (03:00-05:00 local time, at most once an hour, when the
+  coordinator sees the node healthy), as the move drops the session for a moment. `any` leaves it to the coordinator.
 - **`innoaccess exits`** lists the exits: tunnel IP, the public address their traffic leaves from, health (the exit
   polled within 90 s), which is the default and which is yours. **`innoaccess poll`** prints the coordinator's answer.
 - **`innoaccess down`** stops the tunnel and keeps it down after a reboot; **`innoaccess up`** starts it again.
   **`innoaccess status`**: node, transport, exits, handshake.
 
-Commands take the tunnel's name, or use the running or only one. `poll`, `exits` and `exit-set` also take
+Commands take the tunnel's name, or use the running or only one. `poll`, `exits`, `exit-set` and `jumper-set` also take
 `--config <file>` instead, for a config that is not installed.
 
 Logs: `journalctl -u innoaccess@<tunnel>` (in Docker: `docker logs`). The lines to look for:
@@ -308,6 +312,7 @@ nodes and exits, and two drop-downs, usable before connecting too: *Connect over
 | `innoaccess-cli import [--coordinator <url>] <file>` | store a config under its file name, replacing a tunnel of that name (its transport is kept); `--coordinator` as on Linux |
 | `innoaccess-cli connect [<tunnel>]`, `disconnect`, `remove <tunnel>` | connected or not is kept over a reboot |
 | `innoaccess-cli exits [<tunnel>]`, `exit-set <exit\|none\|default> [<tunnel>]` | as on Linux, at once |
+| `innoaccess-cli jumper-set <node\|any> [<tunnel>]` | as on Linux; also *Preferred node* in the window |
 | `innoaccess-cli transport-set <auto\|plain\|awg\|tls> [<tunnel>]` | see *Networks that block WireGuard*, *Networks that block UDP* and *Choosing the transport automatically* |
 | `innoaccess-cli log [-f]` | the log, with the lines of the table above |
 

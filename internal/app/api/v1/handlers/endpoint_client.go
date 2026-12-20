@@ -14,9 +14,9 @@ import (
 	"github.com/h44z/wg-portal/internal/app/api/core/request"
 	"github.com/h44z/wg-portal/internal/app/api/core/respond"
 	"github.com/h44z/wg-portal/internal/app/api/v1/models"
-	"github.com/h44z/wg-portal/pkg/clientapi"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 type ClientService interface {
@@ -25,6 +25,7 @@ type ClientService interface {
 	ClientPoll(ctx context.Context, id domain.PeerIdentifier, version, clientIp string) (*clientapi.PollResponse,
 		error)
 	ClientSetExit(ctx context.Context, id domain.PeerIdentifier, exit string) (*clientapi.PollResponse, error)
+	ClientSetJumper(ctx context.Context, id domain.PeerIdentifier, jumper string) (*clientapi.PollResponse, error)
 	ClientDnsQuery(ctx context.Context, clientIp string, query []byte) ([]byte, error)
 }
 
@@ -52,6 +53,7 @@ func (e ClientEndpoint) RegisterRoutes(g *routegroup.Bundle) {
 	g.HandleFunc("GET /client/key", e.handleKeyGet())
 	g.HandleFunc("POST /client/poll", e.withClientAuth(e.handlePollPost))
 	g.HandleFunc("PUT /client/exit", e.withClientAuth(e.handleExitPut))
+	g.HandleFunc("PUT /client/jumper", e.withClientAuth(e.handleJumperPut))
 	if e.cfg.Ha.DohUpstream != "" {
 		g.HandleFunc("POST /client/dns-query", e.handleDnsQueryPost)
 	}
@@ -161,6 +163,27 @@ func (e ClientEndpoint) handleExitPut(ctx context.Context, peer domain.PeerIdent
 		return nil, err
 	}
 	return e.clients.ClientSetExit(ctx, peer, req.Exit)
+}
+
+// handleJumperPut sets the node the client prefers.
+//
+// @ID client_handleJumperPut
+// @Tags Client
+// @Summary Set the client's preferred node: "" (any) or a node id; the client moves there.
+// @Param Authorization header string true "WGP-HMAC peer=<public key>, ts=<unix>, sig=<base64>"
+// @Param request body clientapi.SetJumperRequest true "The node"
+// @Produce json
+// @Success 200 {object} clientapi.PollResponse
+// @Failure 400 {object} models.Error
+// @Failure 401 {object} models.Error
+// @Router /client/jumper [put]
+func (e ClientEndpoint) handleJumperPut(ctx context.Context, peer domain.PeerIdentifier, _ *http.Request,
+	body []byte) (any, error) {
+	var req clientapi.SetJumperRequest
+	if err := decodeClientBody(body, &req); err != nil {
+		return nil, err
+	}
+	return e.clients.ClientSetJumper(ctx, peer, req.Jumper)
 }
 
 func decodeClientBody(body []byte, target any) error {

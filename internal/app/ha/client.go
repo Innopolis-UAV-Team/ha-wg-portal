@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/h44z/wg-portal/internal/app/routing"
-	"github.com/h44z/wg-portal/pkg/clientapi"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // Coordinator client API, see docs/design/jumpers.md. A standalone server serves it as a cluster of one jumper.
@@ -103,6 +103,28 @@ func (m *Manager) ClientSetExit(ctx context.Context, id domain.PeerIdentifier, e
 		}
 	}
 	if err := m.repo.UpsertClientState(ctx, &domain.ClientState{PeerIdentifier: id, Exit: exit}, "exit"); err != nil {
+		return nil, err
+	}
+	return m.clientPollResponse(ctx, peer)
+}
+
+// ClientSetJumper sets the node the peer prefers: "" (any) or a node id. The client moves there with the answer.
+func (m *Manager) ClientSetJumper(ctx context.Context, id domain.PeerIdentifier, jumper string) (
+	*clientapi.PollResponse,
+	error,
+) {
+	peer, err := m.repo.GetPeer(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if jumper != "" {
+		if _, err := m.repo.GetHaNode(ctx, jumper); err != nil {
+			return nil, fmt.Errorf("%w: %s is no node", domain.ErrInvalidData, jumper)
+		}
+	}
+	err = m.repo.UpsertClientState(ctx, &domain.ClientState{PeerIdentifier: id, PreferredJumper: jumper},
+		"preferred_jumper")
+	if err != nil {
 		return nil, err
 	}
 	return m.clientPollResponse(ctx, peer)

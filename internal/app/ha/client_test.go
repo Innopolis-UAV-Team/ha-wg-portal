@@ -13,9 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/h44z/wg-portal/internal/adapters"
-	"github.com/h44z/wg-portal/pkg/clientapi"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 func saveClientPeer(t *testing.T, repo *adapters.SqlRepo, kp domain.KeyPair, addr string, mod func(*domain.Peer)) {
@@ -116,6 +116,17 @@ func TestClientApi(t *testing.T) {
 	cs, err = repo.GetClientState(ctx, clientId)
 	require.NoError(t, err)
 	assert.True(t, cs.Managed) // set exit keeps the poll fields
+
+	// the client chooses its node; set jumper keeps the exit
+	_, err = m.ClientSetJumper(ctx, clientId, "no-such-node")
+	assert.True(t, errors.Is(err, domain.ErrInvalidData), err)
+	resp, err = m.ClientSetJumper(ctx, clientId, "")
+	require.NoError(t, err)
+	assert.Equal(t, "", resp.PreferredJumper)
+	assert.Equal(t, domain.ClientExitNone, resp.AssignedExit)
+	resp, err = m.ClientSetJumper(ctx, clientId, "node-a")
+	require.NoError(t, err)
+	assert.Equal(t, "node-a", resp.PreferredJumper)
 
 	// the exit's poll records its source IP and makes it healthy
 	resp, err = m.ClientPoll(ctx, exitId, "", "198.51.100.20")

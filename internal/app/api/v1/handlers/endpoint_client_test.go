@@ -12,15 +12,16 @@ import (
 
 	"github.com/go-pkgz/routegroup"
 
-	"github.com/h44z/wg-portal/pkg/clientapi"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 type stubClientService struct {
-	peer domain.PeerIdentifier
-	key  []byte
-	exit string
+	peer   domain.PeerIdentifier
+	key    []byte
+	exit   string
+	jumper string
 }
 
 func (s *stubClientService) CoordinatorPublicKey(context.Context) (string, error) {
@@ -50,6 +51,14 @@ func (s *stubClientService) ClientSetExit(_ context.Context, _ domain.PeerIdenti
 	}
 	s.exit = exit
 	return &clientapi.PollResponse{Mode: clientapi.ModeClient, AssignedExit: exit}, nil
+}
+
+func (s *stubClientService) ClientSetJumper(_ context.Context, _ domain.PeerIdentifier, jumper string) (
+	*clientapi.PollResponse,
+	error,
+) {
+	s.jumper = jumper
+	return &clientapi.PollResponse{Mode: clientapi.ModeClient, PreferredJumper: jumper}, nil
 }
 
 func (s *stubClientService) ClientDnsQuery(_ context.Context, clientIp string, query []byte) ([]byte, error) {
@@ -159,6 +168,13 @@ func TestClientExitPut(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || svc.exit != "none" {
 		t.Fatalf("set exit: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req, _ = signedRequest(svc, http.MethodPut, "/api/v1/client/jumper", now, `{"Jumper":"alfa"}`)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || svc.jumper != "alfa" {
+		t.Fatalf("set jumper: %d %s", rec.Code, rec.Body.String())
 	}
 
 	req, sig := signedRequest(svc, http.MethodPut, "/api/v1/client/exit", now, `{"Exit":"bad"}`)

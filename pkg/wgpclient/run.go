@@ -60,8 +60,10 @@ type Live struct {
 	Jumpers      []clientapi.Jumper
 	Exits        []clientapi.Exit
 	AssignedExit string // as in clientapi.PollResponse
-	SplitTunnel  bool   // no usable exit
-	FullTunnel   bool   // internet traffic goes to an exit (client.fullTunnel)
+	// PreferredJumper is the node the client chose, "" = any (clientapi.PollResponse)
+	PreferredJumper string
+	SplitTunnel     bool // no usable exit
+	FullTunnel      bool // internet traffic goes to an exit (client.fullTunnel)
 }
 
 func (h Hooks) client(cfg *Config, pickExit bool) *client {
@@ -90,6 +92,7 @@ func (h Hooks) report(c *client, exit bool) {
 	}
 	if c.resp != nil {
 		l.Jumpers, l.Exits, l.AssignedExit = c.resp.Jumpers, c.resp.Exits, c.resp.AssignedExit
+		l.PreferredJumper = c.resp.PreferredJumper
 	}
 	h.Report(l)
 }

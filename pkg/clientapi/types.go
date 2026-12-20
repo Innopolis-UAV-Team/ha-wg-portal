@@ -73,9 +73,9 @@ type Jumper struct {
 	Ip        string
 	ExtraIps  []string `json:",omitempty"` // its other addresses, tried in turn when Ip does not answer
 	Port      int      // the port clients connect to
-	Healthy   bool // the coordinator's last probe through this jumper succeeded
-	Draining  bool // being decommissioned: still serves, but managed clients move away and pick it last
-	TlsHost   string // the DNS name of its tls transport, "" = it has none
+	Healthy   bool     // the coordinator's last probe through this jumper succeeded
+	Draining  bool     // being decommissioned: still serves, but managed clients move away and pick it last
+	TlsHost   string   // the DNS name of its tls transport, "" = it has none
 }
 
 type Exit struct {
@@ -103,7 +103,12 @@ type SetExitRequest struct {
 	Exit string // "" = interface default, ExitNone, or an exit peer id
 }
 
-// PollResponse answers the poll and a set exit.
+// SetJumperRequest is the body of PUT /api/v1/client/jumper.
+type SetJumperRequest struct {
+	Jumper string // "" = any, or a node id
+}
+
+// PollResponse answers the poll and a set exit or jumper.
 type PollResponse struct {
 	Mode            string // ModeExit if the peer is an exit candidate, else ModeClient
 	Jumpers         []Jumper

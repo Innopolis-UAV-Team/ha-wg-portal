@@ -79,6 +79,7 @@ type client struct {
 	jumperFails int
 	downSince   time.Time            // the first failed jumper ping since one answered (or since auto moved on)
 	polledAt    time.Time            // when the coordinator last answered: the host is online
+	returnedAt  time.Time            // the last move back to the preferred jumper (nightReturn)
 	failed      map[string]time.Time // jumper node id -> when it failed
 	exitFails   map[string]int       // exit peer id -> failed pings in a row (on the current jumper)
 	noExit      bool                 // no usable exit: split tunnel
@@ -131,6 +132,10 @@ func (c *client) update(resp *clientapi.PollResponse) (string, bool) {
 			c.use(j, "preferred jumper changed")
 		}
 	default:
+		if j, ok := c.find(resp.PreferredJumper); ok && j.NodeId != cur.NodeId && c.nightReturn(j) {
+			c.use(j, "back to the preferred jumper")
+			break
+		}
 		if !slices.Contains(jumperEndpoints(cur), c.addr) { // on an extra IP it stays there
 			c.use(cur, "endpoint changed")
 		}
@@ -517,6 +522,17 @@ func (c *client) next(ok func(clientapi.Jumper) bool) (clientapi.Jumper, bool) {
 
 // jumperOrder is the order jumpers are tried in: the preferred one, the healthy ones shuffled, the others
 // shuffled, the draining ones last.
+// nightReturn: a client that failed over away from its preferred jumper goes back once the coordinator sees it
+// healthy, but only at night (03:00-05:00 local time) and at most once an hour, as the move drops the session.
+func (c *client) nightReturn(j clientapi.Jumper) bool {
+	now := c.now()
+	if h := now.Hour(); h < 3 || h >= 5 || !j.Healthy || j.Draining || now.Sub(c.returnedAt) < time.Hour {
+		return false
+	}
+	c.returnedAt = now
+	return true
+}
+
 func jumperOrder(resp *clientapi.PollResponse, rng *rand.Rand) []clientapi.Jumper {
 	if resp == nil {
 		return nil

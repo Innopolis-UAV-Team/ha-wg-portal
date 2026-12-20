@@ -273,7 +273,9 @@ plain config:
   - `PreferredJumper`: `""` = any;
   - `Managed bool`, `LastPollAt`, `Version`.
 
-  The admin sets `Exit` and `PreferredJumper` on the Routing page; the client sets only `Exit`. It is re-keyed on
+  The admin sets `Exit` and `PreferredJumper` on the Routing page; the client sets both too (`PUT /client/exit`,
+  `PUT /client/jumper`; the last write wins). After a failover the client goes back to its preferred jumper only at
+  night (03:00-05:00 its local time, at most once an hour, when the coordinator sees it healthy). It is re-keyed on
   `TopicPeerIdentifierUpdated`, like exit candidates.
 - `Managed` is set at the first poll and never cleared by silence: a managed client whose coordinator is blocked must
   not be treated as plain.

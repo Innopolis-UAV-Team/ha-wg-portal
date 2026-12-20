@@ -192,6 +192,16 @@ func (c *Coordinator) SetExit(ctx context.Context, exit string) (*clientapi.Poll
 	return &resp, c.call(ctx, http.MethodPut, "/api/v1/client/exit", clientapi.SetExitRequest{Exit: exit}, &resp)
 }
 
+// ChooseJumper sets the node the client prefers: a node id, or "any". The client moves there with the answer.
+func ChooseJumper(ctx context.Context, c *Coordinator, jumper string) (*clientapi.PollResponse, error) {
+	if jumper == "any" {
+		jumper = ""
+	}
+	var resp clientapi.PollResponse
+	return &resp, c.call(ctx, http.MethodPut, "/api/v1/client/jumper", clientapi.SetJumperRequest{Jumper: jumper},
+		&resp)
+}
+
 // call sends a signed request; on a signed "stale timestamp" answer it adopts the coordinator's clock and retries once.
 func (c *Coordinator) call(ctx context.Context, method, path string, in, out any) error {
 	body, err := json.Marshal(in)
