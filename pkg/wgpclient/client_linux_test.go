@@ -46,3 +46,13 @@ func TestUserspaceTunnel(t *testing.T) {
 		}
 	}
 }
+
+func TestRunHooks(t *testing.T) {
+	t.Chdir(t.TempDir())
+	tun := &linuxTunnel{name: "ia-test", cfg: &Config{}}
+	tun.runHooks("PostUp", []string{"echo one >> %i.log", "exit 3", "echo two >> %i.log"}) // a failure goes on
+	raw, err := os.ReadFile("ia-test.log")
+	if err != nil || string(raw) != "one\ntwo\n" {
+		t.Fatalf("hooks wrote %q, %v", raw, err)
+	}
+}

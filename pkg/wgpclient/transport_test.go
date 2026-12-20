@@ -257,3 +257,15 @@ func TestAutoStrategy(t *testing.T) {
 	l2.tick(1)
 	assert.Equal(t, clientapi.TransportPlain, l2.c.via.Kind, "auto chosen again: from the start")
 }
+
+// TestHooks: wg-quick hooks are read in file order, and on Linux run by bash with %i as the interface name.
+func TestHooks(t *testing.T) {
+	raw := strings.Replace(plainConf, "Address = 10.11.12.5/32\n", "Address = 10.11.12.5/32\n"+
+		"PostUp = echo one >> %i.log\nPostUp = echo two >> %i.log\nPreDown = true\nPostDown = ip rule del x || true\n", 1)
+	cfg, err := ParseConfig(strings.NewReader(raw))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"echo one >> %i.log", "echo two >> %i.log"}, cfg.PostUp)
+	assert.Equal(t, []string{"true"}, cfg.PreDown)
+	assert.Equal(t, []string{"ip rule del x || true"}, cfg.PostDown)
+	assert.Empty(t, cfg.PreUp)
+}

@@ -20,6 +20,10 @@ type Config struct {
 	Dns        []string
 	Mtu        string
 
+	// wg-quick hooks, run by bash on Linux only (%i is the interface): a config is root-owned there, while on Windows
+	// it comes from a download and the service runs as SYSTEM
+	PreUp, PostUp, PreDown, PostDown []string
+
 	PeerPublicKey    string
 	PeerPresharedKey string
 	PeerEndpoint     string
@@ -131,6 +135,14 @@ func ParseConfig(r io.Reader) (*Config, error) {
 			c.Dns = splitList(v)
 		case "interface.mtu":
 			c.Mtu = v
+		case "interface.preup":
+			c.PreUp = append(c.PreUp, v)
+		case "interface.postup":
+			c.PostUp = append(c.PostUp, v)
+		case "interface.predown":
+			c.PreDown = append(c.PreDown, v)
+		case "interface.postdown":
+			c.PostDown = append(c.PostDown, v)
 		case "peer.publickey":
 			c.PeerPublicKey = v
 		case "peer.presharedkey":

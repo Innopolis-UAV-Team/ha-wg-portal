@@ -47,6 +47,7 @@ func (t *linuxTunnel) Apply(s TunnelSpec, newSession bool) error {
 	link, err := netlink.LinkByName(t.name)
 	if err != nil {
 		t.closeDevice() // its interface vanished: free its socket for the new one
+		t.runHooks("PreUp", t.cfg.PreUp)
 		if link, err = t.create(s.Mtu); err != nil {
 			return err
 		}
@@ -89,9 +90,21 @@ func (t *linuxTunnel) Apply(s TunnelSpec, newSession bool) error {
 	}
 	if created {
 		setDns(t.name, t.cfg.Dns)
+		t.runHooks("PostUp", t.cfg.PostUp)
 	}
 	t.last = &s
 	return nil
+}
+
+// runHooks runs wg-quick style hooks with bash, %i replaced by the interface name. Unlike wg-quick a failing hook
+// does not stop the tunnel, which retries on its own and would run PreUp again each time; it is logged.
+func (t *linuxTunnel) runHooks(kind string, hooks []string) {
+	for _, h := range hooks {
+		h = strings.ReplaceAll(h, "%i", t.name)
+		if out, err := exec.Command("bash", "-c", h).CombinedOutput(); err != nil {
+			slog.Warn(kind+" hook failed", "hook", h, "error", err, "output", strings.TrimSpace(string(out)))
+		}
+	}
 }
 
 // create makes the interface: a kernel WireGuard link, or a wireguard-go device if the kernel has no WireGuard
@@ -274,16 +287,22 @@ func (t *linuxTunnel) LocalPrefixes() []netip.Prefix {
 func (t *linuxTunnel) Remove() error {
 	t.last = nil
 	if t.device != nil {
+		t.runHooks("PreDown", t.cfg.PreDown)
 		t.closeDevice()
-		return nil
-	}
-	link, err := netlink.LinkByName(t.name)
-	if err != nil {
-		var notFound netlink.LinkNotFoundError
-		if errors.As(err, &notFound) {
-			return nil
+	} else {
+		link, err := netlink.LinkByName(t.name)
+		if err != nil {
+			var notFound netlink.LinkNotFoundError
+			if errors.As(err, &notFound) {
+				return nil
+			}
+			return err
 		}
-		return err
+		t.runHooks("PreDown", t.cfg.PreDown)
+		if err := netlink.LinkDel(link); err != nil {
+			return err
+		}
 	}
-	return netlink.LinkDel(link)
+	t.runHooks("PostDown", t.cfg.PostDown)
+	return nil
 }
