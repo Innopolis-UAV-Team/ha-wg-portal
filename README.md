@@ -42,6 +42,106 @@ The configuration portal supports using a database (SQLite, MySQL, MsSQL, or Pos
 <!-- Text to this line # is included in docs/documentation/overview.md -->
 ![Screenshot](docs/assets/images/screenshot.png)
 
+## This fork: HA cluster, InnoAccess clients and transports
+
+This fork runs WireGuard Portal as a cluster that keeps users connected when a server or a network path fails, with
+its own clients, **InnoAccess** for Windows and Linux. Details: [high availability](docs/documentation/getting-started/high-availability.md),
+[exits and routing](docs/documentation/getting-started/routing-policy.md), design notes in [docs/design](docs/design).
+
+### Architecture
+
+```mermaid
+flowchart LR
+    admin([Admin]) -- "https: UI, REST API" --> orch
+    subgraph orch [Orchestrator]
+        ui[Web UI, API] ~~~ capi[Client API] ~~~ probe[Health probes]
+    end
+    win([InnoAccess<br>Windows]) & lin([InnoAccess<br>Linux]) -- "poll every 30 s" --> capi
+    win & lin == "WireGuard, AmneziaWG<br>or WebSocket over TLS" ==> a
+    win & lin -. "failover" .-> b
+    plain([Plain WireGuard app]) == "WireGuard" ==> a
+    a[Node A] == "wgm mesh" === b[Node B]
+    a & b == "wgx" ==> exit[Exit host<br>InnoAccess, exit mode] --> net((Internet))
+    orch -. "Galera: database copy" .- a & b
+```
+
+- **Orchestrator** (the coordinator): web UI, REST API, the client API for InnoAccess, and health probes of every node.
+  It never carries user traffic.
+- **Nodes** (jumpers): two or three servers at different sites. All of them serve at the same time, with the same
+  interface key, port and peers, so one config works on every node. Each one applies its copy of the database
+  (MariaDB Galera) to its kernel.
+- **Mesh:** one WireGuard link (`wgm<n>`) between every two nodes, so clients on different nodes reach each other.
+- **Exits:** hosts running InnoAccess for Linux in exit mode. Each one links to every node (`wgx`), and a client's
+  internet traffic leaves through its chosen exit. If no exit answers, the client falls back to a split tunnel.
+- **Plain WireGuard clients** stay on the node their config names. **InnoAccess** asks the orchestrator every 30 s and
+  picks the node itself. It pings it every 5 s and fails over after 3 missed pings: first to the node's extra IPs,
+  then to the next node.
+
+### Transports
+
+| Transport | Port | For networks that | Clients |
+|-----------|------|-------------------|---------|
+| `plain` WireGuard | the interface's port, UDP | let WireGuard through | all |
+| `awg` AmneziaWG | `51801-51809`, UDP | recognise and block WireGuard | InnoAccess, AmneziaWG apps |
+| `tls` WebSocket over TLS | 443, TCP, behind a decoy web site | block UDP | InnoAccess |
+| `auto` | | | InnoAccess: plain, then awg, then tls, the next one after every node failed while the orchestrator answered. The default on Windows |
+
+The admin turns `awg` and `tls` on per interface; plain WireGuard always stays on. Throughput falls from plain to
+AmneziaWG to TLS.
+
+## Manual
+
+### Windows users
+
+1. Install `innoaccess-<arch>-<version>.msi` as an administrator. It updates itself.
+2. Download your config in the portal (your peer → download), then in InnoAccess choose *Import tunnel(s) from file*
+   and *Activate*.
+3. Choose the exit under *Exit*. Leave *Connect over* on *Automatic*: it moves to AmneziaWG or HTTPS by itself when
+   the network blocks WireGuard.
+
+The same from an administrator console: `innoaccess-cli status`, `exits`, `exit-set <exit|none|default>`,
+`transport-set <auto|plain|awg|tls>`, `connect`, `disconnect`, and `log -f` when something is wrong.
+
+### Linux users
+
+Install InnoAccess for Linux as root, with the config downloaded from the portal:
+
+```sh
+install -m 755 innoaccess-linux-amd64 /usr/local/bin/innoaccess
+innoaccess install --config office.conf   # tunnel "office": a service, started now and at boot
+innoaccess status                         # node, transport, exits, handshake
+innoaccess exits                          # the exits; then: innoaccess exit-set <exit|none|default>
+innoaccess transport-set auto             # plain by default; awg or tls on blocking networks
+innoaccess down / innoaccess up           # stop, and start again (kept over reboots)
+journalctl -u innoaccess@office           # the log
+```
+
+Stop wg-quick for the same peer first: both would use the same key. In Docker, use the image
+`ghcr.io/innopolis-uav-team/innoaccess-linux`.
+
+### Admins
+
+- **Set up** the orchestrator, then each node with a join token (*High Availability* → *Create join token*):
+  [high availability](docs/documentation/getting-started/high-availability.md#setup).
+- **Users** get a peer on the server interface, as usual. The config they download is a managed config: it has
+  `# wgp-*` comment lines for InnoAccess and still works in any WireGuard app.
+- **Nodes** (*High Availability*): set the endpoint for plain configs, the TLS host and the extra IPs (a second
+  interface) with the pen icons. **Drain** a node before you **Remove** it.
+- **Transports:** edit the server interface → *Against blocking*: *Generate a new profile* (AmneziaWG) and *WebSocket over
+  TLS*, which needs a TLS host per node. Ask users who may not reach the orchestrator to download their config again.
+- **Exits and routing** (*Routing*): run InnoAccess for Linux on the exit host with the exit peer's config
+  (`deploy/ha/clients/docker-compose.exit.yml` in Docker). Then add the peer as an exit candidate, and set the default
+  exit and the bypass and blackhole lists: [routing policy](docs/documentation/getting-started/routing-policy.md).
+- **Upgrade** one party at a time: the orchestrator first, then the nodes.
+- **Test** changes in the Hyper-V lab first: [test/ha-vagrant](test/ha-vagrant/README.md).
+
+### Repositories
+
+The clients have their own repositories, linked here as `clients/innoaccess` (Windows) and `clients/innoaccess-linux`
+(symlinks to checkouts next to this one). Both build the shared core from `pkg/wgpclient` of this repository. On
+Windows the links need Developer Mode and `git config core.symlinks true` before checkout; otherwise git writes them
+as small text files.
+
 ## Documentation
 
 For the complete documentation visit [wgportal.org](https://wgportal.org).

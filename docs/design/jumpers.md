@@ -1,6 +1,7 @@
 # Jumpers, exits and the client manager
 
-Status: design, 2026-12-12, revised after review rounds 1 and 2. It replaces the DNS failover of `docs/design/ha.md`.
+Status: implemented in phases 1 to 6 (each notes where the code differs); designed 2026-12-12, revised after review
+rounds 1 and 2. It replaces the DNS failover of `docs/design/ha.md`.
 Galera, node registration, the kernel reconciler, the probe and the routing lists from that design stay. Keep this
 file updated when the implementation diverges.
 

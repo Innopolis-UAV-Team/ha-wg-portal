@@ -1,6 +1,6 @@
 # Exits: lossy paths and transports
 
-Status: design, 2026-12-18, after review rounds 1 and 2. Builds on `transports.md` (the client transports) and `jumpers.md`
+Status: implemented 2026-12-20 (lab: COORDINATOR REDIAL, EXIT LADDER); designed 2026-12-18, after review rounds 1 and 2. Builds on `transports.md` (the client transports) and `jumpers.md`
 ("Exit mode", "Exit interfaces").
 
 ## Why

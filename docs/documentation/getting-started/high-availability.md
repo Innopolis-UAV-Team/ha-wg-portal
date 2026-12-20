@@ -251,7 +251,8 @@ What it does:
   Every 5 s it pings the node's tunnel address (the first address of the server interface), which is answered by
   whichever node it is on. After 3 failed pings in a row it switches to the next node: preferred first, then the
   healthy ones, then the others, draining ones last. A node that failed is skipped for 5 minutes, and the client
-  does not move back while its current node works. Each switch starts a new WireGuard session on a new local
+  does not move back while its current node works. A node with extra IPs (a second interface, set by the admin) is
+  tried at each of them in turn before the client leaves it. Each switch starts a new WireGuard session on a new local
   port: all nodes share one key, so the old node could otherwise pull the client back.
 - **Endpoint pinning.** If WireGuard roams the endpoint to another node, the client resets it (with a new session).
 - **Draining.** At the next poll after a node is set to draining, its clients move to another node.
@@ -284,13 +285,15 @@ Logs: `journalctl -u innoaccess@<tunnel>` (in Docker: `docker logs`). The lines 
 | `exit failover impossible: coordinator unreachable` | the coordinator did not answer; the node's own exit fallback still applies |
 | `NO EXIT: split tunnel until an exit is back` / `exit back: full tunnel again` | the split tunnel fallback |
 | `poll failed, keeping the last known configuration` | the coordinator is down; everything else keeps working |
+| `FAILOVER address node-a (198.51.100.11:51820) -> 203.0.113.11:51820: ...` | the node's next extra IP |
+| `AUTO TRANSPORT: every jumper failed over plain, trying awg` | `auto` moves to the next transport; `... offline, keeping it` when the coordinator did not answer either |
 
 Inspect with `wg show ia-<tunnel>`, `ip route show dev ia-<tunnel>` and `resolvectl status ia-<tunnel>`.
 
 ### Managed client (Windows)
 
 The Windows client is **InnoAccess**, an app of its own (repository `Innopolis-UAV-Team/InnoAccess`, a fork of WireGuard
-for Windows). It runs the same core as InnoAccess for Linux in its tunnel service: node failover, exits and AmneziaWG as
+for Windows). It runs the same core as InnoAccess for Linux in its tunnel service: node failover, exits and the transports, as
 described above. There is no exit mode on Windows. Administrators only.
 
 Install the MSI (`innoaccess-<arch>-<version>.msi`); it works next to WireGuard for Windows and updates itself. Then

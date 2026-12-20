@@ -1,7 +1,7 @@
 # Transports: getting past DPI and blocking
 
-Status: design, 2026-12-17, revised after review rounds 1 and 2 (AmneziaWG facts checked against `amneziawg-go`).
-Phases 1 to 4 (`awg`, `tls` and `auto`) are implemented; `auto` is the default in InnoAccess for Windows. It builds on `docs/design/jumpers.md` (jumpers, the poll, the location loop) and changes none of
+Status: implemented; designed 2026-12-17, revised after review rounds 1 and 2 (AmneziaWG facts checked against
+`amneziawg-go`). Where it says `wgp-client`, the client is now InnoAccess (the core `pkg/wgpclient`). Phases 1 to 4 (`awg`, `tls` and `auto`) are implemented; `auto` is the default in InnoAccess for Windows. It builds on `docs/design/jumpers.md` (jumpers, the poll, the location loop) and changes none of
 its routing. Keep this file updated when the implementation diverges.
 
 ## Why
