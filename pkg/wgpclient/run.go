@@ -219,6 +219,9 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 			health()
 		case a := <-answers:
 			busy, waiting = false, false
+			if a.err == nil {
+				c.polledAt = c.now()
+			}
 			if a.err != nil && a.setExit != nil {
 				slog.Warn("exit failover impossible: coordinator unreachable", "exit", *a.setExit, "error", a.err)
 				continue

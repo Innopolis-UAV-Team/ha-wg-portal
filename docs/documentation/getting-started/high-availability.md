@@ -375,14 +375,18 @@ so try AmneziaWG first.
 ### Choosing the transport automatically
 
 `auto` tries plain WireGuard, then AmneziaWG, then TLS, as far as the nodes offer them. It moves to the next one when no
-node answers over the current one (about 30 s with two nodes), and goes back to the first after the last. The one that
+node answers over the current one (about 30 s with two nodes) **and the coordinator answered meanwhile**, and goes back
+to the first after the last. The coordinator is reached outside the tunnel, so its answer tells a blocked transport from
+a host that is offline (Wi-Fi gone, sleep, captive portal): offline, it keeps the transport. The one that
 worked is remembered (`/var/lib/innoaccess/<tunnel>.transport` on Linux, next to the cached answer on Windows), so the
 next start begins with it. It stays on a heavier transport while that works, also after the block is gone; choosing
-`transport-set auto` again does not reset that, deleting the file does.
+another transport and then `auto` again starts over with plain WireGuard.
 
 - **Windows:** the default for every tunnel without a choice (*Connect over* → *Automatic*).
 - **Linux:** `innoaccess transport-set auto`; the default stays plain WireGuard.
-- The log says `AUTO TRANSPORT: every jumper failed over plain, trying awg` at each step.
+- The log says `AUTO TRANSPORT: every jumper failed over plain, trying awg` at each step, and `... but the coordinator
+  did not answer meanwhile either: offline, keeping it` when it stays.
+- If the coordinator is down too, `auto` stays on the transport it has until the coordinator is back.
 
 ### Client API
 
@@ -457,6 +461,7 @@ that database's own tools.
 |------|-----|
 | Set a node's endpoint | UI → High Availability → pen icon, or `PUT /api/v1/ha/nodes/{nodeId}` with `{"Endpoint": "b.vpn.example.com:51820", "Draining": false}` (`""` = public IP and client port) |
 | Set a node's TLS host | UI → High Availability → *TLS host*, or `"TlsHost": "www.example.com"` on the same endpoint (omitted = unchanged), see [Networks that block UDP](#networks-that-block-udp) |
+| Give a node more addresses | A node with a second interface: UI → High Availability → pen icon next to the *Public IP*, or `"ExtraIps": ["198.51.100.7"]` on the same endpoint (omitted = unchanged, `[]` = none). Managed clients try them in order when the public IP does not answer, before they move to another node, and keep them out of the tunnel. Plain clients, exits, the mesh and the probes use the public IP only. Older clients ignore them. |
 | Decommission a node | **Drain**, wait until its clients moved, then **Remove** (only a draining node can be removed). The API takes `{"Draining": true}` on the same endpoint. |
 | Route clients through an exit | UI → Routing, see [Exit nodes and routing policy](routing-policy.md). Exits run InnoAccess for Linux; their egress IP is the source address of their poll. |
 | Upgrade | One party at a time: orchestrator first, then the nodes. Never restart all parties at once. |

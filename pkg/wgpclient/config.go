@@ -72,7 +72,7 @@ func ParseConfig(r io.Reader) (*Config, error) {
 			case "coordinator-key":
 				c.CoordinatorKey = v
 			case "jumper":
-				f := strings.Fields(v) // <node id> <ip>:<port> <TLS host or ->
+				f := strings.Fields(v) // <node id> <ip>:<port> <TLS host or -> [<extra ip>,...]
 				if len(f) < 2 {
 					return nil, fmt.Errorf("wgp-jumper %q: want <node id> <ip>:<port>", v)
 				}
@@ -83,6 +83,14 @@ func ParseConfig(r io.Reader) (*Config, error) {
 				j := clientapi.Jumper{NodeId: f[0], Ip: ap.Addr().String(), Port: int(ap.Port())}
 				if len(f) > 2 && f[2] != "-" {
 					j.TlsHost = f[2]
+				}
+				if len(f) > 3 {
+					for _, s := range strings.Split(f[3], ",") {
+						if _, err := netip.ParseAddr(s); err != nil {
+							return nil, fmt.Errorf("wgp-jumper %q: %w", v, err)
+						}
+						j.ExtraIps = append(j.ExtraIps, s)
+					}
 				}
 				c.Jumpers = append(c.Jumpers, j)
 			case "jumper-ip":

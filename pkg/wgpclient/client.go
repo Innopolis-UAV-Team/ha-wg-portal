@@ -71,10 +71,13 @@ type client struct {
 	autoKind    string                  // the transport the auto strategy tries now; "" = from the start
 	autoWorked  func(kind string)       // called when the auto strategy's transport works; nil = not remembered
 	autoSaved   string                  // the kind autoWorked was last called with
+	lastWant    *string                 // the strategy transport saw last; nil before the first call
 	via         clientapi.Transport     // the transport in use
 	proc        io.Closer               // its processor on this host, nil for plain
 	endpoint    netip.AddrPort          // the tunnel's pinned endpoint: addr, or the processor; invalid without one
 	jumperFails int
+	downSince   time.Time            // the first failed jumper ping since one answered (or since auto moved on)
+	polledAt    time.Time            // when the coordinator last answered: the host is online
 	failed      map[string]time.Time // jumper node id -> when it failed
 	exitFails   map[string]int       // exit peer id -> failed pings in a row (on the current jumper)
 	noExit      bool                 // no usable exit: split tunnel
@@ -113,7 +116,7 @@ func (c *client) update(resp *clientapi.PollResponse) (string, bool) {
 		if len(order) == 0 {
 			break // keep the config's endpoint
 		}
-		if ep, _ := jumperEndpoint(order[0]); ep == c.addr {
+		if slices.Contains(jumperEndpoints(order[0]), c.addr) {
 			c.jumper = order[0] // the config's endpoint is that jumper: keep the session
 		} else {
 			c.use(order[0], "first coordinator answer")
@@ -127,7 +130,7 @@ func (c *client) update(resp *clientapi.PollResponse) (string, bool) {
 			c.use(j, "preferred jumper changed")
 		}
 	default:
-		if ep, _ := jumperEndpoint(cur); ep != c.addr {
+		if !slices.Contains(jumperEndpoints(cur), c.addr) { // on an extra IP it stays there
 			c.use(cur, "endpoint changed")
 		}
 		c.jumper = cur
@@ -168,6 +171,9 @@ func (c *client) tick(ctx context.Context) (string, bool) {
 	// a transport that cannot connect counts as a failed ping
 	if ip := c.jumperIp(); ip.IsValid() && (!c.endpoint.IsValid() || !c.ping(ctx, ip)) {
 		c.jumperFails++
+		if c.downSince.IsZero() {
+			c.downSince = c.now()
+		}
 		slog.Info("jumper does not answer", "jumper", jumperName(c.jumper, c.addr), "transport", c.via.Kind, "ping", ip,
 			"failures", c.jumperFails)
 		if c.jumperFails >= failThreshold {
@@ -175,7 +181,7 @@ func (c *client) tick(ctx context.Context) (string, bool) {
 		}
 		return "", false
 	}
-	c.jumperFails, c.healBackoff = 0, healMin
+	c.jumperFails, c.healBackoff, c.downSince = 0, healMin, time.Time{}
 	if c.strategy() == clientapi.TransportAuto && c.autoWorked != nil && c.via.Kind != c.autoSaved {
 		c.autoSaved = c.via.Kind
 		c.autoWorked(c.via.Kind)
@@ -200,7 +206,7 @@ func (c *client) start() {
 	c.jumper = clientapi.Jumper{}
 	if c.resp != nil {
 		for _, j := range c.resp.Jumpers {
-			if ep, ok := jumperEndpoint(j); ok && ep == ap {
+			if slices.Contains(jumperEndpoints(j), ap) {
 				c.jumper = j
 			}
 		}
@@ -212,6 +218,11 @@ func (c *client) start() {
 // transport is the one to use now: the user's strategy if the jumpers offer it, else plain WireGuard.
 func (c *client) transport() clientapi.Transport {
 	want := c.strategy()
+	if want == clientapi.TransportAuto && c.lastWant != nil && *c.lastWant != want {
+		c.autoKind = "" // the user chose auto after another one: from the start, a restart keeps the remembered one
+	}
+	last := want // want becomes the chosen kind below
+	c.lastWant = &last
 	if want == clientapi.TransportAuto {
 		kinds := c.autoKinds()
 		if !slices.Contains(kinds, c.autoKind) {
@@ -272,20 +283,31 @@ func (c *client) refresh() {
 	c.applyTunnel(false)
 }
 
-// failover leaves the current jumper after failThreshold failed pings. When every jumper failed within
-// failedMemory, it recreates the interface (with backoff) and starts over.
+// failover moves to the current jumper's next address after failThreshold failed pings, and leaves the jumper after
+// the last. When every jumper failed within failedMemory, it recreates the interface (with backoff) and starts over.
 func (c *client) failover(reason string) {
+	eps := jumperEndpoints(c.jumper)
+	if i := slices.Index(eps, c.addr); i >= 0 && i+1 < len(eps) {
+		slog.Warn(fmt.Sprintf("FAILOVER address %s -> %s: %s", jumperName(c.jumper, c.addr), eps[i+1], reason))
+		c.connect(eps[i+1])
+		return
+	}
 	c.failed[c.jumper.NodeId] = c.now()
 	if j, ok := c.next(func(clientapi.Jumper) bool { return true }); ok {
 		c.use(j, reason)
 		return
 	}
 	c.failed = map[string]time.Time{}
-	if c.strategy() == clientapi.TransportAuto {
+	// the coordinator is reached outside the tunnel: its answer since the jumpers stopped answering tells a blocked
+	// transport from a host that is offline (Wi-Fi gone, sleep, captive portal), which must not move on
+	if c.strategy() == clientapi.TransportAuto && c.polledAt.After(c.downSince) {
 		kinds := c.autoKinds()
 		next := kinds[(slices.Index(kinds, c.via.Kind)+1)%len(kinds)]
 		slog.Warn(fmt.Sprintf("AUTO TRANSPORT: every jumper failed over %s, trying %s", c.via.Kind, next))
-		c.autoKind = next
+		c.autoKind, c.downSince = next, c.now() // the next one needs its own proof of being online
+	} else if c.strategy() == clientapi.TransportAuto {
+		slog.Warn(fmt.Sprintf("AUTO TRANSPORT: every jumper failed over %s, but the coordinator did not answer "+
+			"meanwhile either: offline, keeping it", c.via.Kind))
 	}
 	if !c.now().Before(c.nextHeal) {
 		slog.Warn("AUTO-HEAL: every jumper failed, recreating the tunnel", "retryIn", c.healBackoff)
@@ -437,8 +459,8 @@ func (c *client) excluded() []netip.Addr {
 			}
 		}
 		for _, j := range c.resp.Jumpers {
-			if ip, err := netip.ParseAddr(j.Ip); err == nil {
-				out = append(out, ip)
+			for _, ep := range jumperEndpoints(j) {
+				out = append(out, ep.Addr())
 			}
 		}
 	}
@@ -528,6 +550,22 @@ func jumperEndpoint(j clientapi.Jumper) (netip.AddrPort, bool) {
 		return netip.AddrPort{}, false
 	}
 	return netip.AddrPortFrom(ip.Unmap(), uint16(j.Port)), true
+}
+
+// jumperEndpoints are the addresses of j in the order they are tried: its IP, then its extra IPs. None without a
+// valid IP and port.
+func jumperEndpoints(j clientapi.Jumper) []netip.AddrPort {
+	ep, ok := jumperEndpoint(j)
+	if !ok {
+		return nil
+	}
+	out := []netip.AddrPort{ep}
+	for _, s := range j.ExtraIps {
+		if ip, err := netip.ParseAddr(s); err == nil {
+			out = append(out, netip.AddrPortFrom(ip.Unmap(), ep.Port()))
+		}
+	}
+	return out
 }
 
 func jumperName(j clientapi.Jumper, ep netip.AddrPort) string {

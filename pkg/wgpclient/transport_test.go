@@ -219,18 +219,27 @@ func TestAutoStrategy(t *testing.T) {
 	l.tick(1)
 	assert.Equal(t, clientapi.TransportPlain, l.c.via.Kind)
 
-	l.down[epA.String()], l.down[epB.String()] = true, true // plain WireGuard blocked
+	l.down[epA.String()], l.down[epB.String()] = true, true // plain WireGuard blocked, or the host offline
+	l.tick(6)
+	assert.Equal(t, clientapi.TransportPlain, l.c.via.Kind, "no coordinator answer either: offline, it stays")
+	polled := func() { l.c.polledAt = l.now }
 	l.tick(3)
 	assert.Equal(t, clientapi.TransportPlain, l.c.via.Kind, "one failed jumper: the next jumper, same transport")
+	polled() // the coordinator answers: online, the transport is blocked
 	l.tick(3)
 	assert.Equal(t, clientapi.TransportAwg, l.c.via.Kind, "a full round failed: the next transport")
 	l.tick(1)
 	assert.Equal(t, []string{clientapi.TransportPlain, clientapi.TransportAwg}, worked)
 
 	l.down["10.11.12.1"] = true // nothing gets through: tls (it cannot start here, no TLS host), then plain again
-	l.tick(6)
+	l.tick(3)
+	polled()
+	l.tick(3)
 	assert.Equal(t, clientapi.TransportTls, l.c.via.Kind)
 	assert.False(t, l.c.endpoint.IsValid())
+	l.tick(6)
+	assert.Equal(t, clientapi.TransportTls, l.c.via.Kind, "the answer before the move does not count for tls")
+	polled()
 	l.tick(6)
 	assert.Equal(t, clientapi.TransportPlain, l.c.via.Kind, "after the last one: from the start")
 	assert.Len(t, worked, 2, "nothing worked meanwhile")
@@ -241,4 +250,10 @@ func TestAutoStrategy(t *testing.T) {
 	t.Cleanup(func() { l2.c.stop() })
 	l2.tick(1)
 	assert.Equal(t, clientapi.TransportAwg, l2.c.via.Kind, "starts with the remembered transport")
+	want := clientapi.TransportTls
+	l2.c.strategy = func() string { return want }
+	l2.tick(1)
+	want = clientapi.TransportAuto
+	l2.tick(1)
+	assert.Equal(t, clientapi.TransportPlain, l2.c.via.Kind, "auto chosen again: from the start")
 }

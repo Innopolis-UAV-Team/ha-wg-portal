@@ -18,7 +18,8 @@ import (
 
 type HaService interface {
 	GetStatus(ctx context.Context) (*ha.Status, error)
-	SetNode(ctx context.Context, nodeId, endpoint string, tlsHost *string, draining bool, actor string) error
+	SetNode(ctx context.Context, nodeId, endpoint string, tlsHost *string, extraIps *[]string, draining bool,
+		actor string) error
 	RemoveNode(ctx context.Context, nodeId string) error
 	CreateJoinToken(ctx context.Context, validFor time.Duration, uses int) (string, error)
 	DeleteJoinToken(ctx context.Context, id string) error
@@ -115,8 +116,8 @@ func (e HaEndpoint) handleNodePut() http.HandlerFunc {
 			return
 		}
 		actor := string(domain.GetUserInfo(r.Context()).Id)
-		if err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.TlsHost, req.Draining,
-			actor); err != nil {
+		if err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.TlsHost, req.ExtraIps,
+			req.Draining, actor); err != nil {
 			haError(w, err)
 			return
 		}

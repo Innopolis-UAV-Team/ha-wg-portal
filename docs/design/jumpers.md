@@ -305,6 +305,11 @@ One Go binary in this repo, using the existing dependencies (wgctrl, netlink, `p
     `endpoint roamed to X, reset to Y`.
   - **Jumper failover:** after 3 failures in a row, switch to the next jumper: preferred first, then the healthy ones
     shuffled, draining ones last. Log `FAILOVER jumper A -> B: <reason>`.
+    Since 2026-12-20 a jumper may have **extra IPs** (`HaNode.ExtraIps`, set by the admin for a second interface; in
+    the poll's `Jumper.ExtraIps` and as a fourth field of `# wgp-jumper`): the client first tries them in order
+    (`FAILOVER address A -> B`), and leaves the jumper after the last. A poll does not pull it back to the public IP
+    while it is on a listed extra IP. All of them are excluded from the tunnel. Exits, the mesh and the coordinator's
+    probes keep using `PublicIp`; `isNodeIp` (the nodes' DNS relay) accepts the extra IPs too.
   - **Exit failover:** after 3 exit failures while the jumper is fine, `PUT /client/exit` with the next healthy exit.
     If the coordinator is unreachable, log `exit failover impossible: coordinator unreachable` and keep the current
     exit; the jumper's effective-exit fallback still applies.

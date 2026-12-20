@@ -21,7 +21,8 @@ import (
 type HaService interface {
 	Register(ctx context.Context, token string, req ha.RegisterRequest) (*ha.RegisterResponse, error)
 	GetStatus(ctx context.Context) (*ha.Status, error)
-	SetNode(ctx context.Context, nodeId, endpoint string, tlsHost *string, draining bool, actor string) error
+	SetNode(ctx context.Context, nodeId, endpoint string, tlsHost *string, extraIps *[]string, draining bool,
+		actor string) error
 	CreateJoinToken(ctx context.Context, validFor time.Duration, uses int) (string, error)
 }
 
@@ -78,8 +79,10 @@ func (e HaEndpoint) handleStatusGet() http.HandlerFunc {
 type haNodeRequest struct {
 	Endpoint string `json:"Endpoint"` // host:port for plain clients' configs, "" = PublicIp:port
 	// TlsHost is the DNS name of the node's tls transport, "" = the name in Endpoint; omitted = unchanged
-	TlsHost  *string `json:"TlsHost,omitempty"`
-	Draining bool    `json:"Draining"` // keeps serving, managed clients move away and pick it last
+	TlsHost *string `json:"TlsHost,omitempty"`
+	// ExtraIps are the node's other public addresses, which managed clients try before leaving it; omitted = unchanged
+	ExtraIps *[]string `json:"ExtraIps,omitempty"`
+	Draining bool      `json:"Draining"` // keeps serving, managed clients move away and pick it last
 }
 
 // handleNodePut sets the endpoint, the TLS host name and the draining flag of a node.
@@ -100,7 +103,8 @@ func (e HaEndpoint) handleNodePut() http.HandlerFunc {
 			return
 		}
 		actor := string(domain.GetUserInfo(r.Context()).Id)
-		err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.TlsHost, req.Draining, actor)
+		err := e.ha.SetNode(r.Context(), request.Path(r, "id"), req.Endpoint, req.TlsHost, req.ExtraIps, req.Draining,
+			actor)
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
 			respond.JSON(w, http.StatusNotFound, models.Error{Code: http.StatusNotFound, Message: err.Error()})

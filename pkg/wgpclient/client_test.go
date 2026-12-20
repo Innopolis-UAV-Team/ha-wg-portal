@@ -1,6 +1,7 @@
 package wgpclient
 
 import (
+	"strings"
 	"context"
 	"math/rand/v2"
 	"net/netip"
@@ -414,4 +415,35 @@ func TestDeviceConfigNewSession(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, c.ReplacePeers, "a routine update keeps the session")
 	assert.Nil(t, c.ListenPort)
+}
+
+// TestExtraIps: a jumper's other addresses are tried before the client leaves it; a poll does not pull it back to the
+// main one; all of them keep the host's route; the config's fourth field carries them.
+func TestExtraIps(t *testing.T) {
+	l := newLab(t, false)
+	resp := pollResp()
+	resp.Jumpers[0].ExtraIps = []string{"192.168.78.11", "bad"}
+	l.c.update(resp)
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint)
+	assert.False(t, covers(l.tun.last().spec.AllowedIps, "192.168.78.11"), "an extra IP keeps the host's route")
+
+	l.down[epA.String()] = true
+	l.tick(3)
+	extra := netip.MustParseAddrPort("192.168.78.11:51820")
+	assert.Equal(t, extra, l.tun.last().spec.Endpoint, "node-a's extra IP before node-b")
+	assert.Equal(t, "node-a", l.c.jumper.NodeId)
+	l.tick(2)
+	l.c.update(resp)
+	assert.Equal(t, extra, l.tun.last().spec.Endpoint, "a poll keeps the extra IP")
+
+	l.down[extra.String()] = true
+	l.tick(3)
+	assert.Equal(t, epB, l.tun.last().spec.Endpoint, "every address of node-a failed: node-b")
+
+	cfg, err := ParseConfig(strings.NewReader("# wgp-jumper = node-a 192.168.77.11:51820 - 192.168.78.11,2001:db8::11\n" +
+		plainConf))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"192.168.78.11", "2001:db8::11"}, cfg.Jumpers[0].ExtraIps)
+	_, err = ParseConfig(strings.NewReader("# wgp-jumper = node-a 192.168.77.11:51820 - x\n" + plainConf))
+	assert.Error(t, err)
 }

@@ -130,9 +130,13 @@ func (r *SqlRepo) UpdateHaNodeProbe(ctx context.Context, id string, ok bool, res
 }
 
 // UpdateHaNodeSettings only updates the admin's columns, so heartbeats and probe results are never overwritten.
-func (r *SqlRepo) UpdateHaNodeSettings(ctx context.Context, id, endpoint, tlsHost string, draining bool) error {
+func (r *SqlRepo) UpdateHaNodeSettings(ctx context.Context, id, endpoint, tlsHost string, extraIps []string,
+	draining bool,
+) error {
+	// a struct, not a map: only that goes through the serializer of ExtraIps
 	return r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).
-		Updates(map[string]any{"endpoint": endpoint, "tls_host": tlsHost, "draining": draining}).Error
+		Select("endpoint", "tls_host", "extra_ips", "draining").
+		Updates(&domain.HaNode{Endpoint: endpoint, TlsHost: tlsHost, ExtraIps: extraIps, Draining: draining}).Error
 }
 
 func (r *SqlRepo) DeleteHaNode(ctx context.Context, id string) error {

@@ -721,7 +721,8 @@ Wait-For 60 'back on plain WireGuard after TLS' { (Jumper-L3) -and (Egress-L3) -
 
 Log 'AUTO: transport-set auto; plain WireGuard blocked, then all UDP: AmneziaWG, then TLS; a restart starts with TLS'
 Vssh client-linux3 'sudo rm -f /var/lib/innoaccess/l3.transport; sudo innoaccess transport-set auto l3' | Out-Null
-Wait-For 30 'auto: on plain WireGuard first' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
+Wait-For 30 'auto: on plain WireGuard first' {
+    (Vssh client-linux3 'sudo innoaccess status l3') -match 'transport: +plain\s+\(chosen automatically\)' -and (Jumper-L3) -and (Egress-L3) -in $exitIps }
 $since = Since-L3
 Block-Plain 192.168.77.103
 # a full round: 3 failed pings 5 s apart on each of the two nodes
@@ -741,17 +742,41 @@ foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
 Vssh client-linux3 'sudo innoaccess transport-set plain l3' | Out-Null
 Wait-For 60 'back on plain WireGuard after auto' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
 
+Log 'EXTRA IPS: a second address on the jumper; its first one blocked, the client moves to the second, not to the other jumper'
+$j1 = Jumper-L3
+$jIp = @{ 'node-a' = '192.168.77.11'; 'node-b' = '192.168.77.12' }[$j1]
+$xIp = $jIp -replace '\.1(\d)$', '.3$1'
+Vssh $j1 "sudo ip addr add $xIp/24 dev `$(ip -o -4 addr show | awk '/ $jIp\//{print `$2}')" | Out-Null
+Invoke-RestMethod @put "$api/ha/nodes/$j1" -Body (@{ Endpoint = ''; Draining = $false; ExtraIps = @($xIp) } | ConvertTo-Json) | Out-Null
+Wait-For 60 'the client has the extra IP from a poll' { (Vssh client-linux3 'sudo cat /var/lib/innoaccess/l3.json') -match [regex]::Escape($xIp) }
+$since = Since-L3
+$blockMain = "-s 192.168.77.103 -d $jIp -p udp --dport 51820 -j DROP"
+Vssh $j1 "sudo iptables -t raw -I PREROUTING $blockMain" | Out-Null
+Wait-For 90 "on $j1 at $xIp" {
+    (Vssh client-linux3 'sudo wg show ia-l3 endpoints') -match "$([regex]::Escape($xIp)):51820" -and (Egress-L3) -in $exitIps }
+if ((Log-L3 $since) -notmatch 'FAILOVER address') { Fail 'no "FAILOVER address" in the log' }
+if ((Log-L3 $since) -match 'FAILOVER jumper') { Fail "the client left $j1 although its extra IP answers" }
+Ok "logged: FAILOVER address, and it stayed on $j1"
+Vssh $j1 "sudo iptables -t raw -D PREROUTING $blockMain" | Out-Null
+Invoke-RestMethod @put "$api/ha/nodes/$j1" -Body (@{ Endpoint = ''; Draining = $false; ExtraIps = @() } | ConvertTo-Json) | Out-Null
+Wait-For 60 "back on $jIp once the extra IP is gone" { (Jumper-L3) -eq $j1 -and (Egress-L3) -in $exitIps }
+Vssh $j1 "sudo ip addr del $xIp/24 dev `$(ip -o -4 addr show | awk '/ $xIp\//{print `$2}')" | Out-Null
+
 Log 'COORDINATOR REDIAL: half of the connections to the coordinator are dropped for good (by source port), polls still succeed'
-# as seen between Russia and one exit address (docs/design/exit-transports.md): per flow, so TCP's own retries never help
-$dropHalf = '-p tcp -s 192.168.77.103 --dport 8888 -m tcp --sport 32768:46883 -j DROP'
+# as seen between Russia and one exit address (docs/design/exit-transports.md): per flow, so TCP's own retries never help.
+# By a bit of the source port (value 8), not a range: Linux hands out rising ports, so a range catches every redial
+# for a while, or none of them (2026-12-20)
+$dropHalf = '-p tcp -s 192.168.77.103 --dport 8888 -m u32 --u32 "0>>22&0x3C@0>>16&0x8=0x8" -j DROP'
 Vssh orchestrator "sudo iptables -t raw -I PREROUTING $dropHalf" | Out-Null
 $n0 = Since-L3
 # a new connection for every poll: the client keeps idle ones for 90 s
 Vssh client-linux3 'for i in $(seq 9); do sudo ss -K state established dst 192.168.77.10 dport = 8888 >/dev/null 2>&1; sleep 20; done' | Out-Null
+$dropped = (Vssh orchestrator "sudo iptables -t raw -nvxL PREROUTING | awk '/u32/{print `$1}'").Trim()
 Vssh orchestrator "sudo iptables -t raw -D PREROUTING $dropHalf" | Out-Null
+if ($dropped -in '', '0') { Fail 'no packet was dropped: the scenario tested nothing' }
 $failed = ([regex]::Matches((Log-L3 $n0), 'poll failed')).Count
 if ($failed -gt 1) { Fail "$failed polls failed in 3 minutes with half the connections dropped" }
-Ok "3 minutes with half the connections dropped: $failed failed polls"
+Ok "3 minutes with half the connections dropped ($dropped packets): $failed failed polls"
 
 Log 'EXIT LADDER: exit-a''s link to the client''s jumper loses its flow, then all UDP; a new port, then TLS'
 Vscp exit-a "$pki\ca.crt" /tmp/lab-ca.crt

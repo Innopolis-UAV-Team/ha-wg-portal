@@ -47,6 +47,11 @@ const editTlsHost = (node) => {
       `It must point to ${node.PublicIp}, and is visible to the network: no "vpn" in it.`, node.TlsHost)
   if (host !== null) setNode(node, `TLS host of ${node.NodeId} saved`, {TlsHost: host.trim()})
 }
+const editExtraIps = (node) => {
+  const ips = window.prompt(`Other public IPs of ${node.NodeId} (a second interface), comma-separated, empty for none. ` +
+      `Managed clients try them, in this order, before they leave the node.`, (node.ExtraIps || []).join(', '))
+  if (ips !== null) setNode(node, `Extra IPs of ${node.NodeId} saved`, {ExtraIps: ips.split(/[\s,]+/).filter(Boolean)})
+}
 const toggleDrain = (node) => setNode(node, node.Draining ? `${node.NodeId} serves again` : `${node.NodeId} is draining`,
     {Draining: !node.Draining})
 const removeNode = (node) => run(`Removed ${node.NodeId}`,
@@ -97,7 +102,7 @@ onUnmounted(() => clearInterval(timer))
         <thead>
         <tr>
           <th scope="col">Node</th>
-          <th scope="col">Public IP</th>
+          <th scope="col" title="Managed clients try the extra IPs below it before they leave the node">Public IP</th>
           <th scope="col" title="What plain clients' configs can use; the public IP and client port unless set">Endpoint</th>
           <th scope="col" title="DNS name for the WebSocket over TLS transport; the one in the endpoint unless set">TLS host</th>
           <th scope="col">Probe</th>
@@ -113,7 +118,15 @@ onUnmounted(() => clearInterval(timer))
             <span v-if="node.Draining" class="badge bg-warning text-dark ms-1"
                   title="Still serves, but managed clients move away and pick it last">draining</span>
           </td>
-          <td><code>{{ node.PublicIp }}</code></td>
+          <td>
+            <code>{{ node.PublicIp }}</code>
+            <span v-for="ip in node.ExtraIps || []" :key="ip"><br><code>{{ ip }}</code></span>
+            <button class="btn btn-sm btn-link" :disabled="busy" @click="editExtraIps(node)"
+                    :aria-label="`Edit the extra IPs of ${node.NodeId}`"
+                    title="Other public IPs, which managed clients try before leaving the node">
+              <i class="fa-solid fa-pen"></i>
+            </button>
+          </td>
           <td>
             <code>{{ node.EffectiveEndpoint }}</code>
             <span v-if="!node.Endpoint" class="text-muted small ms-1" title="Not set: the public IP and client port">auto</span>

@@ -71,7 +71,8 @@ type Jumper struct {
 	NodeId    string
 	MeshIndex int // 1-63, names the exit's wgpj<MeshIndex>; 0: not allocated yet
 	Ip        string
-	Port      int  // the port clients connect to
+	ExtraIps  []string `json:",omitempty"` // its other addresses, tried in turn when Ip does not answer
+	Port      int      // the port clients connect to
 	Healthy   bool // the coordinator's last probe through this jumper succeeded
 	Draining  bool // being decommissioned: still serves, but managed clients move away and pick it last
 	TlsHost   string // the DNS name of its tls transport, "" = it has none

@@ -25,6 +25,9 @@ type HaNode struct {
 	Endpoint         string // host:port for plain clients' configs, set by the admin; "" = PublicIp:<port>
 	Draining         bool   // keeps serving, but managed clients move away and pick it last (decommissioning)
 	TlsHost          string // DNS name of the tls transport, set by the admin; "" = the name in Endpoint, if it is one
+	// ExtraIps are the node's other public addresses (a second interface), set by the admin: managed clients try
+	// them before they leave the node. Exits, the mesh and the probes use PublicIp only.
+	ExtraIps []string `gorm:"serializer:json"`
 }
 
 // EffectiveEndpoint returns Endpoint, or PublicIp:port when the admin set none.

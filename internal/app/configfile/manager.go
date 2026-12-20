@@ -233,8 +233,12 @@ func (m Manager) GetPeerConfig(ctx context.Context, id domain.PeerIdentifier, st
 				managed.JumperIp = iface.Addresses[0].Addr
 			}
 			for _, n := range nodes {
-				managed.Jumpers = append(managed.Jumpers, fmt.Sprintf("%s %s %s", n.NodeId,
-					net.JoinHostPort(n.PublicIp, strconv.Itoa(iface.ClientPort())), cmp.Or(n.EffectiveTlsHost(), "-")))
+				line := fmt.Sprintf("%s %s %s", n.NodeId,
+					net.JoinHostPort(n.PublicIp, strconv.Itoa(iface.ClientPort())), cmp.Or(n.EffectiveTlsHost(), "-"))
+				if len(n.ExtraIps) > 0 { // a fourth field: older clients ignore it
+					line += " " + strings.Join(n.ExtraIps, ",")
+				}
+				managed.Jumpers = append(managed.Jumpers, line)
 			}
 		}
 	}

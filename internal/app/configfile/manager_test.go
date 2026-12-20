@@ -56,7 +56,8 @@ func (transportRepo) GetHaState(context.Context) (*domain.HaState, error) {
 }
 
 func (transportRepo) GetHaNodes(context.Context) ([]domain.HaNode, error) {
-	return []domain.HaNode{{NodeId: "alfa", PublicIp: "203.0.113.1"}, {NodeId: "bravo", PublicIp: "2001:db8::1"}}, nil
+	return []domain.HaNode{{NodeId: "alfa", PublicIp: "203.0.113.1"}, {NodeId: "bravo", PublicIp: "2001:db8::1",
+		ExtraIps: []string{"198.51.100.2", "2001:db8::2"}}}, nil
 }
 
 // TestTransportConfigs: the managed config lists the jumpers and transports; the AmneziaWG one is for an app.
@@ -77,7 +78,7 @@ func TestTransportConfigs(t *testing.T) {
 	}
 
 	managed := render(domain.ConfigStyleWgQuick)
-	for _, want := range []string{"# wgp-jumper = alfa 203.0.113.1:41489 -\n# wgp-jumper = bravo [2001:db8::1]:41489 -\n" +
+	for _, want := range []string{"# wgp-jumper = alfa 203.0.113.1:41489 -\n# wgp-jumper = bravo [2001:db8::1]:41489 - 198.51.100.2,2001:db8::2\n" +
 		"# wgp-jumper-ip = 10.11.12.1\n# wgp-transport = awg 51801 Jc=4 S1=12\n\n[Interface]", "Endpoint = a.example.com:41489\n"} {
 		if !strings.Contains(managed, want) {
 			t.Errorf("missing %q in:\n%s", want, managed)

@@ -34,7 +34,7 @@ type Repo interface {
 	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string) error
 	AllocateHaNodeMeshIndex(ctx context.Context, id string) (int, error)
 	UpdateHaNodeProbe(ctx context.Context, id string, ok bool, result string, at time.Time) error
-	UpdateHaNodeSettings(ctx context.Context, id, endpoint, tlsHost string, draining bool) error
+	UpdateHaNodeSettings(ctx context.Context, id, endpoint, tlsHost string, extraIps []string, draining bool) error
 	DeleteHaNode(ctx context.Context, id string) error
 	GetHaJoinTokens(ctx context.Context) ([]domain.HaJoinToken, error)
 	SaveHaJoinToken(ctx context.Context, token *domain.HaJoinToken) error
@@ -419,9 +419,10 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 	return &Status{State: *state, Nodes: statusNodes, Tokens: tokens, ConnectedPeers: connected}, nil
 }
 
-// SetNode sets the endpoint ("" = PublicIp:<port>), the TLS host name ("" = the endpoint's, nil = unchanged) and the
-// draining flag of a node.
-func (m *Manager) SetNode(ctx context.Context, nodeId, endpoint string, tlsHost *string, draining bool, actor string,
+// SetNode sets the endpoint ("" = PublicIp:<port>), the TLS host name ("" = the endpoint's, nil = unchanged), the
+// extra IPs (nil = unchanged) and the draining flag of a node.
+func (m *Manager) SetNode(ctx context.Context, nodeId, endpoint string, tlsHost *string, extraIps *[]string,
+	draining bool, actor string,
 ) error {
 	if endpoint != "" {
 		host, port, err := net.SplitHostPort(endpoint)
@@ -439,7 +440,17 @@ func (m *Manager) SetNode(ctx context.Context, nodeId, endpoint string, tlsHost 
 	if tlsHost == nil {
 		tlsHost = &node.TlsHost
 	}
-	if err := m.repo.UpdateHaNodeSettings(ctx, nodeId, endpoint, *tlsHost, draining); err != nil {
+	if extraIps == nil {
+		extraIps = &node.ExtraIps
+	}
+	for i, s := range *extraIps {
+		ip, err := netip.ParseAddr(s)
+		if err != nil || ip.String() != s || s == node.PublicIp || slices.Contains((*extraIps)[:i], s) {
+			return fmt.Errorf("%w: extra IPs must be other IP addresses than the public IP %s, each once, got %q",
+				domain.ErrInvalidData, node.PublicIp, s)
+		}
+	}
+	if err := m.repo.UpdateHaNodeSettings(ctx, nodeId, endpoint, *tlsHost, *extraIps, draining); err != nil {
 		return err
 	}
 	_ = m.repo.SaveAuditEntry(ctx, &domain.AuditEntry{
@@ -447,7 +458,8 @@ func (m *Manager) SetNode(ctx context.Context, nodeId, endpoint string, tlsHost 
 		ContextUser: actor,
 		Severity:    domain.AuditSeverityLevelHigh,
 		Origin:      "ha",
-		Message:     fmt.Sprintf("HA: node %s endpoint %q, TLS host %q, draining %v", nodeId, endpoint, *tlsHost, draining),
+		Message: fmt.Sprintf("HA: node %s endpoint %q, TLS host %q, extra IPs %v, draining %v", nodeId, endpoint,
+			*tlsHost, *extraIps, draining),
 	})
 	return nil
 }
