@@ -8,7 +8,7 @@
 #   192.168.77.20/.21  exit-a/exit-b exit hosts: wg-quick peers that masquerade out of their lab NIC
 #   192.168.77.100     client-linux  wg-quick + wg-reresolve@wg0.timer
 #   192.168.77.102     client-linux2 plain wg-quick client pinned to node-b (mesh scenario)
-#   192.168.77.103     client-linux3 managed client (wgp-client run, full tunnel), set up by run.ps1
+#   192.168.77.103     client-linux3 managed client (innoaccess tunnel l3, full tunnel), set up by run.ps1
 #   192.168.77.101     client-win    WireGuard for Windows + Install-WgReresolve.ps1 (skip with LAB_WINDOWS=0)
 #
 # Networking: Hyper-V ignores private_network, so each VM gets the "Default Switch" (DHCP, internet, vagrant ssh)

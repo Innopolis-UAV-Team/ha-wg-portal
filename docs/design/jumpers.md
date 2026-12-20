@@ -17,9 +17,9 @@ client, which switches its WireGuard endpoint at once.
 - **Coordinator:** the `orchestrator` role, renamed in the docs only; the config value `ha.role: orchestrator` stays.
   It runs the UI, the control plane and the client API. It never carries VPN traffic, so it is a clean host.
 - **Jumper:** the `node` role. Users connect to it. All jumpers are active; there is no "active node" any more.
-- **Exit:** an Ubuntu host running `wgp-client` whose peer an admin admitted as an exit. It has a tunnel to every
+- **Exit:** an Ubuntu host running the managed client (since 2026-12-20 InnoAccess for Linux, earlier `wgp-client`) whose peer an admin admitted as an exit. It has a tunnel to every
   jumper and masquerades client traffic out of its default interface.
-- **Managed client:** a client running `wgp-client`. **Plain client:** any WireGuard client with a downloaded config.
+- **Managed client:** a client running the core `pkg/wgpclient`: InnoAccess (Windows, Linux); `wgp-client` until 2026-12-20. **Plain client:** any WireGuard client with a downloaded config.
 
 ## Architecture
 ```
@@ -280,6 +280,8 @@ plain config:
   warns when a peer's MTU differs from the default; a local client override logs a warning.
 
 ## Managed client (`cmd/wgp-client`)
+Since 2026-12-20 the core is `pkg/wgpclient` and the clients are InnoAccess for Windows and for Linux (its own
+repository); `cmd/wgp-client` is gone. The section keeps the original design.
 One Go binary in this repo, using the existing dependencies (wgctrl, netlink, `pro-bing` for ICMP, `x/sys`).
 - `wgp-client run --config <managed config>` is the service. Local overrides (`--jumper`, `--exit`, `--mtu`) win over
   the coordinator, with a warning. `wgp-client exit-set <name|none|default>` and `wgp-client status` are the other

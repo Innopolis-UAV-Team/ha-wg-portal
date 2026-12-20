@@ -1,6 +1,6 @@
 #!/bin/bash
 # Bare client VM: WireGuard tools only. run.ps1 makes it a plain wg-quick client (client-linux2) or a managed
-# wgp-client (client-linux3). usage: client-plain.sh <lab ip>
+# InnoAccess client (client-linux3). usage: client-plain.sh <lab ip>
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 command -v wg >/dev/null || { apt-get update -q; apt-get install -y -q wireguard-tools curl iputils-ping; }

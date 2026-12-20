@@ -48,8 +48,12 @@ type Hooks struct {
 	Userspace bool            // WireGuard in this process (wireguard-go) even if the kernel has it
 }
 
+// ExitLinkPrefix names an exit host's links to the jumpers: wgpj<MeshIndex>.
+const ExitLinkPrefix = "wgpj"
+
 // Live is what the running config does now.
 type Live struct {
+	Exit         bool   // the coordinator made this host an exit: no tunnel, the ExitLinkPrefix links carry the traffic
 	Jumper       string // the jumper in use, or the config's endpoint before any coordinator answer
 	Transport    string // how it is reached now (clientapi.Transport*)
 	Jumpers      []clientapi.Jumper
@@ -71,8 +75,12 @@ func (h Hooks) client(cfg *Config, pickExit bool) *client {
 	return c
 }
 
-func (h Hooks) report(c *client) {
+func (h Hooks) report(c *client, exit bool) {
 	if h.Report == nil {
+		return
+	}
+	if exit { // the client is stopped, its fields are stale
+		h.Report(Live{Exit: true})
 		return
 	}
 	l := Live{SplitTunnel: c.noExit, FullTunnel: c.fullTunnel()}
@@ -183,7 +191,7 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 	healthTicker := time.NewTicker(healthInterval)
 	defer healthTicker.Stop()
 	for {
-		h.report(c)
+		h.report(c, mode == clientapi.ModeExit)
 		select {
 		case <-ctx.Done():
 			return nil
@@ -237,7 +245,7 @@ func runPlain(ctx context.Context, cfg *Config, h Hooks) error {
 		} else {
 			c.applyTunnel(false) // recreates a deleted interface, follows changes of the host's networks
 		}
-		h.report(c)
+		h.report(c, false)
 		select {
 		case <-ctx.Done():
 			return nil

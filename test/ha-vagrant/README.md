@@ -12,7 +12,7 @@ This lab complements `test/ha-lab` (Docker, fast). It runs everything on real VM
 | infra | 192.168.77.50, .53, .57-.61 | fake ipify (:8080), fake reg.ru API (:8081), CoreDNS for `lab.test` and `policy.test` |
 | orchestrator | 192.168.77.10 | `docker-compose.ha-orchestrator.yml`; UI at http://192.168.77.10:8888 |
 | node-a / node-b | 192.168.77.11 / .12 | `docker-compose.ha-node.yml`, joined with a join token |
-| exit-a / exit-b | 192.168.77.20 / .21 | exit hosts: wg-quick peers `exit-a`/`exit-b` (tunnel allowed IPs `10.11.12.0/24` only), forwarding, masquerade out of the lab NIC, re-resolve timer |
+| exit-a / exit-b | 192.168.77.20 / .21 | exit hosts: wg-quick peers `exit-a`/`exit-b` (tunnel allowed IPs `10.11.12.0/24` only), forwarding, masquerade out of the lab NIC, re-resolve timer; run.ps1 replaces wg-quick with innoaccess (InnoAccess-linux, built from the checkout next to this repository against this core) |
 | client-linux | 192.168.77.100 | wg-quick, re-resolve timer |
 | client-win | 192.168.77.101 | WireGuard for Windows, re-resolve scheduled task; InnoAccess for the managed client |
 

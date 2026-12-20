@@ -31,11 +31,10 @@ import (
 // iptables -t nat -S WGPC-NAT.
 
 const (
-	jumperLinkPrefix = "wgpj"
-	markRulePref     = 5750
-	markTableBase    = 0x5750
-	maxMeshIndex     = 63
-	exitPortBase     = 51900 // domain.ExitPortBase: wgx<slot> on the jumper listens on exitPortBase + slot
+	markRulePref  = 5750
+	markTableBase = 0x5750
+	maxMeshIndex  = 63
+	exitPortBase  = 51900 // domain.ExitPortBase: wgx<slot> on the jumper listens on exitPortBase + slot
 )
 
 type ipFamily struct {
@@ -56,7 +55,7 @@ var exitChains = [][3]string{
 }
 
 func jumperLinkIndex(name string) (int, bool) {
-	rest, ok := strings.CutPrefix(name, jumperLinkPrefix)
+	rest, ok := strings.CutPrefix(name, ExitLinkPrefix)
 	if !ok {
 		return 0, false
 	}
@@ -111,7 +110,7 @@ func applyExit(cfg *Config, resp *clientapi.PollResponse) error {
 			continue
 		}
 		key := linkKey{j.MeshIndex, ip, resp.ExitPort}
-		l, newPort, old := climb(key, j, resp, lastHandshake(wg, jumperLinkPrefix+strconv.Itoa(j.MeshIndex)))
+		l, newPort, old := climb(key, j, resp, lastHandshake(wg, ExitLinkPrefix+strconv.Itoa(j.MeshIndex)))
 		endpoint := netip.AddrPortFrom(ip, uint16(resp.ExitPort))
 		if l.proc != nil {
 			endpoint = l.local
@@ -121,7 +120,7 @@ func applyExit(cfg *Config, resp *clientapi.PollResponse) error {
 			old.Close() // after the endpoint moved: no packet of the tunnel goes to a closed socket
 		}
 		if err != nil {
-			return fmt.Errorf("%s%d: %w", jumperLinkPrefix, j.MeshIndex, err)
+			return fmt.Errorf("%s%d: %w", ExitLinkPrefix, j.MeshIndex, err)
 		}
 		want[j.MeshIndex] = true
 	}
@@ -188,7 +187,7 @@ func climb(key linkKey, j clientapi.Jumper, resp *clientapi.PollResponse, handsh
 		return l, false, nil
 	}
 	l.step, l.since = l.step+1, now
-	slog.Warn("exit link without handshake, next step", "interface", jumperLinkPrefix+strconv.Itoa(key.n),
+	slog.Warn("exit link without handshake, next step", "interface", ExitLinkPrefix+strconv.Itoa(key.n),
 		"jumper", j.NodeId, "step", l.step)
 	if l.step < 3 {
 		return l, true, nil
@@ -219,7 +218,7 @@ func lastHandshake(wg *wgctrl.Client, name string) time.Time {
 
 func ensureJumperLink(wg *wgctrl.Client, cfg *Config, mtu, n int, endpoint *net.UDPAddr,
 	subnets []netip.Prefix, newPort bool) error {
-	name := jumperLinkPrefix + strconv.Itoa(n)
+	name := ExitLinkPrefix + strconv.Itoa(n)
 	link, err := netlink.LinkByName(name)
 	if err != nil {
 		attrs := netlink.NewLinkAttrs()
@@ -377,11 +376,11 @@ func applyExitChains(want map[int]bool, subnets []netip.Prefix) error {
 	pre := [][]string{{"-j", "CONNMARK", "--restore-mark", "--mask", "0xff"}}
 	for n := 1; n <= maxMeshIndex; n++ {
 		if want[n] {
-			pre = append(pre, []string{"-i", jumperLinkPrefix + strconv.Itoa(n), "-j", "CONNMARK", "--set-mark",
+			pre = append(pre, []string{"-i", ExitLinkPrefix + strconv.Itoa(n), "-j", "CONNMARK", "--set-mark",
 				fmt.Sprintf("%d/0xff", n)})
 		}
 	}
-	wgpj := jumperLinkPrefix + "+"
+	wgpj := ExitLinkPrefix + "+"
 	rules := map[string][][]string{
 		"WGPC-PRE": pre,
 		"WGPC-OUT": {{"-j", "CONNMARK", "--restore-mark", "--mask", "0xff"}},

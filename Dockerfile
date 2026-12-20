@@ -41,15 +41,12 @@ RUN CGO_ENABLED=0 GOARCH=${TARGETARCH} go build -o /build/dist/wg-portal \
   -ldflags "-w -s -extldflags '-static' -X 'github.com/h44z/wg-portal/internal.Version=${BUILD_VERSION}'" \
   -tags netgo \
   cmd/wg-portal/main.go
-# wgp-client: the managed client and exit (deploy/ha/clients/docker-compose.exit.yml runs it from this image)
-RUN CGO_ENABLED=0 GOARCH=${TARGETARCH} go build -o /build/dist/wgp-client \
-  -ldflags "-w -s -X 'main.version=${BUILD_VERSION}'" ./cmd/wgp-client
 
 ######
 # Export binaries
 ######
 FROM scratch AS binaries
-COPY --from=builder /build/dist/wg-portal /build/dist/wgp-client /
+COPY --from=builder /build/dist/wg-portal /
 
 ######
 # Final image
@@ -61,7 +58,6 @@ RUN apk add --no-cache bash curl iptables nftables openresolv wireguard-tools tz
 ENV TZ=UTC
 # Copy binaries
 COPY --from=builder /build/dist/wg-portal /app/wg-portal
-COPY --from=builder /build/dist/wgp-client /app/wgp-client
 # Set the Current Working Directory inside the container
 WORKDIR /app
 # Expose default ports for metrics, web and wireguard

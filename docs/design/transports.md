@@ -269,7 +269,7 @@ blip). No per-transport MTU, and no tunnel reinstall when the strategy changes.
   - Windows (InnoAccess): set in the status pane or with `innoaccess-cli transport-set <name>`; a running tunnel switches
     at once (a new session). Its adapter has no peer until the managed loop chose the transport, and loses it when the
     transport cannot start, so no plain WireGuard packet leaves while `awg` is chosen and offered.
-  - Linux: `wgp-client transport-set <name>` (as root), which then restarts the service.
+  - Linux: `innoaccess transport-set <name>` (as root); the service picks it up within 5 s.
 - **Transport layer** (`pkg/wgpclient`): an interface beside `tunnel`:
   `dial(ctx, jumper) (local netip.AddrPort, error)` and `close()`. `plain` returns the jumper's address and does
   nothing; `awg` and `tls` start their processor and return its local address.

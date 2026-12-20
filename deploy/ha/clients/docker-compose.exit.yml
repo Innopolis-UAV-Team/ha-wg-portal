@@ -1,12 +1,14 @@
-# An exit host in Docker: wgp-client in exit mode, from the wg-portal image (docs: high-availability.md, "Exits").
+# An exit host in Docker: InnoAccess for Linux in exit mode (docs: high-availability.md, "Exits").
 # One directory per exit, holding this file, the exit peer's managed config as wgp.conf (mode 600) and a .env with
-#   EXIT_IP=<the host address the exit's traffic leaves from>   (and WG_PORTAL_IMAGE=... for another image)
-# then: docker compose -f docker-compose.exit.yml up -d. Several exits on one host each get their own network, so
-# their tunnel interfaces do not clash, and each can leave from its own address. Logs: docker compose logs -f
+#   EXIT_IP=<the host address the exit's traffic leaves from>   (and INNOACCESS_IMAGE=... for another image)
+# then: docker compose -f docker-compose.exit.yml up -d --remove-orphans (--remove-orphans stops the wgp-client
+# container of earlier versions of this file: two containers with one key take the links from each other).
+# Several exits on one host each get their own network, so their links do not clash, and each can leave from its own
+# address. The image is private: docker login ghcr.io first. Logs: docker compose logs -f. State: docker compose exec
+# innoaccess innoaccess status
 services:
-  wgp-client:
-    image: ${WG_PORTAL_IMAGE:-wgportal/wg-portal:v2}
-    entrypoint: ["/app/wgp-client", "run", "--config", "/config/wgp.conf"]
+  innoaccess:
+    image: ${INNOACCESS_IMAGE:-ghcr.io/innopolis-uav-team/innoaccess-linux:0.4}
     restart: unless-stopped
     cap_add: [NET_ADMIN]
     sysctls: # set here: /proc/sys is read-only inside the container
@@ -16,7 +18,9 @@ services:
       net.ipv6.conf.all.forwarding: "1"
     volumes:
       - ./wgp.conf:/config/wgp.conf:ro
-      - ./state:/var/lib/wgp-client # the last coordinator answer, so it starts with the coordinator down
+      # the last coordinator answer, so it starts with the coordinator down (from wgp-client: mv state/state.json
+      # state/wgp.json)
+      - ./state:/var/lib/innoaccess
     networks: [exit]
 
 networks:

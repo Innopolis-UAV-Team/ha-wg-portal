@@ -314,7 +314,7 @@ onUnmounted(() => clearInterval(timer))
 
   <h3 class="mt-4">Clients</h3>
   <p class="text-muted small">
-    Peers with their own exit or running <code>wgp-client</code>. <strong>Default</strong> follows the interface's
+    Peers with their own exit or running InnoAccess. <strong>Default</strong> follows the interface's
     default exit, <strong>none</strong> leaves through the server directly.
   </p>
   <div class="table-responsive">

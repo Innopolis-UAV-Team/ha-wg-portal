@@ -1,6 +1,7 @@
 <#
 InnoAccess for Linux in the HA lab (its repo's docs/design.md, "Tests"). Runs after run.ps1 has brought the lab up
-(exit-a the default exit, both nodes healthy), on client-linux3, whose wgp-client it stops and disables first.
+(exit-a the default exit, both nodes healthy), on client-linux3, whose tunnel l3 from run.ps1 it removes first (run.ps1
+installs it again), and on exit-b, which it runs from the image for a while (deploy/ha/clients/docker-compose.exit.yml).
 
   .\innoaccess-linux.ps1                 build the binary and the image from the checkout next to this repository
   .\innoaccess-linux.ps1 -Linux <dir>    another checkout of InnoAccess-linux
@@ -116,8 +117,8 @@ $out = (wsl -e bash (& $wsl "$cache\build.sh") (& $wsl $ctx) (& $wsl $cache) 2>&
 if ($out -notmatch 'built') { Fail "build: $out" }
 Ok 'built'
 
-Log 'SETUP: client-linux3 without wgp-client; peers ia-host and ia-docker; a plain WireGuard server on exit-b'
-C 'sudo systemctl disable --now wgp-client >/dev/null 2>&1; sudo ip link del wgp0 2>/dev/null; sudo docker rm -f ia >/dev/null 2>&1; for t in $(ls /etc/innoaccess 2>/dev/null | sed -n "s/\.conf$//p"); do sudo innoaccess remove $t >/dev/null 2>&1; done; sudo rm -f /etc/modprobe.d/innoaccess-test.conf /etc/systemd/system/innoaccess@lab.service.d/userspace.conf; sudo systemctl daemon-reload; true' | Out-Null
+Log 'SETUP: client-linux3 without tunnels; peers ia-host and ia-docker; a plain WireGuard server on exit-b'
+C 'sudo docker rm -f ia >/dev/null 2>&1; for t in $(sudo ls /etc/innoaccess 2>/dev/null | sed -n "s/\.conf$//p"); do sudo innoaccess remove $t >/dev/null 2>&1; done; sudo rm -f /etc/modprobe.d/innoaccess-test.conf /etc/systemd/system/innoaccess@lab.service.d/userspace.conf; sudo systemctl daemon-reload; true' | Out-Null
 Unblock
 Lab-Net
 Vssh infra 'sudo ip addr replace 198.18.0.50/32 dev lo' | Out-Null
@@ -274,16 +275,43 @@ if ((C 'sudo docker logs ia 2>&1') -notmatch 'created ia-wgp .*userspace=true') 
 Wait-For 120 'container in userspace: another container through it' { (App 'wget -qO- -T 3 http://198.18.0.50:8080/').Trim() -in $exitIps }
 C 'sudo docker rm -f ia >/dev/null' | Out-Null
 
+Log 'EXIT CONTAINER: exit-b from the image with deploy/ha/clients/docker-compose.exit.yml; the host tunnel through it'
+$exitBConf = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($exitId['exit-b']))" -Headers $auth
+[IO.File]::WriteAllText("$cache\exit-b.conf", $exitBConf)
+Vscp exit-b @("$cache\exit-b.conf", "$cache\image.tar.gz", "$repo\deploy\ha\clients\docker-compose.exit.yml") /var/tmp/
+$compose = 'cd /opt/ia-exit && sudo docker compose -f docker-compose.exit.yml'
+$out = Vssh exit-b ('command -v docker >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y docker.io docker-compose-v2 >/dev/null 2>&1; ' +
+    'sudo docker load -qi /var/tmp/image.tar.gz >/dev/null && sudo mkdir -p /opt/ia-exit && ' +
+    'sudo install -m 600 /var/tmp/exit-b.conf /opt/ia-exit/wgp.conf && sudo install -m 644 /var/tmp/docker-compose.exit.yml /opt/ia-exit/ && ' +
+    'printf "EXIT_IP=192.168.77.21\nINNOACCESS_IMAGE=innoaccess:lab\n" | sudo tee /opt/ia-exit/.env >/dev/null && ' +
+    "sudo systemctl stop innoaccess@exit && $compose up -d 2>&1 && echo started")
+if ($out -notmatch 'started') { Fail "exit container: $out" }
+Wait-For 180 'exit container healthy (a link to a node handshakes)' { (Vssh exit-b "$compose ps --format '{{.Health}}'") -eq 'healthy' }
+$st = Vssh exit-b "$compose exec -T innoaccess innoaccess status 2>&1; echo rc=`$?"
+if ($st -notmatch 'mode:\s+exit' -or $st -notmatch 'link:\s+wgpj' -or $st -notmatch 'rc=0') { Fail "exit status: $st" }
+Ok 'status: exit mode, links listed'
+Wait-For 120 'the coordinator sees exit-b healthy, leaving from .21' {
+    $c = (V0 GET '/routing/exits')[0].Candidates | Where-Object PeerIdentifier -eq $exitId['exit-b']
+    $c.Healthy -and $c.EgressIp -eq '192.168.77.21' }
+if ((Ia 'up') -notmatch 'rc=0') { Fail 'up' }
+Wait-For 90 'host tunnel up' { Healthy }
+if ((Ia "exit-set $($exitId['exit-b'])") -notmatch 'rc=0') { Fail 'exit-set exit-b' }
+Wait-For 180 'the host tunnel leaves through the exit container' { (Egress) -eq '192.168.77.21' }
+Ia 'exit-set default' | Out-Null
+Ia 'down' | Out-Null
+Vssh exit-b "$compose down >/dev/null 2>&1; sudo systemctl start innoaccess@exit" | Out-Null
+Wait-For 180 'exit-b native again and healthy' {
+    $c = (V0 GET '/routing/exits')[0].Candidates | Where-Object PeerIdentifier -eq $exitId['exit-b']; $c.Healthy }
+
 Log 'ARM64: the binary runs (qemu; no Jetson)'
 $out = C 'command -v qemu-aarch64-static >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y qemu-user-static >/dev/null 2>&1; chmod +x /var/tmp/innoaccess-linux-arm64; qemu-aarch64-static /var/tmp/innoaccess-linux-arm64 version 2>&1'
 if ($out.Trim() -ne 'lab') { Fail "arm64: $out" }
 Ok 'arm64 binary runs'
 
-Log 'CLEANUP: the host tunnel removed, wgp-client back'
+Log 'CLEANUP: the host tunnel removed (run.ps1 installs l3 again)'
 Ia 'remove lab' | Out-Null
 Vssh exit-b 'sudo ip link del wg88' | Out-Null
 C 'rm -f /var/tmp/*.conf /var/tmp/innoaccess-linux-* /var/tmp/image.tar.gz' | Out-Null
-C 'sudo systemctl enable --now wgp-client >/dev/null 2>&1' | Out-Null
 V0 PUT '/routing/exits/wg0/active' @{ PeerIdentifier = '' } | Out-Null
 V0 PUT '/routing/exits/wg0/candidates' @() | Out-Null
 Log 'ALL INNOACCESS-LINUX SCENARIOS PASSED'

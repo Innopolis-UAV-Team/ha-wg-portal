@@ -9,11 +9,13 @@ brings the VMs up and runs the failover scenario against real Linux and Windows 
   .\run.ps1 -NoWindows    skip the Windows client VM
   .\run.ps1 -InnoAccess <dir>  the InnoAccess checkout whose MSI the Windows client gets (default: next to this
                               repository), built with its build.bat and installer\build.bat
+  .\run.ps1 -Linux <dir>  the InnoAccess-linux checkout whose innoaccess runs the exits and the managed Linux client
+                          (default: next to this repository), built against this checkout's core
   .\run.ps1 -SkipHa       skip the HA failover scenario, run only bootstrap and routing
   .\run.ps1 -Destroy      remove all lab VMs
 #>
 param([switch]$Rebuild, [switch]$NoWindows, [switch]$SkipHa, [switch]$Destroy,
-    [string]$InnoAccess = "$PSScriptRoot\..\..\..\innoaccess")
+    [string]$InnoAccess = "$PSScriptRoot\..\..\..\innoaccess", [string]$Linux = "$PSScriptRoot\..\..\..\innoaccess-linux")
 $ErrorActionPreference = 'Stop'
 $vagrant = 'C:\Program Files\Vagrant\bin\vagrant.exe'
 $here = $PSScriptRoot
@@ -59,9 +61,10 @@ function Vwin($cmd) {
 }
 function Api-Up { try { [bool](Invoke-RestMethod "$api/ha/status" -Headers $auth) } catch { $false } }
 function Node($id) { (Invoke-RestMethod "$api/ha/status" -Headers $auth).Nodes | Where-Object NodeId -eq $id }
-function Resolve-Lab($name) { (Resolve-DnsName $name -Server 192.168.77.53 -DnsOnly -NoHostsFile -Type A).IPAddress -join ',' }
+# asked from infra: InnoAccess on the host locks its DNS to the tunnel's servers
+function Resolve-Lab($name) { ((Vssh infra "dig +short +time=2 @192.168.77.53 $name A") -split "`n" | Where-Object { $_ }) -join ',' }
 # the managed client's view: signed poll straight to the coordinator (never through the tunnel)
-function Poll { Vssh client-linux '/tmp/wgp-client poll --config /tmp/managed.conf' | ConvertFrom-Json }
+function Poll { Vssh client-linux '/tmp/innoaccess poll --config /tmp/managed.conf' | ConvertFrom-Json }
 # policy.test through the node's DNS forwarder; a tunnel restart drops this link setting
 $policyDns = 'sudo resolvectl dns wg0 10.11.12.1; sudo resolvectl domain wg0 ''~policy.test'''
 # a plain client changes jumper by its endpoint name and a new session (what the managed client automates)
@@ -93,7 +96,7 @@ function V0($method, $path, $body) {
 function Set-Exit($name) {
     V0 PUT '/routing/exits/wg0/active' @{ PeerIdentifier = $(if ($name) { $exitId[$name] } else { '' }) } | Out-Null
 }
-# an exit is healthy while its wgp-client polls (fresh within 90s)
+# an exit is healthy while its innoaccess polls (fresh within 90s)
 function ExitHealthy($vm) { [bool]((V0 GET '/routing/exits')[0].Candidates | Where-Object PeerIdentifier -eq $exitId[$vm]).Healthy }
 function Assert-NodesHealthy($why) {
     Start-Sleep -Seconds 25 # a few probe intervals (10s)
@@ -119,13 +122,16 @@ if ($Rebuild -or -not (Test-Path "$here\.cache\wg-portal.tar.gz")) {
     wsl -e bash -lc "docker build -q -t wg-portal:ha-lab '$wslRepo' && docker save wg-portal:ha-lab | gzip > '$wslRepo/test/ha-vagrant/.cache/wg-portal.tar.gz'"
     if ($LASTEXITCODE) { Fail 'image build failed' }
 }
-if ($Rebuild -or -not (Test-Path "$here\.cache\fakes") -or -not (Test-Path "$here\.cache\wgp-client")) {
+if ($Rebuild -or -not (Test-Path "$here\.cache\fakes") -or -not (Test-Path "$here\.cache\innoaccess")) {
     $env:GOOS = 'linux'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
     go build -o "$here\.cache\fakes" "$repo\test\ha-lab\fakes\main.go"
     $fakesRc = $LASTEXITCODE
-    Push-Location $repo; go build -o "$here\.cache\wgp-client" ./cmd/wgp-client; $clientRc = $LASTEXITCODE; Pop-Location
-    Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
-    if ($fakesRc -or $clientRc) { Fail 'fakes or wgp-client build failed' }
+    # a workspace: the core is this checkout, whatever the Linux repo's go.mod points at
+    [IO.File]::WriteAllText("$here\.cache\go.work", "go 1.27.0`n`nuse (`n`t$((Resolve-Path $Linux).Path)`n`t$repo`n)`n")
+    $env:GOWORK = "$here\.cache\go.work"
+    Push-Location $Linux; go build -ldflags '-X main.version=lab' -o "$here\.cache\innoaccess" ./cmd/innoaccess; $clientRc = $LASTEXITCODE; Pop-Location
+    Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED, Env:GOWORK
+    if ($fakesRc -or $clientRc) { Fail 'fakes or innoaccess build failed' }
 }
 if (-not $NoWindows) {
     $msi = Get-Item "$InnoAccess\installer\dist\innoaccess-amd64-*.msi" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
@@ -248,35 +254,35 @@ if ($managed -notmatch '# wgp-coordinator-key = (\S+)') { Fail 'the downloaded c
 $wrongKey = [regex]::Match($managed, '(?m)^PublicKey = (\S+)').Groups[1].Value
 [IO.File]::WriteAllText("$here\.cache\managed.conf", $managed)
 [IO.File]::WriteAllText("$here\.cache\managed-wrongkey.conf", $managed.Replace($Matches[1], $wrongKey))
-Vscp client-linux @("$here\.cache\wgp-client", "$here\.cache\managed.conf", "$here\.cache\managed-wrongkey.conf") /tmp/
-$poll = Vssh client-linux 'chmod +x /tmp/wgp-client && /tmp/wgp-client poll --config /tmp/managed.conf' | ConvertFrom-Json
+Vscp client-linux @("$here\.cache\innoaccess", "$here\.cache\managed.conf", "$here\.cache\managed-wrongkey.conf") /tmp/
+$poll = Vssh client-linux 'chmod +x /tmp/innoaccess && /tmp/innoaccess poll --config /tmp/managed.conf' | ConvertFrom-Json
 if ($poll.Mode -ne 'client') { Fail "poll: mode $($poll.Mode), expected client" }
 $jumpers = ($poll.Jumpers.NodeId | Sort-Object) -join ','
 if ($jumpers -ne 'node-a,node-b') { Fail "poll: jumpers $jumpers, expected node-a,node-b" }
 Ok "signed poll answered: mode client, jumpers $jumpers, jumper ip $($poll.JumperIp)"
-$wrong = Vssh client-linux '/tmp/wgp-client poll --config /tmp/managed-wrongkey.conf 2>&1; echo rc=$?'
+$wrong = Vssh client-linux '/tmp/innoaccess poll --config /tmp/managed-wrongkey.conf 2>&1; echo rc=$?'
 if ($wrong -notmatch '401' -or $wrong -notmatch 'rc=1') { Fail "poll with the wrong coordinator key was not rejected: $wrong" }
 Ok 'poll with the wrong coordinator key rejected (401)'
 $callerIp = (Vssh client-linux 'curl -s --max-time 5 http://192.168.77.10:8888/api/v1/client/ip').Trim()
 if ($callerIp -ne '192.168.77.100') { Fail "client/ip answered '$callerIp', expected 192.168.77.100" }
 Ok 'client/ip returns the caller IP'
 
-Log 'EXITS: wgp-client (the shipped unit) replaces wg-quick on exit-a and exit-b'
+Log 'EXITS: innoaccess (tunnel "exit") replaces wg-quick on exit-a and exit-b'
+# wgp-client: what earlier runs of this script installed
+$retireWgpClient = 'sudo systemctl disable --now wgp-client >/dev/null 2>&1; sudo rm -rf /etc/systemd/system/wgp-client.service /usr/local/bin/wgp-client /etc/wgp-client /var/lib/wgp-client; '
 $exitTunnelIp = @{}
 foreach ($vm in 'exit-a', 'exit-b') {
     $conf = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($exitId[$vm]))" -Headers $auth
     $exitTunnelIp[$vm] = [regex]::Match($conf, '(?m)^Address = ([0-9.]+)').Groups[1].Value
     [IO.File]::WriteAllText("$here\.cache\$vm.wgp.conf", $conf)
-    Vscp $vm @("$here\.cache\wgp-client", "$here\.cache\$vm.wgp.conf", "$repo\deploy\ha\clients\wgp-client.service") /tmp/
-    $out = Vssh $vm ("sudo systemctl disable --now wg-quick@wg0 wg-reresolve@wg0.timer >/dev/null 2>&1; " +
-        "sudo install -m 755 /tmp/wgp-client /usr/local/bin/wgp-client && sudo install -D -m 600 /tmp/$vm.wgp.conf /etc/wgp-client/wgp.conf && " +
-        "sudo install -m 644 /tmp/wgp-client.service /etc/systemd/system/ && sudo systemctl daemon-reload && " +
-        "sudo systemctl enable wgp-client >/dev/null 2>&1 && sudo systemctl restart wgp-client && echo deployed")
-    if ($out -notmatch 'deployed') { Fail "wgp-client deploy on $vm failed: $out" }
+    Vscp $vm @("$here\.cache\innoaccess", "$here\.cache\$vm.wgp.conf") /tmp/
+    $out = Vssh $vm ("sudo systemctl disable --now wg-quick@wg0 wg-reresolve@wg0.timer >/dev/null 2>&1; $retireWgpClient" +
+        "chmod +x /tmp/innoaccess && sudo /tmp/innoaccess install --name exit --config /tmp/$vm.wgp.conf 2>&1 && echo deployed")
+    if ($out -notmatch 'deployed') { Fail "innoaccess deploy on $vm failed: $out" }
 }
-Ok "wgp-client running on the exits (tunnel IPs $($exitTunnelIp['exit-a']), $($exitTunnelIp['exit-b']))"
+Ok "innoaccess running on the exits (tunnel IPs $($exitTunnelIp['exit-a']), $($exitTunnelIp['exit-b']))"
 # exit-set from the linux client's managed config (copied by the client API check)
-function Client-Exit($exit) { Vssh client-linux "/tmp/wgp-client exit-set --config /tmp/managed.conf $exit >/dev/null && echo set" }
+function Client-Exit($exit) { Vssh client-linux "/tmp/innoaccess exit-set --config /tmp/managed.conf $exit >/dev/null && echo set" }
 
 Log 'orchestrator MariaDB restart (like a host reboot: no ha-init): rejoins the cluster through the port mapping'
 $galera = 'sudo docker exec wg-portal-mariadb-1 mariadb -uroot -plab-root-password -N -e "show status like ''wsrep_cluster_size''" 2>/dev/null | cut -f2'
@@ -425,7 +431,7 @@ if (-not $SkipHa) {
 
 Log 'ROUTING: exit nodes, bypass and blackhole lists (linux client; the lab nodes reconcile every 5s)'
 # every node is hot, so a client still on node-b keeps a fresh handshake there: restart it only then.
-# The exits run wgp-client with a tunnel to every node, they need no re-resolve.
+# The exits run innoaccess with a tunnel to every node, they need no re-resolve.
 if ((Egress-Linux) -ne '192.168.77.11') { Vssh client-linux 'sudo systemctl restart wg-quick@wg0' | Out-Null }
 Vssh client-linux $policyDns | Out-Null
 Wait-For 90 'no exit: linux client egress via node-a' { (Egress-Linux) -eq '192.168.77.11' }
@@ -453,7 +459,7 @@ Assert-NodesHealthy 'the node probes skip the exit'
 Set-Exit 'exit-b'
 Wait-For 90 'exit-b default: egress 192.168.77.21' { (Egress-Linux) -eq '192.168.77.21' }
 
-Log 'CLIENT EXIT: the linux client picks its own exit (rule 5215) with wgp-client exit-set'
+Log 'CLIENT EXIT: the linux client picks its own exit (rule 5215) with innoaccess exit-set'
 Set-Exit 'exit-a'
 Wait-For 90 'exit-a default again' { (Egress-Linux) -eq '192.168.77.20' }
 if ((Client-Exit $exitId['exit-b']) -ne 'set') { Fail 'exit-set exit-b failed' }
@@ -489,16 +495,16 @@ Wait-For 120 'blackhole list disabled: blocked.policy.test via exit-a' {
     (Egress-Linux 'http://blocked.policy.test:8080/') -eq '192.168.77.20' }
 
 Log 'exit-a goes down: the default falls back to exit-b, exit-a reported unhealthy, the nodes stay healthy'
-Vssh exit-a 'sudo systemctl stop wgp-client' | Out-Null
+Vssh exit-a 'sudo systemctl stop innoaccess@exit' | Out-Null
 # usable = a wgx handshake younger than 180s
 Wait-For 300 'fallback: egress via exit-b' { (Egress-Linux) -eq '192.168.77.21' }
 Wait-For 120 'exit-a unhealthy (no poll for 90s)' { -not (ExitHealthy 'exit-a') }
 Assert-NodesHealthy 'exit-a down'
 
 Log 'both exits down: plain clients fail closed'
-Vssh exit-b 'sudo systemctl stop wgp-client' | Out-Null
+Vssh exit-b 'sudo systemctl stop innoaccess@exit' | Out-Null
 Wait-For 300 'no usable exit: traffic rejected, not leaking via node-a' { Rejected-Linux 'http://192.168.77.50:8080/' }
-foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start wgp-client' | Out-Null }
+foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start innoaccess@exit' | Out-Null }
 Wait-For 120 'exits back: egress via exit-a' { (Egress-Linux) -eq '192.168.77.20' }
 Wait-For 90 'exit-a healthy again' { ExitHealthy 'exit-a' }
 
@@ -516,14 +522,14 @@ Vssh node-a $unblock | Out-Null
 Move-Linux 'vpn.lab.test'
 Wait-For 90 'linux client egress through exit-a' { (Egress-Linux) -eq '192.168.77.20' }
 
-Log 'MANAGED CLIENT: wgp-client run on client-linux3 (full tunnel); echo at 198.18.0.50, off the lab LAN'
+Log 'MANAGED CLIENT: innoaccess (tunnel l3) on client-linux3 (full tunnel); echo at 198.18.0.50, off the lab LAN'
 # the managed client keeps its own LAN direct, so the echo sits outside it: infra answers on 198.18.0.50, the client
 # and the exits reach it via infra. Egress .20/.21 = through an exit, .103 = split tunnel (from the client itself).
 Vssh infra 'sudo ip addr replace 198.18.0.50/32 dev lo' | Out-Null
 foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo ip route replace 198.18.0.50/32 via 192.168.77.50' | Out-Null }
 Vssh client-linux3 ('i=$(ip -o -4 addr show | awk ''index($4, "192.168.77.103/") == 1 {print $2}''); ' +
-    'sudo ip route replace default via 192.168.77.50 dev $i; sudo systemctl stop wgp-client 2>/dev/null; ' +
-    'sudo resolvectl dns $i 192.168.77.53; sudo resolvectl domain $i ''~lab.test''') | Out-Null
+    'sudo ip route replace default via 192.168.77.50 dev $i; sudo systemctl stop innoaccess@l3 2>/dev/null; ' +
+    $retireWgpClient + 'sudo resolvectl dns $i 192.168.77.53; sudo resolvectl domain $i ''~lab.test''') | Out-Null
 $l3Id = foreach ($p in (Invoke-RestMethod "$api/peer/by-interface/wg0" -Headers $auth)) {
     if ($p.DisplayName -eq 'client-linux3') { $p.Identifier } }
 if (-not $l3Id) {
@@ -536,26 +542,23 @@ if (-not $l3Id) {
 $conf3 = Invoke-RestMethod "$api/provisioning/data/peer-config?PeerId=$([uri]::EscapeDataString($l3Id))" -Headers $auth
 if ($conf3 -notmatch '(?m)^AllowedIPs = .*0\.0\.0\.0/0') { Fail 'client-linux3 config is not full tunnel' }
 [IO.File]::WriteAllText("$here\.cache\client-linux3.wgp.conf", $conf3)
-Vscp client-linux3 @("$here\.cache\wgp-client", "$here\.cache\client-linux3.wgp.conf", "$repo\deploy\ha\clients\wgp-client.service") /tmp/
-$out = Vssh client-linux3 ('sudo install -m 755 /tmp/wgp-client /usr/local/bin/wgp-client && ' +
-    'sudo install -D -m 600 /tmp/client-linux3.wgp.conf /etc/wgp-client/wgp.conf && ' +
-    'sudo install -m 644 /tmp/wgp-client.service /etc/systemd/system/ && sudo systemctl daemon-reload && ' +
-    'sudo systemctl enable wgp-client >/dev/null 2>&1 && sudo systemctl restart wgp-client && echo deployed')
-if ($out -notmatch 'deployed') { Fail "wgp-client deploy on client-linux3 failed: $out" }
+Vscp client-linux3 @("$here\.cache\innoaccess", "$here\.cache\client-linux3.wgp.conf") /tmp/
+$out = Vssh client-linux3 'chmod +x /tmp/innoaccess && sudo /tmp/innoaccess install --name l3 --config /tmp/client-linux3.wgp.conf 2>&1 && echo deployed'
+if ($out -notmatch 'deployed') { Fail "innoaccess deploy on client-linux3 failed: $out" }
 # runs while exit-a and exit-b are candidates and exit-a the default (from the routing scenarios); clearing the
 # candidates would turn the exits into managed clients and recreate every wgx
 function Egress-L3 { (Vssh client-linux3 'curl -s --max-time 3 http://198.18.0.50:8080/').Trim() }
 function Since-L3 { (Vssh client-linux3 'date "+%Y-%m-%d %H:%M:%S"').Trim() }
-function Log-L3($since) { Vssh client-linux3 "sudo journalctl -u wgp-client --since '$since' --no-pager -o cat" }
+function Log-L3($since) { Vssh client-linux3 "sudo journalctl -u innoaccess@l3 --since '$since' --no-pager -o cat" }
 function Jumper-L3 {
-    if ((Vssh client-linux3 'sudo wg show wgp0 endpoints') -match '192\.168\.77\.(11|12):') { @{ '11' = 'node-a'; '12' = 'node-b' }[$Matches[1]] }
+    if ((Vssh client-linux3 'sudo wg show ia-l3 endpoints') -match '192\.168\.77\.(11|12):') { @{ '11' = 'node-a'; '12' = 'node-b' }[$Matches[1]] }
 }
 function Other($node) { if ($node -eq 'node-a') { 'node-b' } else { 'node-a' } }
 $exitIps = '192.168.77.20', '192.168.77.21'
 Wait-For 90 'managed client up on a jumper' { Jumper-L3 }
 # the first start picks a random exit; follow the interface default instead
 Wait-For 60 'exit-set default' {
-    (Vssh client-linux3 'sudo wgp-client exit-set --config /etc/wgp-client/wgp.conf default >/dev/null && echo set') -eq 'set' }
+    (Vssh client-linux3 'sudo innoaccess exit-set default l3 >/dev/null && echo set') -eq 'set' }
 # 180s: exits whose wgx was just recreated recover only at their next rekey (~2 min)
 Wait-For 180 'full tunnel through exit-a' { (Egress-L3) -eq '192.168.77.20' }
 
@@ -571,12 +574,12 @@ Wait-For 30 'still full tunnel through exit-a' { (Egress-L3) -eq '192.168.77.20'
 
 Log "MANAGED FAILOVER: the managed client's jumper drops WireGuard; new session on the other jumper, no flap back"
 $j1 = Jumper-L3; $j2 = Other $j1; $since = Since-L3
-$port = (Vssh client-linux3 'sudo wg show wgp0 listen-port').Trim()
+$port = (Vssh client-linux3 'sudo wg show ia-l3 listen-port').Trim()
 Vssh $j1 'sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -j DROP' | Out-Null
 $start = Get-Date
 Wait-For 60 "switched to $j2" { (Jumper-L3) -eq $j2 }
 Ok ("failover {0:N0}s after blocking $j1" -f ((Get-Date) - $start).TotalSeconds)
-if ((Vssh client-linux3 'sudo wg show wgp0 listen-port').Trim() -eq $port) { Fail 'same listen port: the switch kept the old session' }
+if ((Vssh client-linux3 'sudo wg show ia-l3 listen-port').Trim() -eq $port) { Fail 'same listen port: the switch kept the old session' }
 Ok 'new session (new listen port)'
 if ((Log-L3 $since) -notmatch "FAILOVER jumper $j1") { Fail "no 'FAILOVER jumper $j1' log line" }
 Ok 'logged: FAILOVER'
@@ -597,7 +600,7 @@ Vssh orchestrator "$orch stop wg-portal >/dev/null 2>&1" | Out-Null
 Wait-For 90 'logged: poll failed, keeping the last known configuration' { (Log-L3 $since) -match 'poll failed, keeping' }
 if ((Egress-L3) -ne '192.168.77.20') { Fail 'tunnel broken while the coordinator is down' }
 Ok 'tunnel works with the coordinator down'
-Vssh client-linux3 'sudo systemctl restart wgp-client' | Out-Null
+Vssh client-linux3 'sudo systemctl restart innoaccess@l3' | Out-Null
 Wait-For 60 'restarted from the state cache: full tunnel through exit-a' { (Egress-L3) -eq '192.168.77.20' }
 Vssh orchestrator "$orch start wg-portal >/dev/null 2>&1" | Out-Null
 Wait-For 120 'orchestrator API answers again' { Api-Up }
@@ -605,19 +608,19 @@ V0-Login # the restart dropped the UI sessions
 
 Log 'NO USABLE EXIT: the managed client falls back to split tunnel (traffic leaves from the client), then back'
 $since = Since-L3
-foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl stop wgp-client' | Out-Null }
+foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl stop innoaccess@exit' | Out-Null }
 Wait-For 300 'split tunnel: egress from the client itself' { (Egress-L3) -eq '192.168.77.103' }
 if ((Log-L3 $since) -notmatch 'NO EXIT') { Fail 'no "NO EXIT" log line' }
 Ok 'logged: NO EXIT'
-foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start wgp-client' | Out-Null }
+foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start innoaccess@exit' | Out-Null }
 # whichever exit handshakes first may become the client's own exit (exit failover), so either is fine
 Wait-For 180 'full tunnel again through an exit' { (Egress-L3) -in $exitIps }
 if ((Log-L3 $since) -notmatch 'full tunnel again') { Fail 'no "full tunnel again" log line' }
 Ok 'logged: exit back, full tunnel again'
 
-Log 'AUTO-HEAL: wgp0 deleted under the running managed client'
-Vssh client-linux3 'sudo ip link del wgp0' | Out-Null
-Wait-For 60 'wgp0 recreated, full tunnel again' { (Egress-L3) -in $exitIps }
+Log 'AUTO-HEAL: ia-l3 deleted under the running managed client'
+Vssh client-linux3 'sudo ip link del ia-l3' | Out-Null
+Wait-For 60 'ia-l3 recreated, full tunnel again' { (Egress-L3) -in $exitIps }
 
 Log 'AWG: AmneziaWG on every node; the managed client gets through with plain WireGuard blocked'
 $wg0 = Invoke-RestMethod "$api/interface/by-id/wg0" -Headers $auth
@@ -643,8 +646,8 @@ if ($conf3 -notmatch "# wgp-transport = awg $awgPort ") { Fail 'the config has n
 [IO.File]::WriteAllText("$here\.cache\client-linux3.wgp.conf", $conf3)
 Vscp client-linux3 "$here\.cache\client-linux3.wgp.conf" /tmp/
 $since = Since-L3
-Vssh client-linux3 ('sudo systemctl stop wgp-client; sudo rm -f /var/lib/wgp-client/state.json; ' +
-    'sudo install -m 600 /tmp/client-linux3.wgp.conf /etc/wgp-client/wgp.conf; sudo wgp-client transport-set awg; sudo systemctl start wgp-client') | Out-Null
+Vssh client-linux3 ('sudo systemctl stop innoaccess@l3; sudo rm -f /var/lib/innoaccess/l3.json; ' +
+    'sudo install -m 600 /tmp/client-linux3.wgp.conf /etc/innoaccess/l3.conf; sudo innoaccess transport-set awg l3; sudo systemctl start innoaccess@l3') | Out-Null
 Wait-For 60 'plain WireGuard blocked on both nodes: full tunnel over AmneziaWG' { (Egress-L3) -in $exitIps }
 # 200s: written once a minute, and a tick is lost when the ping checker saves the same row at the same moment
 Wait-For 200 'the peer shows its real address and the transport' {
@@ -654,7 +657,7 @@ Vssh $j1 "sudo iptables -t raw -I PREROUTING -p udp --dport $awgPort -s 192.168.
 Wait-For 60 "AmneziaWG blocked on ${j1}: moved to $j2, still over AmneziaWG" {
     (Log-L3 $since) -match "FAILOVER jumper $j1 .*-> $j2" -and (Egress-L3) -in $exitIps }
 foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
-Vssh client-linux3 'sudo wgp-client transport-set plain' | Out-Null
+Vssh client-linux3 'sudo innoaccess transport-set plain l3' | Out-Null
 Wait-For 60 'back on plain WireGuard' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
 
 Log 'TLS: WebSocket over TLS on every node; the managed client gets through with all UDP blocked'
@@ -693,10 +696,10 @@ Wait-For 30 'both nodes are a web site to everyone else' { -not (11, 12 | Where-
     $site = Vssh client-linux3 "curl -sk --max-time 5 https://192.168.77.$n/; curl -sk --max-time 5 -o /dev/null -w 'photo=%{http_code}' https://192.168.77.$n/img/moss.jpg; curl -sk --max-time 5 -o /dev/null -w 'path=%{http_code}' https://192.168.77.$n$tlsPath"
     $site -notmatch 'Cats of the neighbourhood' -or $site -notmatch 'photo=200path=404' }) }
 $since = Since-L3
-Vssh client-linux3 ('sudo systemctl stop wgp-client; sudo rm -f /var/lib/wgp-client/state.json; ' +
-    'sudo install -m 600 /tmp/client-linux3.wgp.conf /etc/wgp-client/wgp.conf; sudo wgp-client transport-set tls') | Out-Null
+Vssh client-linux3 ('sudo systemctl stop innoaccess@l3; sudo rm -f /var/lib/innoaccess/l3.json; ' +
+    'sudo install -m 600 /tmp/client-linux3.wgp.conf /etc/innoaccess/l3.conf; sudo innoaccess transport-set tls l3') | Out-Null
 foreach ($vm in 'node-a', 'node-b') { Vssh $vm 'sudo iptables -t raw -Z PREROUTING' | Out-Null }
-Vssh client-linux3 'sudo systemctl start wgp-client' | Out-Null
+Vssh client-linux3 'sudo systemctl start innoaccess@l3' | Out-Null
 Wait-For 60 'all UDP blocked on both nodes: full tunnel over TLS' { (Egress-L3) -in $exitIps }
 Wait-For 200 'the peer shows its real address and the transport tls' {
     $s = (V0 GET '/peer/iface/d2cw/stats').Stats.$l3Id; $s.Transport -eq 'tls' -and $s.EndpointAddress -match '^192\.168\.77\.103:' }
@@ -713,7 +716,7 @@ Vssh $j1 'sudo iptables -t raw -I PREROUTING -p tcp --dport 443 -s 192.168.77.10
 Wait-For 90 "TLS blocked on ${j1}: moved to $j2, still over TLS" {
     (Log-L3 $n0) -match "FAILOVER jumper $j1 .*-> $j2" -and (Egress-L3) -in $exitIps }
 foreach ($vm in 'node-a', 'node-b') { Vssh $vm $unblockClients | Out-Null }
-Vssh client-linux3 'sudo wgp-client transport-set plain' | Out-Null
+Vssh client-linux3 'sudo innoaccess transport-set plain l3' | Out-Null
 Wait-For 60 'back on plain WireGuard after TLS' { (Jumper-L3) -and (Egress-L3) -in $exitIps }
 
 Log 'COORDINATOR REDIAL: half of the connections to the coordinator are dropped for good (by source port), polls still succeed'
@@ -731,7 +734,7 @@ Ok "3 minutes with half the connections dropped: $failed failed polls"
 Log 'EXIT LADDER: exit-a''s link to the client''s jumper loses its flow, then all UDP; a new port, then TLS'
 Vscp exit-a "$pki\ca.crt" /tmp/lab-ca.crt
 Vssh exit-a 'sudo install -m 644 /tmp/lab-ca.crt /usr/local/share/ca-certificates/ha-lab.crt; sudo update-ca-certificates >/dev/null' | Out-Null
-if ((Vssh client-linux3 "sudo wgp-client exit-set --config /etc/wgp-client/wgp.conf $($exitId['exit-a']) >/dev/null && echo set") -ne 'set') {
+if ((Vssh client-linux3 "sudo innoaccess exit-set $($exitId['exit-a']) l3 >/dev/null && echo set") -ne 'set') {
     Fail 'exit-set exit-a on client-linux3' }
 Wait-For 120 'client-linux3 leaves from exit-a' { (Egress-L3) -eq '192.168.77.20' }
 $j = Jumper-L3; $jIp = $labIp[$j]
@@ -744,7 +747,7 @@ function ExitA-Port { (Vssh exit-a "sudo wg show $($link.If) listen-port").Trim(
 $netNs = 'sudo nsenter -n -t $(sudo docker inspect -f {{.State.Pid}} wg-portal-net-1)'
 function Wgx-Fresh { $t = (Vssh $j "$netNs wg show wgx$($link.Slot) latest-handshakes") -replace '^\S+\s+', ''
     $now = [int](Vssh $j 'date +%s'); [int]$t -gt 0 -and $now - [int]$t -lt 150 }
-function ExitA-Log($since) { Vssh exit-a "sudo journalctl -u wgp-client --since '$since' --no-pager -o cat" }
+function ExitA-Log($since) { Vssh exit-a "sudo journalctl -u innoaccess@exit --since '$since' --no-pager -o cat" }
 $port0 = ExitA-Port
 $since = (Vssh exit-a 'date "+%Y-%m-%d %H:%M:%S"').Trim()
 $dropFlow = "-p udp -s 192.168.77.20 --sport $port0 --dport $(51900 + $link.Slot) -j DROP"
@@ -758,7 +761,7 @@ Vssh $j "sudo iptables -t raw -I PREROUTING $dropAll" | Out-Null
 Wait-For 600 "all UDP from exit-a to $j dropped: another new port, then TLS, and it handshakes" {
     (ExitA-Endpoint) -match '^127\.0\.0\.1:' -and (ExitA-Port) -ne $port1 -and (Wgx-Fresh) }
 # the managed client left exit-a while its link was dead (its pings failed): choose it again
-Vssh client-linux3 "sudo wgp-client exit-set --config /etc/wgp-client/wgp.conf $($exitId['exit-a']) >/dev/null" | Out-Null
+Vssh client-linux3 "sudo innoaccess exit-set $($exitId['exit-a']) l3 >/dev/null" | Out-Null
 Wait-For 120 "client-linux3 on $j leaves from exit-a over the TLS link" { (Jumper-L3) -eq $j -and (Egress-L3) -eq '192.168.77.20' }
 Start-Sleep -Seconds 65
 if ((ExitA-Endpoint) -notmatch '^127\.0\.0\.1:') { Fail 'the link left TLS within two polls' }
@@ -776,13 +779,13 @@ $n0 = (Vssh exit-a 'date "+%Y-%m-%d %H:%M:%S"').Trim()
 Vssh $j "sudo iptables -t raw -I PREROUTING $dropProbe" | Out-Null
 Wait-For 180 "$j unhealthy: exit-a's link back on plain" { (ExitA-Endpoint) -match "^$([regex]::Escape($jIp)):" }
 Start-Sleep -Seconds 10
-if ((Vssh exit-a "sudo journalctl -u wgp-client --since '-8s' -o cat --no-pager | grep -c 'tls:'").Trim() -ne '0') { Fail 'the TLS processor still runs' }
+if ((Vssh exit-a "sudo journalctl -u innoaccess@exit --since '-8s' -o cat --no-pager | grep -c 'tls:'").Trim() -ne '0') { Fail 'the TLS processor still runs' }
 Ok 'the TLS processor is closed'
 Vssh $j "sudo iptables -t raw -D PREROUTING $dropProbe" | Out-Null
 Wait-For 240 "$j healthy again: exit-a's plain link handshakes" { (Wgx-Fresh) -and (ExitA-Endpoint) -match "^$([regex]::Escape($jIp)):" }
 Assert-NodesHealthy 'after the exit ladder'
 # quiet for the next run: the routing reset and exit choices start from plain clients only
-Vssh client-linux3 'sudo systemctl stop wgp-client' | Out-Null
+Vssh client-linux3 'sudo systemctl stop innoaccess@l3' | Out-Null
 
 if ($clients -contains 'win') {
     Log 'WINDOWS MANAGED CLIENT: InnoAccess on client-win replaces the plain "lab" tunnel (full tunnel)'
@@ -840,11 +843,11 @@ if ($clients -contains 'win') {
 
     Log 'WINDOWS NO USABLE EXIT: split tunnel (egress from the client itself), then back'
     $n0 = Now-Win
-    foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl stop wgp-client' | Out-Null }
+    foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl stop innoaccess@exit' | Out-Null }
     Wait-For 300 'windows split tunnel: egress from client-win itself' { (Egress-WinM) -eq '192.168.77.101' }
     if ((Log-Win $n0) -notmatch 'NO EXIT') { Fail 'no "NO EXIT" in the windows log' }
     Ok 'logged: NO EXIT'
-    foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start wgp-client' | Out-Null }
+    foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo systemctl start innoaccess@exit' | Out-Null }
     Wait-For 180 'windows: full tunnel again through an exit' { (Egress-WinM) -in $exitIps }
 
     Log 'WINDOWS AWG: plain WireGuard blocked on both nodes, transport-set awg gets through'

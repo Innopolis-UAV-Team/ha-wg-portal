@@ -25,7 +25,7 @@ users ─udp─> a.vpn.example.com ──> NODE A    b.vpn ──> NODE B    c.v
 - **Every node serves.** All nodes run the interface with the same key, port and peers, so a client can connect to
   any of them with the same config. There is no active node, no promotion and no DNS failover: a client's
   endpoint decides its node. Plain WireGuard clients keep the endpoint of their config; the managed client
-  `wgp-client` switches nodes itself.
+  InnoAccess switches nodes itself.
 - **Endpoint.** Every node has an `Endpoint` (`host:port`, default `<public IP>:<client port>`), set on the
   *High Availability* page to the node's static DNS record. It is what plain clients' configs can use. The page
   shows the effective endpoint, marked *auto* while none is set; `GET /ha/status` returns the setting as `Endpoint`
@@ -203,47 +203,48 @@ through the mesh.
 - **Spread clients** by giving them different endpoints, for example with the interface's peer default endpoint
   when you create them, or per peer.
 - **When a node fails**, its plain clients are down until the node is back or they switch endpoint. The managed
-  client `wgp-client` (below) does this switch on its own.
+  client InnoAccess (below) does this switch on its own.
 - The re-resolve helpers in `deploy/ha/clients/` (`wg-reresolve*`) belonged to the DNS failover and are no longer
   needed: the records are static. They do no harm where installed.
 
 ### Managed client (Linux)
 
-`wgp-client` runs the tunnel itself and picks the node. It needs the peer's **managed config**: the normal
-config download, which carries the `# wgp-coordinator*` lines (see *Client API*). Ubuntu with systemd-resolved;
-for Windows see *Managed client (Windows)* below.
+The Linux client is **InnoAccess for Linux** (repository `Innopolis-UAV-Team/InnoAccess-linux`), the command
+`innoaccess`: a systemd service per tunnel, or a container that other containers send their traffic through. It
+runs the tunnel itself and picks the node. It needs the peer's **managed config**: the normal config download,
+which carries the `# wgp-coordinator*` lines (see *Client API*). Ubuntu with systemd-resolved; for Windows see
+*Managed client (Windows)* below. It replaces `wgp-client`, which is gone.
 
 A config without those lines works too:
 
-- **`--coordinator https://<portal>`** makes it managed. `wgp-client` fetches the coordinator's public key
+- **`innoaccess install --coordinator https://<portal>`** makes it managed. It fetches the coordinator's public key
   (`GET /api/v1/client/key`, trusting the TLS certificate like the browser does) and writes the coordinator lines
-  into the config, once: later commands and the service need no flag. Give it with the first command that reads the
-  config, for example `install`.
+  into its copy of the config, once.
 - **Without it**, the config is a plain tunnel: the config's endpoint, allowed IPs and DNS, kept up and recreated
   if deleted, but without node failover or exits (there is no coordinator to ask).
 
-Install, as root:
+Install, as root (the binary from the InnoAccess release):
 
 ```
-install -m 755 wgp-client /usr/local/bin/
-install -d -m 700 /etc/wgp-client
-install -m 600 <downloaded config> /etc/wgp-client/wgp.conf
-install -m 644 deploy/ha/clients/wgp-client.service /etc/systemd/system/
-systemctl daemon-reload && systemctl enable --now wgp-client
+install -m 755 innoaccess-linux-amd64 /usr/local/bin/innoaccess
+innoaccess install --config office.conf   # the tunnel "office", started now and at boot
 ```
 
 Stop wg-quick for the same peer first (`systemctl disable --now wg-quick@wg0`): both would use the same key.
+Moving from `wgp-client`: `systemctl disable --now wgp-client`, then `innoaccess install --config
+/etc/wgp-client/wgp.conf --name <tunnel>`; delete `/usr/local/bin/wgp-client`, `/etc/systemd/system/wgp-client.service`
+and `/etc/wgp-client` afterwards.
 
 What it does:
 
-- **Tunnel.** It creates `wgp0` with the config's key and addresses. It routes the config's allowed IPs into it as
-  routes in the main table and sets the config's DNS servers on `wgp0` as the default for all lookups
+- **Tunnel.** It creates `ia-<tunnel>` with the config's key and addresses. It routes the config's allowed IPs into it as
+  routes in the main table and sets the config's DNS servers on it as the default for all lookups
   (`resolvectl`, like wg-quick). The coordinator's addresses and every node's public IP are cut out of the allowed
   IPs, so the poll and the tunnel itself never go through the tunnel. A default route (`0.0.0.0/0`, `::/0`) also
   leaves out the host's own networks, as wg-quick does, so the LAN and an SSH session from it keep working.
-  Stopping the service removes `wgp0`.
+  Stopping the service removes `ia-<tunnel>`.
 - **Poll** every 30 s, directly to the coordinator. The last signed answer is cached in
-  `/var/lib/wgp-client/state.json`, so the client starts and fails over with the coordinator down. On its very
+  `/var/lib/innoaccess/<tunnel>.json`, so the client starts and fails over with the coordinator down. On its very
   first start it waits for one poll attempt; without any answer it uses the config's endpoint.
 - **Node choice.** At start: the client's preferred node if it has one (there is no UI for it yet), else a
   random healthy one.
@@ -254,41 +255,42 @@ What it does:
   port: all nodes share one key, so the old node could otherwise pull the client back.
 - **Endpoint pinning.** If WireGuard roams the endpoint to another node, the client resets it (with a new session).
 - **Draining.** At the next poll after a node is set to draining, its clients move to another node.
-- **Auto-heal.** When every node failed, it deletes and recreates `wgp0`, with a backoff from 5 s to 5 minutes. A
-  deleted `wgp0` is recreated within 5 s.
+- **Auto-heal.** When every node failed, it deletes and recreates the tunnel, with a backoff from 5 s to 5 minutes. A
+  deleted tunnel interface is recreated within 5 s.
 - **Exits.** It pings the tunnel address of every exit every 5 s. Without an assigned exit, it picks a random
   healthy one at its first poll. When its exit fails 3 times while the node answers, it assigns the next answering
   exit (`PUT /client/exit`). When no exit answers, it drops the default routes (split tunnel): internet traffic
   leaves from the client's own connection until an exit answers again. A plain client in that situation is blocked
   instead. Exit `none` is split tunnel too. This only applies while the client's traffic uses an exit: its own, or
   the interface's default exit when it has none of its own. Without either, dead exits change nothing.
-- **`wgp-client exit-set <exit name|none|default>`** sets the exit; the service picks it up at its next poll.
-- **`wgp-client exits`** lists the exits: tunnel IP, the public address their traffic leaves from, health (the exit
-  polled within 90 s), which is the default and which is yours.
-- **`wgp-client stop`** stops the service (removing the tunnel) and disables it, so it stays down after a reboot;
-  **`wgp-client start`** enables and starts it again (`systemctl disable/enable --now wgp-client`).
+- **`innoaccess exit-set <exit name|none|default>`** sets the exit; the service polls at once.
+- **`innoaccess exits`** lists the exits: tunnel IP, the public address their traffic leaves from, health (the exit
+  polled within 90 s), which is the default and which is yours. **`innoaccess poll`** prints the coordinator's answer.
+- **`innoaccess down`** stops the tunnel and keeps it down after a reboot; **`innoaccess up`** starts it again.
+  **`innoaccess status`**: node, transport, exits, handshake.
 
-Without `--config`, commands use the installed config (`/etc/wgp-client/wgp.conf`).
+Commands take the tunnel's name, or use the running or only one. `poll`, `exits` and `exit-set` also take
+`--config <file>` instead, for a config that is not installed.
 
-Logs: `journalctl -u wgp-client`. The lines to look for:
+Logs: `journalctl -u innoaccess@<tunnel>` (in Docker: `docker logs`). The lines to look for:
 
 | Line | Meaning |
 |------|---------|
 | `using jumper node-a (198.51.100.11:51820)` | the first node at start |
 | `FAILOVER jumper node-a (...) -> node-b (...): 3 pings to 10.11.12.1 failed` | node switch; also `node-a is draining`, `preferred jumper changed`, `endpoint changed` |
 | `endpoint roamed to X, reset to Y` | WireGuard followed a packet from another node; reset |
-| `AUTO-HEAL: every jumper failed, recreating wgp0` | every node failed |
+| `AUTO-HEAL: every jumper failed, recreating the tunnel` | every node failed |
 | `exit failover: <id> -> <id> (<name>)` | a new exit is being assigned |
 | `exit failover impossible: coordinator unreachable` | the coordinator did not answer; the node's own exit fallback still applies |
 | `NO EXIT: split tunnel until an exit is back` / `exit back: full tunnel again` | the split tunnel fallback |
 | `poll failed, keeping the last known configuration` | the coordinator is down; everything else keeps working |
 
-Inspect with `wg show wgp0`, `ip route show dev wgp0` and `resolvectl status wgp0`.
+Inspect with `wg show ia-<tunnel>`, `ip route show dev ia-<tunnel>` and `resolvectl status ia-<tunnel>`.
 
 ### Managed client (Windows)
 
 The Windows client is **InnoAccess**, an app of its own (repository `Innopolis-UAV-Team/InnoAccess`, a fork of WireGuard
-for Windows). It runs the same core as `wgp-client` in its tunnel service: node failover, exits and AmneziaWG as
+for Windows). It runs the same core as InnoAccess for Linux in its tunnel service: node failover, exits and AmneziaWG as
 described above. There is no exit mode on Windows. Administrators only.
 
 Install the MSI (`innoaccess-<arch>-<version>.msi`); it works next to WireGuard for Windows and updates itself. Then
@@ -327,11 +329,11 @@ packets padded and masked. Plain WireGuard keeps working next to it.
   then listens on one more UDP port for this interface, the first free one of `51801-51809`. The interface, the peer
   defaults and every peer need an MTU of at most `1420 - S4` (an unset one counts as 1420); the error names what is too
   large. With `S4 = 16` that is 1404.
-- **Managed clients** use it once the user chooses it: `wgp-client transport-set awg` (as root on Linux), or *Connect over*
+- **Managed clients** use it once the user chooses it: `innoaccess transport-set awg` (as root on Linux), or *Connect over*
   in InnoAccess (`innoaccess-cli transport-set awg`). `transport-set plain` goes back. They learn the profile from the coordinator, and before their
   first contact from the config (`# wgp-transport` and `# wgp-jumper` lines), so download the config after turning it on
   for users who may not reach the coordinator. After a change of the profile, such users on Linux also delete
-  `/var/lib/wgp-client/state.json`, the last answer of the coordinator, which wins over the config.
+  `/var/lib/innoaccess/<tunnel>.json`, the last answer of the coordinator, which wins over the config.
 - **AmneziaWG apps** (Android, iOS, Windows) that support header protection (AmneziaWG 3): download or scan the config in
   the *AmneziaWG* style of the peer dialog. It holds one node, like any plain config.
 - **Changing the profile** disconnects these apps until they get the new config. Managed clients follow at their next
@@ -372,7 +374,7 @@ so try AmneziaWG first.
 
 ### Client API
 
-The orchestrator (and a standalone server) serves a small API for the managed client `wgp-client`, on the same
+The orchestrator (and a standalone server) serves a small API for the managed client InnoAccess, on the same
 listener as the UI:
 
 - `GET /api/v1/client/ip` returns the caller IP. It is the default `ha.probe_url`, and nodes use it in `-ha-init`
@@ -444,7 +446,7 @@ that database's own tools.
 | Set a node's endpoint | UI → High Availability → pen icon, or `PUT /api/v1/ha/nodes/{nodeId}` with `{"Endpoint": "b.vpn.example.com:51820", "Draining": false}` (`""` = public IP and client port) |
 | Set a node's TLS host | UI → High Availability → *TLS host*, or `"TlsHost": "www.example.com"` on the same endpoint (omitted = unchanged), see [Networks that block UDP](#networks-that-block-udp) |
 | Decommission a node | **Drain**, wait until its clients moved, then **Remove** (only a draining node can be removed). The API takes `{"Draining": true}` on the same endpoint. |
-| Route clients through an exit | UI → Routing, see [Exit nodes and routing policy](routing-policy.md). Exits run `wgp-client`; their egress IP is the source address of their poll. |
+| Route clients through an exit | UI → Routing, see [Exit nodes and routing policy](routing-policy.md). Exits run InnoAccess for Linux; their egress IP is the source address of their poll. |
 | Upgrade | One party at a time: orchestrator first, then the nodes. Never restart all parties at once. |
 | Full cluster restart | Standard Galera procedure: start the member with the most recent state first, with `safe_to_bootstrap: 1` in `grastate.dat` |
 
@@ -471,11 +473,11 @@ The DNS failover is gone. Upgrade the orchestrator first, then the nodes one at 
 
 ### Upgrading to exits over `wgx`
 
-Exits connect to every node through `wgx<slot>` and run `wgp-client` instead of wg-quick. Upgrade in this order:
+Exits connect to every node through `wgx<slot>` and run InnoAccess for Linux instead of wg-quick. Upgrade in this order:
 
 1. **Orchestrator.** It gives every exit candidate a slot and makes the candidate carrying the old `0.0.0.0/0`
    marker the default exit. The marker stays while any node still runs the old version.
-2. **`wgp-client` on each exit host**, alongside its old wg-quick `wg0` (see
+2. **InnoAccess on each exit host**, alongside its old wg-quick `wg0` (see
    [Setting up an exit host](routing-policy.md#setting-up-an-exit-host)). Replies of `wg0` flows have connection
    mark 0 and keep using the main table route into `wg0`.
 3. **The nodes, one at a time.** Each reports its version with the heartbeat. Once every node reports one, the
