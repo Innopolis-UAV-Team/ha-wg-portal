@@ -252,6 +252,22 @@ func (t *linuxTunnel) LocalPrefixes() []netip.Prefix {
 			out = append(out, netip.PrefixFrom(ip.Unmap(), ones).Masked())
 		}
 	}
+	// as wg-quick's suppress_prefixlength 0: other interfaces' routes in the main table keep winning, e.g. a
+	// 10.96.1.0/24 dev wg1 whose own address is only a /32
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_ALL, &netlink.Route{Table: unix.RT_TABLE_MAIN},
+		netlink.RT_FILTER_TABLE)
+	if err != nil {
+		slog.Warn("ip route list failed", "error", err)
+	}
+	for _, r := range routes {
+		if r.Dst == nil || (own != nil && r.LinkIndex == own.Attrs().Index) {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(r.Dst.IP)
+		if ones, _ := r.Dst.Mask.Size(); ok && ones > 0 {
+			out = append(out, netip.PrefixFrom(ip.Unmap(), ones).Masked())
+		}
+	}
 	return out
 }
 

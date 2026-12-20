@@ -51,7 +51,8 @@ type Tunnel interface {
 	Apply(s TunnelSpec, newSession bool) error
 	// Endpoint is the peer endpoint the kernel uses now: WireGuard roams it to wherever a valid packet came from.
 	Endpoint() (netip.AddrPort, error)
-	// LocalPrefixes are the networks of the host's other interfaces; a default route never captures them.
+	// LocalPrefixes are the networks and main-table routes of the host's other interfaces; a default route never
+	// captures them.
 	LocalPrefixes() []netip.Prefix
 	Remove() error
 }
