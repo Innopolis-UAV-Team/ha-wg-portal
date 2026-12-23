@@ -22,6 +22,7 @@ type stubClientService struct {
 	key    []byte
 	exit   string
 	jumper string
+	stats  *clientapi.Stats
 }
 
 func (s *stubClientService) CoordinatorPublicKey(context.Context) (string, error) {
@@ -40,6 +41,10 @@ func (s *stubClientService) ClientPoll(_ context.Context, _ domain.PeerIdentifie
 	error,
 ) {
 	return &clientapi.PollResponse{Mode: clientapi.ModeClient, AssignedExit: version}, nil
+}
+
+func (s *stubClientService) ClientStats(_ context.Context, _ domain.PeerIdentifier, stats *clientapi.Stats) {
+	s.stats = stats
 }
 
 func (s *stubClientService) ClientSetExit(_ context.Context, _ domain.PeerIdentifier, exit string) (
@@ -129,6 +134,17 @@ func TestClientPollSigned(t *testing.T) {
 	var resp clientapi.PollResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.AssignedExit != "v9" {
 		t.Fatalf("body: %s, %v", rec.Body.String(), err)
+	}
+
+	if svc.stats != nil {
+		t.Fatal("stats of a client that sent none")
+	}
+	req, _ = signedRequest(svc, http.MethodPost, "/api/v1/client/poll", now,
+		`{"Version":"v9","Stats":{"Os":"linux","Links":[{"Jumper":"alfa"}]}}`)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || svc.stats == nil || svc.stats.Links[0].Jumper != "alfa" {
+		t.Fatalf("poll with stats: %d, %+v", rec.Code, svc.stats)
 	}
 
 	// a stale request gets a 401 with the signed server time

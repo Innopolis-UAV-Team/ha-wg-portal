@@ -1,5 +1,12 @@
 basePath: /api/v1
 definitions:
+  clientapi.AutoMove:
+    properties:
+      From:
+        type: string
+      To:
+        type: string
+    type: object
   clientapi.Exit:
     properties:
       EgressIp:
@@ -26,6 +33,11 @@ definitions:
         description: 'being decommissioned: still serves, but managed clients move
           away and pick it last'
         type: boolean
+      ExtraIps:
+        description: its other addresses, tried in turn when Ip does not answer
+        items:
+          type: string
+        type: array
       Healthy:
         description: the coordinator's last probe through this jumper succeeded
         type: boolean
@@ -55,8 +67,51 @@ definitions:
         description: the coordinator's X25519 public key, base64
         type: string
     type: object
+  clientapi.LinkStats:
+    properties:
+      Connects:
+        description: new sessions that came up
+        type: integer
+      ConnectsFailed:
+        description: new sessions that never answered a ping before the client moved
+          on
+        type: integer
+      ControlFailed:
+        type: boolean
+      ControlMs:
+        description: a TCP connect to the jumper beside the tunnel; 0 = not measured
+        type: number
+      Jumper:
+        type: string
+      PeakRxBps:
+        description: bits per second, between two pings; 0 = hardly any traffic
+        type: number
+      PeakTxBps:
+        type: number
+      PingsLost:
+        type: integer
+      PingsSent:
+        description: while the session was up
+        type: integer
+      RttMs:
+        description: the answered health pings, through the tunnel
+        items:
+          type: number
+        type: array
+      Sessions:
+        description: that ended in this window
+        items:
+          $ref: '#/definitions/clientapi.SessionStats'
+        type: array
+      Transport:
+        type: string
+    type: object
   clientapi.PollRequest:
     properties:
+      Stats:
+        allOf:
+        - $ref: '#/definitions/clientapi.Stats'
+        description: only from clients whose user shares them
       Version:
         type: string
     type: object
@@ -106,10 +161,44 @@ definitions:
         description: 'exit mode: the exit''s own tunnel address'
         type: string
     type: object
+  clientapi.SessionStats:
+    properties:
+      Bytes:
+        format: float64
+        type: number
+      Reason:
+        description: Session*
+        type: string
+      Seconds:
+        format: float64
+        type: number
+    type: object
   clientapi.SetExitRequest:
     properties:
       Exit:
         description: '"" = interface default, ExitNone, or an exit peer id'
+        type: string
+    type: object
+  clientapi.SetJumperRequest:
+    properties:
+      Jumper:
+        description: '"" = any, or a node id'
+        type: string
+    type: object
+  clientapi.Stats:
+    properties:
+      AutoMoves:
+        items:
+          $ref: '#/definitions/clientapi.AutoMove'
+        type: array
+      Links:
+        description: 'what was used in this window: a failover makes it more than
+          one'
+        items:
+          $ref: '#/definitions/clientapi.LinkStats'
+        type: array
+      Os:
+        description: runtime.GOOS
         type: string
     type: object
   clientapi.Transport:
@@ -223,6 +312,13 @@ definitions:
         description: host:port for plain clients' configs, set by the admin; "" =
           PublicIp:<port>
         type: string
+      ExtraIps:
+        description: |-
+          ExtraIps are the node's other public addresses (a second interface), set by the admin: managed clients try
+          them before they leave the node. Exits, the mesh and the probes use PublicIp only.
+        items:
+          type: string
+        type: array
       LastHeartbeat:
         type: string
       LastProbeAt:
@@ -273,6 +369,12 @@ definitions:
       Endpoint:
         description: host:port for plain clients' configs, "" = PublicIp:port
         type: string
+      ExtraIps:
+        description: ExtraIps are the node's other public addresses, which managed
+          clients try before leaving it; omitted = unchanged
+        items:
+          type: string
+        type: array
       TlsHost:
         description: TlsHost is the DNS name of the node's tls transport, "" = the
           name in Endpoint; omitted = unchanged
@@ -1020,6 +1122,40 @@ paths:
       summary: Get the caller's IP as plain text (the default ha.probe_url).
       tags:
       - Client
+  /client/jumper:
+    put:
+      operationId: client_handleJumperPut
+      parameters:
+      - description: WGP-HMAC peer=<public key>, ts=<unix>, sig=<base64>
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: The node
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/clientapi.SetJumperRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/clientapi.PollResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.Error'
+      summary: 'Set the client''s preferred node: "" (any) or a node id; the client
+        moves there.'
+      tags:
+      - Client
   /client/key:
     get:
       operationId: client_handleKeyGet
@@ -1047,7 +1183,7 @@ paths:
         name: Authorization
         required: true
         type: string
-      - description: The client version
+      - description: The client version and, if its user shares them, quality figures
         in: body
         name: request
         required: true

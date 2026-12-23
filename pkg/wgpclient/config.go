@@ -39,6 +39,7 @@ type Config struct {
 	JumperIp   string // their tunnel address, for the health pings
 	Transports []clientapi.Transport
 	Strategy   string // the transport to use, written by transport-set; "" = plain
+	ShareStats bool   // "# wgp-stats = on": the user shares the connection quality (StatsDisclaimer)
 }
 
 // PublicKey returns the public key of the config's private key.
@@ -107,6 +108,8 @@ func ParseConfig(r io.Reader) (*Config, error) {
 				c.Transports = append(c.Transports, t)
 			case "strategy":
 				c.Strategy = v
+			case "stats":
+				c.ShareStats = v == "on"
 			}
 			continue
 		}

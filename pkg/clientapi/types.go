@@ -96,6 +96,47 @@ type KeyResponse struct {
 // PollRequest is the body of POST /api/v1/client/poll.
 type PollRequest struct {
 	Version string
+	Stats   *Stats `json:",omitempty"` // only from clients whose user shares them
+}
+
+// Stats is the connection quality since the previous poll, see docs/design/telemetry.md.
+type Stats struct {
+	Os        string      // runtime.GOOS
+	Links     []LinkStats // what was used in this window: a failover makes it more than one
+	AutoMoves []AutoMove  `json:",omitempty"`
+}
+
+// LinkStats is the quality of one jumper over one transport. Samples are raw: the server feeds them into histograms,
+// as percentiles of several clients cannot be combined.
+type LinkStats struct {
+	Jumper         string
+	Transport      string
+	RttMs          []float64 `json:",omitempty"` // the answered health pings, through the tunnel
+	PingsSent      int       // while the session was up
+	PingsLost      int
+	ControlMs      float64        `json:",omitempty"` // a TCP connect to the jumper beside the tunnel; 0 = not measured
+	ControlFailed  bool           `json:",omitempty"`
+	Connects       int            `json:",omitempty"` // new sessions that came up
+	ConnectsFailed int            `json:",omitempty"` // new sessions that never answered a ping before the client moved on
+	Sessions       []SessionStats `json:",omitempty"` // that ended in this window
+	PeakRxBps      float64        `json:",omitempty"` // bits per second, between two pings; 0 = hardly any traffic
+	PeakTxBps      float64        `json:",omitempty"`
+}
+
+const (
+	SessionPing   = "ping"   // the jumper stopped answering
+	SessionSwitch = "switch" // the client left a working one: the user's choice, draining, the night return
+)
+
+type SessionStats struct {
+	Seconds float64
+	Bytes   float64
+	Reason  string // Session*
+}
+
+// AutoMove is the auto strategy giving up a transport after every jumper failed over it.
+type AutoMove struct {
+	From, To string
 }
 
 // SetExitRequest is the body of PUT /api/v1/client/exit.

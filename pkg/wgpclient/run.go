@@ -44,9 +44,12 @@ type Hooks struct {
 	Report    func(Live)      // called after every round with what the tunnel does now
 	PollNow   <-chan struct{} // poll at once, e.g. after the exit was changed
 	Strategy  func() string   // the transport to use (clientapi.Transport*), asked every round; nil = the config's
-	Tunnel    Tunnel          // the tunnel to drive; nil = a WireGuard interface of this host (Linux)
-	Interface string          // its name; "" = wgp0
-	Userspace bool            // WireGuard in this process (wireguard-go) even if the kernel has it
+	// ShareStats: the user lets the coordinator have the connection quality (StatsDisclaimer), asked every round;
+	// nil = as the config says
+	ShareStats func() bool
+	Tunnel     Tunnel // the tunnel to drive; nil = a WireGuard interface of this host (Linux)
+	Interface  string // its name; "" = wgp0
+	Userspace  bool   // WireGuard in this process (wireguard-go) even if the kernel has it
 }
 
 // ExitLinkPrefix names an exit host's links to the jumpers: wgpj<MeshIndex>.
@@ -151,18 +154,32 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 		setExit *string
 	}
 	answers := make(chan answer, 1)
-	busy := false
+	busy, pollFailed := false, false
+	shareStats := h.ShareStats
+	if shareStats == nil {
+		shareStats = func() bool { return cfg.ShareStats }
+	}
 	ask := func(setExit *string) { // shortcut: a request while another runs is dropped; both are retried later
 		if busy {
 			return
 		}
 		busy = true
+		var stats *clientapi.Stats
+		var control netip.AddrPort
+		path := c.path()
+		if setExit == nil {
+			// a window lost with its poll is not sent later, nor is the one after it: the host was offline in it
+			if s := c.quality.take(); shareStats() && !pollFailed && mode != clientapi.ModeExit {
+				stats, control = s, c.controlAddr()
+			}
+		}
 		go func() {
 			callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 			a := answer{setExit: setExit}
 			if setExit == nil {
-				a.resp, a.err = coordinator.Poll(callCtx, version)
+				measureControl(callCtx, stats, path, control)
+				a.resp, a.err = coordinator.poll(callCtx, version, stats)
 			} else {
 				a.resp, a.err = coordinator.SetExit(callCtx, *setExit)
 			}
@@ -194,7 +211,12 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 		if mode == clientapi.ModeExit || waiting {
 			return
 		}
-		if exit, ok := c.tick(ctx); ok {
+		share := shareStats() // before the round: the user may agree while it runs
+		exit, ok := c.tick(ctx)
+		if !share { // nothing from before the user agreed is ever sent
+			c.quality = quality{}
+		}
+		if ok {
 			ask(&exit)
 		}
 	}
@@ -222,6 +244,9 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 			health()
 		case a := <-answers:
 			busy, waiting = false, false
+			if a.setExit == nil {
+				pollFailed = a.err != nil
+			}
 			if a.err == nil {
 				c.polledAt = c.now()
 			}

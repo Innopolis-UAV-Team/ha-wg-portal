@@ -62,14 +62,25 @@ func WriteStrategy(path, name string) error {
 	if err := ValidStrategy(name); err != nil {
 		return err
 	}
+	return writeSetting(path, "strategy", name)
+}
+
+// WriteShareStats turns sharing the connection quality on or off in the config at path, as its "# wgp-stats" line. Show
+// the user StatsDisclaimer first.
+func WriteShareStats(path string, on bool) error {
+	return writeSetting(path, "stats", map[bool]string{true: "on", false: "off"}[on])
+}
+
+// writeSetting puts "# wgp-<key> = <value>" into the config at path, in place of an earlier one.
+func writeSetting(path, key, value string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# wgp-strategy = %s\n", name)
+	fmt.Fprintf(&b, "# wgp-%s = %s\n", key, value)
 	for line := range strings.Lines(string(raw)) {
-		if !strings.HasPrefix(strings.TrimSpace(line), "# wgp-strategy") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "# wgp-"+key) {
 			b.WriteString(line)
 		}
 	}

@@ -165,8 +165,13 @@ func Manage(ctx context.Context, path, base string) (*Config, error) {
 }
 
 func (c *Coordinator) Poll(ctx context.Context, version string) (*clientapi.PollResponse, error) {
+	return c.poll(ctx, version, nil)
+}
+
+func (c *Coordinator) poll(ctx context.Context, version string, stats *clientapi.Stats) (*clientapi.PollResponse, error) {
 	var resp clientapi.PollResponse
-	return &resp, c.call(ctx, http.MethodPost, "/api/v1/client/poll", clientapi.PollRequest{Version: version}, &resp)
+	return &resp, c.call(ctx, http.MethodPost, "/api/v1/client/poll",
+		clientapi.PollRequest{Version: version, Stats: stats}, &resp)
 }
 
 // ChooseExit sets the exit: its name or peer id, "none" for split tunnel, or "default".

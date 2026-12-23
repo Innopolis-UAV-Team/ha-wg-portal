@@ -21,6 +21,7 @@ import (
 	"github.com/h44z/wg-portal/internal"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 // region dependencies
@@ -65,6 +66,12 @@ type PeerCreator interface {
 
 const probePeerName = "ha-probe (used by the HA orchestrator, do not delete)"
 
+// StatsSink takes the checked quality figures of the clients. It gets no peer, user or IP.
+type StatsSink interface {
+	ObserveClientLink(os string, l clientapi.LinkStats)
+	ObserveClientAutoMove(os string, move clientapi.AutoMove)
+}
+
 type Manager struct {
 	cfg   *config.Config
 	repo  Repo
@@ -79,11 +86,18 @@ type Manager struct {
 	nodeIpsMu     sync.Mutex // coordinator role: public IPs of the nodes, see isNodeIp
 	nodeIps       map[string]bool
 	nodeIpsLoaded time.Time
+
+	stats       StatsSink // nil: the clients' figures are ignored
+	statsMu     sync.Mutex
+	lastStatsAt map[domain.PeerIdentifier]time.Time
 }
 
 func NewManager(cfg *config.Config, repo Repo, peers PeerCreator) *Manager {
 	return &Manager{cfg: cfg, repo: repo, peers: peers, probe: WireGuardProbe, now: time.Now}
 }
+
+// SetStatsSink makes the manager pass on the quality figures of the clients that share them.
+func (m *Manager) SetStatsSink(s StatsSink) { m.stats = s }
 
 // MeshPrivateKey returns the node's mesh private key, empty before StartBackgroundJobs and on other roles.
 func (m *Manager) MeshPrivateKey() string { return m.meshKey }

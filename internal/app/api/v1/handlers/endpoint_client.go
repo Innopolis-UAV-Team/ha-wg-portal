@@ -24,6 +24,7 @@ type ClientService interface {
 	ClientKey(ctx context.Context, id domain.PeerIdentifier) ([]byte, error)
 	ClientPoll(ctx context.Context, id domain.PeerIdentifier, version, clientIp string) (*clientapi.PollResponse,
 		error)
+	ClientStats(ctx context.Context, id domain.PeerIdentifier, s *clientapi.Stats)
 	ClientSetExit(ctx context.Context, id domain.PeerIdentifier, exit string) (*clientapi.PollResponse, error)
 	ClientSetJumper(ctx context.Context, id domain.PeerIdentifier, jumper string) (*clientapi.PollResponse, error)
 	ClientDnsQuery(ctx context.Context, clientIp string, query []byte) ([]byte, error)
@@ -130,7 +131,7 @@ func (e ClientEndpoint) handleKeyGet() http.HandlerFunc {
 // @Tags Client
 // @Summary Poll the client configuration (used by wgp-client).
 // @Param Authorization header string true "WGP-HMAC peer=<public key>, ts=<unix>, sig=<base64>"
-// @Param request body clientapi.PollRequest true "The client version"
+// @Param request body clientapi.PollRequest true "The client version and, if its user shares them, quality figures"
 // @Produce json
 // @Success 200 {object} clientapi.PollResponse
 // @Failure 401 {object} models.Error
@@ -141,7 +142,11 @@ func (e ClientEndpoint) handlePollPost(ctx context.Context, peer domain.PeerIden
 	if err := decodeClientBody(body, &req); err != nil {
 		return nil, err
 	}
-	return e.clients.ClientPoll(ctx, peer, req.Version, request.ClientIp(r, e.cfg.Web.TrustedProxies...))
+	resp, err := e.clients.ClientPoll(ctx, peer, req.Version, request.ClientIp(r, e.cfg.Web.TrustedProxies...))
+	if err == nil && req.Stats != nil {
+		e.clients.ClientStats(ctx, peer, req.Stats)
+	}
+	return resp, err
 }
 
 // handleExitPut assigns the client's exit.

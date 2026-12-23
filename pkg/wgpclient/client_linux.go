@@ -247,6 +247,22 @@ func (t *linuxTunnel) Endpoint() (netip.AddrPort, error) {
 	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
 }
 
+func (t *linuxTunnel) Traffic() (rx, tx uint64, err error) {
+	wg, err := wgctrl.New()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer wg.Close()
+	dev, err := wg.Device(t.name)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(dev.Peers) == 0 {
+		return 0, 0, errors.New("no peer")
+	}
+	return uint64(dev.Peers[0].ReceiveBytes), uint64(dev.Peers[0].TransmitBytes), nil
+}
+
 func (t *linuxTunnel) LocalPrefixes() []netip.Prefix {
 	addrs, err := netlink.AddrList(nil, netlink.FAMILY_ALL)
 	if err != nil {

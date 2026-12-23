@@ -1,9 +1,13 @@
 package adapters
 
 import (
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -73,5 +77,31 @@ func TestDeletePeerMetricsLeavesRetainedPeerSeries(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected one retained peer series, got %d", count)
+	}
+}
+
+func TestClientMetrics(t *testing.T) {
+	cfg := &config.Config{}
+	m := NewMetricsServer(cfg)
+	m.ObserveClientLink("linux", clientapi.LinkStats{Jumper: "alfa", Transport: "awg", RttMs: []float64{20, 30},
+		PingsSent: 3, PingsLost: 1, ControlFailed: true, PeakRxBps: 5e6,
+		Sessions: []clientapi.SessionStats{{Seconds: 60, Bytes: 1e6, Reason: clientapi.SessionPing}}})
+	m.ObserveClientAutoMove("linux", clientapi.AutoMove{From: "plain", To: "awg"})
+
+	rec := httptest.NewRecorder()
+	m.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	const labels = `{asn="unknown",jumper="alfa",os="linux",transport="awg"}`
+	for _, want := range []string{
+		"wgportal_client_rtt_seconds_count" + labels + " 2",
+		"wgportal_client_rtt_seconds_sum" + labels + " 0.05",
+		"wgportal_client_pings_lost_total" + labels + " 1",
+		"wgportal_client_control_failed_total" + labels + " 1",
+		"wgportal_client_peak_rx_bps_count" + labels + " 1",
+		`wgportal_client_sessions_ended_total{asn="unknown",jumper="alfa",os="linux",reason="ping",transport="awg"} 1`,
+		`wgportal_client_auto_moves_total{asn="unknown",from="plain",os="linux",to="awg"} 1`,
+	} {
+		if !strings.Contains(rec.Body.String(), want+"\n") {
+			t.Errorf("missing %s", want)
+		}
 	}
 }

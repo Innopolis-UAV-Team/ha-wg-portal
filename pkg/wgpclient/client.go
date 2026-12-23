@@ -51,6 +51,8 @@ type Tunnel interface {
 	Apply(s TunnelSpec, newSession bool) error
 	// Endpoint is the peer endpoint the kernel uses now: WireGuard roams it to wherever a valid packet came from.
 	Endpoint() (netip.AddrPort, error)
+	// Traffic is the peer's byte counters. They start again with a new session.
+	Traffic() (rx, tx uint64, err error)
 	// LocalPrefixes are the networks and main-table routes of the host's other interfaces; a default route never
 	// captures them.
 	LocalPrefixes() []netip.Prefix
@@ -60,7 +62,7 @@ type Tunnel interface {
 type client struct {
 	cfg  *Config
 	tun  Tunnel
-	ping func(ctx context.Context, ip netip.Addr) bool
+	ping func(ctx context.Context, ip netip.Addr) (rtt time.Duration, ok bool)
 	now  func() time.Time
 	rng  *rand.Rand
 
@@ -85,6 +87,7 @@ type client struct {
 	noExit      bool                 // no usable exit: split tunnel
 	healBackoff time.Duration
 	nextHeal    time.Time
+	quality     quality // the figures for clientapi.Stats
 }
 
 func newClient(cfg *Config, tun Tunnel, pickExit bool) *client {
@@ -97,14 +100,18 @@ func newClient(cfg *Config, tun Tunnel, pickExit bool) *client {
 	return c
 }
 
-func pingICMP(ctx context.Context, ip netip.Addr) bool {
+func pingICMP(ctx context.Context, ip netip.Addr) (time.Duration, bool) {
 	p, err := probing.NewPinger(ip.String())
 	if err != nil {
-		return false
+		return 0, false
 	}
 	p.SetPrivileged(true)
 	p.Count, p.Timeout = 1, pingTimeout
-	return p.RunWithContext(ctx) == nil && p.Statistics().PacketsRecv > 0
+	if err := p.RunWithContext(ctx); err != nil {
+		return 0, false
+	}
+	s := p.Statistics()
+	return s.AvgRtt, s.PacketsRecv > 0
 }
 
 // update takes a coordinator answer. It returns an exit to set with PUT /client/exit, if any.
@@ -174,8 +181,14 @@ func (c *client) tick(ctx context.Context) (string, bool) {
 		c.refresh() // recreates a deleted interface, follows changes of the host's networks and of the strategy
 	}
 
-	// a transport that cannot connect counts as a failed ping
-	if ip := c.jumperIp(); ip.IsValid() && (!c.endpoint.IsValid() || !c.ping(ctx, ip)) {
+	ip, rtt, ok := c.jumperIp(), time.Duration(0), false
+	if ip.IsValid() {
+		if c.endpoint.IsValid() { // a transport that cannot connect counts as a failed ping
+			rtt, ok = c.ping(ctx, ip)
+		}
+		c.quality.ping(c.now(), c.path(), rtt, ok, c.tun)
+	}
+	if ip.IsValid() && !ok {
 		c.jumperFails++
 		if c.downSince.IsZero() {
 			c.downSince = c.now()
@@ -262,6 +275,7 @@ func (c *client) autoKinds() []string {
 func (c *client) connect(addr netip.AddrPort) {
 	old := c.proc
 	c.addr, c.jumperFails, c.via = addr, 0, c.transport()
+	c.quality.left(c.now(), clientapi.SessionSwitch) // after a failover it is gone already
 	if s := c.strategy(); s != "" && s != clientapi.TransportAuto && s != c.via.Kind {
 		slog.Warn("the jumpers do not offer this transport, using plain WireGuard", "transport", s)
 	}
@@ -292,6 +306,7 @@ func (c *client) refresh() {
 // failover moves to the current jumper's next address after failThreshold failed pings, and leaves the jumper after
 // the last. When every jumper failed within failedMemory, it recreates the interface (with backoff) and starts over.
 func (c *client) failover(reason string) {
+	c.quality.left(c.now(), clientapi.SessionPing)
 	eps := jumperEndpoints(c.jumper)
 	if i := slices.Index(eps, c.addr); i >= 0 && i+1 < len(eps) {
 		slog.Warn(fmt.Sprintf("FAILOVER address %s -> %s: %s", jumperName(c.jumper, c.addr), eps[i+1], reason))
@@ -310,6 +325,7 @@ func (c *client) failover(reason string) {
 		kinds := c.autoKinds()
 		next := kinds[(slices.Index(kinds, c.via.Kind)+1)%len(kinds)]
 		slog.Warn(fmt.Sprintf("AUTO TRANSPORT: every jumper failed over %s, trying %s", c.via.Kind, next))
+		c.quality.moved(c.via.Kind, next)
 		c.autoKind, c.downSince = next, c.now() // the next one needs its own proof of being online
 	} else if c.strategy() == clientapi.TransportAuto {
 		slog.Warn(fmt.Sprintf("AUTO TRANSPORT: every jumper failed over %s, but the coordinator did not answer "+
@@ -357,7 +373,7 @@ func (c *client) checkExits(ctx context.Context) (string, bool) {
 	ok := make([]bool, len(exits))
 	var wg sync.WaitGroup
 	for i, e := range exits {
-		wg.Go(func() { ok[i] = c.ping(ctx, netip.MustParseAddr(e.TunnelIp)) })
+		wg.Go(func() { _, ok[i] = c.ping(ctx, netip.MustParseAddr(e.TunnelIp)) })
 	}
 	wg.Wait()
 	// only a client whose traffic goes to an exit (its own, or the interface default) splits for lack of exits
@@ -443,6 +459,7 @@ func defaultRoutes(addrs []netip.Prefix) []netip.Prefix {
 }
 
 func (c *client) stop() {
+	c.quality = quality{}
 	if err := c.tun.Remove(); err != nil {
 		slog.Warn("cannot remove the tunnel", "error", err)
 	}

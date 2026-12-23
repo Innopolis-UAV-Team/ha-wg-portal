@@ -132,6 +132,9 @@ func main() {
 	transportManager := transport.NewManager(database, cfg.Ha.NodeId, cfg.Ha.DataDir)
 
 	haManager := ha.NewManager(cfg, database, wireGuardManager)
+	if cfg.Statistics.ListeningAddress != "" {
+		haManager.SetStatsSink(metricsServer)
+	}
 	haManager.StartBackgroundJobs(ctx)
 	if cfg.Ha.IsNode() {
 		go wireguard.NewHaReconciler(wireGuardManager).Run(ctx, cfg.Ha.ReconcileInterval)
@@ -250,7 +253,9 @@ func main() {
 	webSrv, err := core.NewServer(cfg, apiFrontend, apiV1)
 	internal.AssertNoError(err)
 
-	go metricsServer.Run(ctx)
+	if cfg.Statistics.ListeningAddress != "" { // net/http would listen on port 80
+		go metricsServer.Run(ctx)
+	}
 	go webSrv.Run(ctx, cfg.Web.ListeningAddress)
 
 	slog.Info("Application startup complete")

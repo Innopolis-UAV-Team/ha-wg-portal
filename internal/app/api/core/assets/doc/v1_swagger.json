@@ -114,6 +114,56 @@
                 }
             }
         },
+        "/client/jumper": {
+            "put": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Client"
+                ],
+                "summary": "Set the client's preferred node: \"\" (any) or a node id; the client moves there.",
+                "operationId": "client_handleJumperPut",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "WGP-HMAC peer=\u003cpublic key\u003e, ts=\u003cunix\u003e, sig=\u003cbase64\u003e",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "The node",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/clientapi.SetJumperRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/clientapi.PollResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/client/key": {
             "get": {
                 "produces": [
@@ -159,7 +209,7 @@
                         "required": true
                     },
                     {
-                        "description": "The client version",
+                        "description": "The client version and, if its user shares them, quality figures",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -1832,6 +1882,17 @@
         }
     },
     "definitions": {
+        "clientapi.AutoMove": {
+            "type": "object",
+            "properties": {
+                "From": {
+                    "type": "string"
+                },
+                "To": {
+                    "type": "string"
+                }
+            }
+        },
         "clientapi.Exit": {
             "type": "object",
             "properties": {
@@ -1864,6 +1925,13 @@
                 "Draining": {
                     "description": "being decommissioned: still serves, but managed clients move away and pick it last",
                     "type": "boolean"
+                },
+                "ExtraIps": {
+                    "description": "its other addresses, tried in turn when Ip does not answer",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "Healthy": {
                     "description": "the coordinator's last probe through this jumper succeeded",
@@ -1905,9 +1973,71 @@
                 }
             }
         },
+        "clientapi.LinkStats": {
+            "type": "object",
+            "properties": {
+                "Connects": {
+                    "description": "new sessions that came up",
+                    "type": "integer"
+                },
+                "ConnectsFailed": {
+                    "description": "new sessions that never answered a ping before the client moved on",
+                    "type": "integer"
+                },
+                "ControlFailed": {
+                    "type": "boolean"
+                },
+                "ControlMs": {
+                    "description": "a TCP connect to the jumper beside the tunnel; 0 = not measured",
+                    "type": "number"
+                },
+                "Jumper": {
+                    "type": "string"
+                },
+                "PeakRxBps": {
+                    "description": "bits per second, between two pings; 0 = hardly any traffic",
+                    "type": "number"
+                },
+                "PeakTxBps": {
+                    "type": "number"
+                },
+                "PingsLost": {
+                    "type": "integer"
+                },
+                "PingsSent": {
+                    "description": "while the session was up",
+                    "type": "integer"
+                },
+                "RttMs": {
+                    "description": "the answered health pings, through the tunnel",
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "Sessions": {
+                    "description": "that ended in this window",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/clientapi.SessionStats"
+                    }
+                },
+                "Transport": {
+                    "type": "string"
+                }
+            }
+        },
         "clientapi.PollRequest": {
             "type": "object",
             "properties": {
+                "Stats": {
+                    "description": "only from clients whose user shares them",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/clientapi.Stats"
+                        }
+                    ]
+                },
                 "Version": {
                     "type": "string"
                 }
@@ -1977,11 +2107,59 @@
                 }
             }
         },
+        "clientapi.SessionStats": {
+            "type": "object",
+            "properties": {
+                "Bytes": {
+                    "type": "number",
+                    "format": "float64"
+                },
+                "Reason": {
+                    "description": "Session*",
+                    "type": "string"
+                },
+                "Seconds": {
+                    "type": "number",
+                    "format": "float64"
+                }
+            }
+        },
         "clientapi.SetExitRequest": {
             "type": "object",
             "properties": {
                 "Exit": {
                     "description": "\"\" = interface default, ExitNone, or an exit peer id",
+                    "type": "string"
+                }
+            }
+        },
+        "clientapi.SetJumperRequest": {
+            "type": "object",
+            "properties": {
+                "Jumper": {
+                    "description": "\"\" = any, or a node id",
+                    "type": "string"
+                }
+            }
+        },
+        "clientapi.Stats": {
+            "type": "object",
+            "properties": {
+                "AutoMoves": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/clientapi.AutoMove"
+                    }
+                },
+                "Links": {
+                    "description": "what was used in this window: a failover makes it more than one",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/clientapi.LinkStats"
+                    }
+                },
+                "Os": {
+                    "description": "runtime.GOOS",
                     "type": "string"
                 }
             }
@@ -2145,6 +2323,13 @@
                     "description": "host:port for plain clients' configs, set by the admin; \"\" = PublicIp:\u003cport\u003e",
                     "type": "string"
                 },
+                "ExtraIps": {
+                    "description": "ExtraIps are the node's other public addresses (a second interface), set by the admin: managed clients try\nthem before they leave the node. Exits, the mesh and the probes use PublicIp only.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "LastHeartbeat": {
                     "type": "string"
                 },
@@ -2210,6 +2395,13 @@
                 "Endpoint": {
                     "description": "host:port for plain clients' configs, \"\" = PublicIp:port",
                     "type": "string"
+                },
+                "ExtraIps": {
+                    "description": "ExtraIps are the node's other public addresses, which managed clients try before leaving it; omitted = unchanged",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "TlsHost": {
                     "description": "TlsHost is the DNS name of the node's tls transport, \"\" = the name in Endpoint; omitted = unchanged",

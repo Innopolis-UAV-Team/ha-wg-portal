@@ -26,6 +26,7 @@ type fakeTunnel struct {
 	applies []applied
 	removes int
 	roamed  netip.AddrPort
+	rx, tx  uint64
 }
 
 func (t *fakeTunnel) Apply(s TunnelSpec, newSession bool) error {
@@ -42,6 +43,8 @@ func (t *fakeTunnel) Endpoint() (netip.AddrPort, error) {
 	}
 	return t.last().spec.Endpoint, nil
 }
+
+func (t *fakeTunnel) Traffic() (rx, tx uint64, err error) { return t.rx, t.tx, nil }
 
 func (t *fakeTunnel) LocalPrefixes() []netip.Prefix {
 	return []netip.Prefix{netip.MustParsePrefix("192.168.77.0/24")}
@@ -72,11 +75,11 @@ func newLab(t *testing.T, pickExit bool) *lab {
 	l.c = newClient(cfg, l.tun, pickExit)
 	l.c.now = func() time.Time { return l.now }
 	l.c.rng = rand.New(rand.NewPCG(1, 2))
-	l.c.ping = func(_ context.Context, ip netip.Addr) bool {
+	l.c.ping = func(_ context.Context, ip netip.Addr) (time.Duration, bool) {
 		if ip.String() == "10.11.12.1" && l.down[l.tun.last().spec.Endpoint.String()] {
-			return false
+			return 0, false
 		}
-		return !l.down[ip.String()]
+		return 20 * time.Millisecond, !l.down[ip.String()]
 	}
 	return l
 }

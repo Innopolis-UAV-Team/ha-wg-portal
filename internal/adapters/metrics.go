@@ -25,6 +25,8 @@ type MetricsServer struct {
 	peerLastHandshakeSeconds *prometheus.GaugeVec
 	peerReceivedBytesTotal   *prometheus.GaugeVec
 	peerSendBytesTotal       *prometheus.GaugeVec
+
+	client clientMetrics
 }
 
 // Wireguard metrics labels
@@ -41,6 +43,7 @@ func NewMetricsServer(cfg *config.Config) *MetricsServer {
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg}))
 
 	return &MetricsServer{
+		client: newClientMetrics(reg),
 		Server: &http.Server{
 			Addr:    cfg.Statistics.ListeningAddress,
 			Handler: mux,

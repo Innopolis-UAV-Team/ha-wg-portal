@@ -1,0 +1,85 @@
+package adapters
+
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"github.com/h44z/wg-portal/pkg/clientapi"
+)
+
+// clientMetrics is the connection quality the clients report, see docs/design/telemetry.md. Aggregates only: never a
+// label that names a peer, a user or an address.
+type clientMetrics struct {
+	rtt, controlRtt, sessionSeconds, sessionBytes, peakRx, peakTx *prometheus.HistogramVec
+	pingsSent, pingsLost, controlFailed, connects, connectsFailed *prometheus.CounterVec
+	sessionsEnded, autoMoves                                      *prometheus.CounterVec
+}
+
+var clientLabels = []string{"jumper", "transport", "os", "asn"}
+
+// asnUnknown is the asn label until the coordinator looks networks up (phase 2 of docs/design/telemetry.md).
+const asnUnknown = "unknown"
+
+func newClientMetrics(reg prometheus.Registerer) clientMetrics {
+	f := promauto.With(reg)
+	// the buckets are fixed: changing them breaks the graphs across the change
+	histogram := func(name, help string, lowest, highest float64, count int) *prometheus.HistogramVec {
+		return f.NewHistogramVec(prometheus.HistogramOpts{Name: "wgportal_client_" + name, Help: help,
+			Buckets: prometheus.ExponentialBucketsRange(lowest, highest, count)}, clientLabels)
+	}
+	counter := func(name, help string, labels ...string) *prometheus.CounterVec {
+		return f.NewCounterVec(prometheus.CounterOpts{Name: "wgportal_client_" + name + "_total", Help: help}, labels)
+	}
+	return clientMetrics{
+		rtt:        histogram("rtt_seconds", "Round trip to the jumper through the tunnel.", 0.001, 10, 24),
+		controlRtt: histogram("control_rtt_seconds", "TCP connect to the jumper beside the tunnel.", 0.001, 10, 24),
+		sessionSeconds: histogram("session_seconds", "How long the ended sessions lasted.",
+			5, 7*24*3600, 20),
+		sessionBytes: histogram("session_bytes", "Bytes both ways of the ended sessions.", 1e4, 1e12, 17),
+		peakRx:       histogram("peak_rx_bps", "Peak download in a window with traffic, bits per second.", 1e5, 1e10, 26),
+		peakTx:       histogram("peak_tx_bps", "Peak upload in a window with traffic, bits per second.", 1e5, 1e10, 26),
+
+		pingsSent:      counter("pings_sent", "Pings to the jumper while a session was up.", clientLabels...),
+		pingsLost:      counter("pings_lost", "Pings of these that were not answered.", clientLabels...),
+		controlFailed:  counter("control_failed", "TCP connects to the jumper that failed.", clientLabels...),
+		connects:       counter("connects", "New sessions that came up.", clientLabels...),
+		connectsFailed: counter("connects_failed", "New sessions that never came up.", clientLabels...),
+		sessionsEnded: counter("sessions_ended", "Ended sessions: ping = died, switch = left while working.",
+			append([]string{"reason"}, clientLabels...)...),
+		autoMoves: counter("auto_moves", "The auto strategy gave up a transport.", "from", "to", "os", "asn"),
+	}
+}
+
+// ObserveClientLink adds one window of one client. The caller has checked the values.
+func (m *MetricsServer) ObserveClientLink(os string, s clientapi.LinkStats) {
+	c, l := m.client, []string{s.Jumper, s.Transport, os, asnUnknown}
+	for _, ms := range s.RttMs {
+		c.rtt.WithLabelValues(l...).Observe(ms / 1000)
+	}
+	if s.ControlMs > 0 {
+		c.controlRtt.WithLabelValues(l...).Observe(s.ControlMs / 1000)
+	}
+	if s.PeakRxBps > 0 {
+		c.peakRx.WithLabelValues(l...).Observe(s.PeakRxBps)
+	}
+	if s.PeakTxBps > 0 {
+		c.peakTx.WithLabelValues(l...).Observe(s.PeakTxBps)
+	}
+	for _, e := range s.Sessions {
+		c.sessionSeconds.WithLabelValues(l...).Observe(e.Seconds)
+		c.sessionBytes.WithLabelValues(l...).Observe(e.Bytes)
+		c.sessionsEnded.WithLabelValues(append([]string{e.Reason}, l...)...).Inc()
+	}
+	c.pingsSent.WithLabelValues(l...).Add(float64(s.PingsSent))
+	c.pingsLost.WithLabelValues(l...).Add(float64(s.PingsLost))
+	c.connects.WithLabelValues(l...).Add(float64(s.Connects))
+	c.connectsFailed.WithLabelValues(l...).Add(float64(s.ConnectsFailed))
+	failed := c.controlFailed.WithLabelValues(l...) // also without a failure: rate() needs the zero before the first one
+	if s.ControlFailed {
+		failed.Inc()
+	}
+}
+
+func (m *MetricsServer) ObserveClientAutoMove(os string, move clientapi.AutoMove) {
+	m.client.autoMoves.WithLabelValues(move.From, move.To, os, asnUnknown).Inc()
+}

@@ -11,6 +11,25 @@ By default, WG-Portal exposes Prometheus metrics on port `8787` if interface/pee
 | `wireguard_peer_sent_bytes_total`          | gauge | Bytes sent to the peer.                        |
 | `wireguard_peer_up`                        | gauge | Peer connection state (boolean: 1/0).          |
 
+### Connection quality of managed clients
+
+InnoAccess clients whose users share quality statistics (off by default) report through their coordinator, which exposes
+aggregates labelled `jumper`, `transport`, `os` and `asn`, never a peer, a user or an address:
+
+| Metric | Type | Description |
+|---|---|---|
+| `wgportal_client_rtt_seconds` | histogram | Round trip to the node through the tunnel. |
+| `wgportal_client_control_rtt_seconds` | histogram | TCP connect to the node beside the tunnel. |
+| `wgportal_client_session_seconds`, `_session_bytes` | histogram | Length and traffic of ended sessions. |
+| `wgportal_client_peak_rx_bps`, `_peak_tx_bps` | histogram | Peak rates in bits per second. |
+| `wgportal_client_pings_sent_total`, `_pings_lost_total` | counter | Pings while a session was up. |
+| `wgportal_client_connects_total`, `_connects_failed_total` | counter | New sessions that came up, or never did. |
+| `wgportal_client_control_failed_total` | counter | Failed TCP connects to the node. |
+| `wgportal_client_sessions_ended_total` | counter | By `reason`: `ping` = died, `switch` = left while working. |
+| `wgportal_client_auto_moves_total` | counter | The automatic transport choice moved on, `from` and `to`. |
+
+Import [`client-quality-dashboard.json`](../../assets/client-quality-dashboard.json) into Grafana to see them.
+
 ## Prometheus Config
 
 Add the following scrape job to your Prometheus config file:

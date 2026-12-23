@@ -133,7 +133,7 @@ func TestBootstrap(t *testing.T) {
 
 	l := newLab(t, true)
 	l.c = newClient(cfg, l.tun, true)
-	l.c.ping = func(context.Context, netip.Addr) bool { return true }
+	l.c.ping = func(context.Context, netip.Addr) (time.Duration, bool) { return 0, true }
 	defer l.c.stop()
 	l.tick(1)
 	assert.Equal(t, "node-b", l.c.jumper.NodeId, "the jumper of the config's endpoint")
@@ -145,7 +145,7 @@ func TestBootstrap(t *testing.T) {
 	cfg.PeerEndpoint = "does-not-resolve.invalid:51820"
 	l.c.stop()
 	l.c = newClient(cfg, l.tun, true)
-	l.c.ping = func(context.Context, netip.Addr) bool { return true }
+	l.c.ping = func(context.Context, netip.Addr) (time.Duration, bool) { return 0, true }
 	l.tick(1)
 	assert.NotEmpty(t, l.c.jumper.NodeId, "a listed jumper when the endpoint does not resolve")
 }
@@ -171,7 +171,7 @@ func TestFullTunnelOnlyFailover(t *testing.T) {
 			{NodeId: "node-b", Ip: "192.168.77.12", Port: 51820}}}
 	l := newLab(t, true)
 	l.c = newClient(cfg, l.tun, true)
-	l.c.ping = func(context.Context, netip.Addr) bool { return false }
+	l.c.ping = func(context.Context, netip.Addr) (time.Duration, bool) { return 0, false }
 	l.tick(failThreshold)
 	assert.Equal(t, "node-b", l.c.jumper.NodeId)
 }
@@ -183,7 +183,7 @@ func TestUnresolvedEndpointStaysDown(t *testing.T) {
 	cfg := &Config{PeerEndpoint: "203.0.113.9:51820", PeerAllowedIps: []netip.Prefix{
 		netip.MustParsePrefix("10.11.12.0/24"), netip.MustParsePrefix("0.0.0.0/0")}}
 	l.c = newClient(cfg, l.tun, true)
-	l.c.ping = func(context.Context, netip.Addr) bool { return false }
+	l.c.ping = func(context.Context, netip.Addr) (time.Duration, bool) { return 0, false }
 	l.tick(1)
 	require.NotEmpty(t, l.tun.applies)
 	cfg.PeerEndpoint = "does-not-resolve.invalid:51820"
