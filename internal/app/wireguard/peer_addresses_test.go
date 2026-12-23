@@ -38,6 +38,13 @@ func (f *addressMockDB) GetPeer(_ context.Context, id domain.PeerIdentifier) (*d
 func (f *addressMockDB) GetUsedIpsPerSubnet(_ context.Context, subnets []domain.Cidr) (
 	map[domain.Cidr][]domain.Cidr, error) {
 	used := map[domain.Cidr][]domain.Cidr{}
+	for _, a := range f.iface.Addresses {
+		for _, s := range subnets {
+			if s.Contains(a) {
+				used[s] = append(used[s], a)
+			}
+		}
+	}
 	for _, p := range f.peers {
 		for _, a := range p.Interface.Addresses {
 			for _, s := range subnets {
@@ -79,7 +86,7 @@ func addressManager(peers ...domain.Peer) (Manager, *addressMockDB, *recordingBu
 	ifaceAddr, _ := domain.CidrFromString("10.69.0.1/24")
 	db := &addressMockDB{peers: peers, user: domain.User{Identifier: "bob"}, mockDB: &mockDB{iface: &domain.Interface{
 		Identifier: "wg0", Type: domain.InterfaceTypeServer, Addresses: []domain.Cidr{ifaceAddr},
-		PeerDefNetworkStr: "10.69.0.1/24",
+		PeerDefNetworkStr: "10.69.0.1/24", PeerDefAllowedIPsStr: "10.69.0.0/24",
 	}}}
 	bus := &recordingBus{}
 	m := Manager{cfg: &config.Config{}, bus: bus, db: db, wg: &ControllerManager{
@@ -102,10 +109,14 @@ func TestFreshPeerIp_StaysInSubnet(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "10.69.0.254/32", peer.Interface.AddressStr())
 
-	// full: neither the broadcast address nor 10.69.1.0 of the next subnet
-	db.peers = append(db.peers, addressPeer("p254", "10.69.0.254/32"))
-	_, err = m.PreparePeer(ctx, "wg0")
-	assert.ErrorContains(t, err, "exhausted")
+	// full: another subnet, but not 10.69.1.0/24, where peers already are
+	db.peers = append(db.peers, addressPeer("p254", "10.69.0.254/32"), addressPeer("guest", "10.69.1.77/32"))
+	peer, err = m.PreparePeer(ctx, "wg0")
+	require.NoError(t, err)
+	assert.Equal(t, "10.69.2.2/32", peer.Interface.AddressStr())
+	assert.Equal(t, "10.69.0.1/24,10.69.2.0/24", db.iface.PeerDefNetworkStr)
+	assert.Equal(t, "10.69.0.1/24,10.69.2.1/24", domain.CidrsToString(db.iface.Addresses))
+	assert.Equal(t, "10.69.0.0/24,10.69.2.0/24", peer.AllowedIPsStr.GetValue())
 
 	// a freed address is used again
 	db.peers = append(db.peers[:5:5], db.peers[6:]...)
@@ -179,4 +190,97 @@ func TestTransferPeers(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []domain.UserIdentifier{"alice", ""}, transfers)
+}
+
+func (f *addressMockDB) GetAllInterfaces(context.Context) ([]domain.Interface, error) {
+	return []domain.Interface{*f.iface}, nil
+}
+
+func (f *addressMockDB) GetInterfaceAndPeers(context.Context, domain.InterfaceIdentifier) (*domain.Interface,
+	[]domain.Peer, error) {
+	return f.iface, f.peers, nil
+}
+
+func (f *addressMockDB) SaveInterface(_ context.Context, _ domain.InterfaceIdentifier,
+	fn func(*domain.Interface) (*domain.Interface, error)) error {
+	in, err := fn(f.iface)
+	f.iface = in
+	return err
+}
+
+func TestRealms(t *testing.T) {
+	m, db, _, ctx := addressManager(addressPeer("main", "10.69.0.2/32"), addressPeer("guest", "10.69.1.1/32"))
+	// as in production: one large network, also as the default for new peers
+	db.iface.Addresses, _ = domain.CidrsFromString("10.69.0.1/23")
+	db.iface.PeerDefNetworkStr = "10.69.0.1/23"
+
+	guests, err := m.SaveRealm(ctx, &domain.Realm{Name: "guests", InterfaceIdentifier: "wg0", SubnetsStr: "10.69.1.0/24",
+		Users: []domain.UserIdentifier{"bob"}})
+	require.NoError(t, err)
+	assert.Len(t, db.iface.Addresses, 1, "the interface already covers the subnet")
+	partners, err := m.SaveRealm(ctx, &domain.Realm{Name: "partners", InterfaceIdentifier: "wg0"})
+	require.NoError(t, err)
+	assert.Equal(t, "10.69.2.0/23", partners.SubnetsStr)
+
+	infos, err := m.GetRealms(ctx)
+	require.NoError(t, err)
+	require.Len(t, infos, 3)
+	// .0.3 to .0.255: the interface's /23 has no broadcast address there, and 10.69.1.0/24 belongs to the guests
+	assert.Equal(t, []int{1, 253}, []int{infos[0].Peers, infos[0].Free})
+	assert.Equal(t, []int{1, 253}, []int{infos[1].Peers, infos[1].Free})
+
+	address := func(p *domain.Peer, err error) string {
+		require.NoError(t, err)
+		return p.Interface.AddressStr()
+	}
+	assert.Equal(t, "10.69.0.3/32", address(m.PreparePeer(ctx, "wg0")))
+	assert.Equal(t, "10.69.1.2/32", address(m.PrepareRealmPeer(ctx, "wg0", guests.Id)))
+	assert.Equal(t, "10.69.2.2/32", address(m.PrepareRealmPeer(ctx, "wg0", partners.Id)))
+	created, err := m.CreateMultiplePeers(ctx, "wg0", &domain.PeerCreationRequest{UserIdentifiers: []string{"bob", "eve"}})
+	require.NoError(t, err)
+	assert.Equal(t, "10.69.1.2/32", created[0].Interface.AddressStr(), "bob is assigned to guests")
+	assert.Equal(t, "10.69.0.3/32", created[1].Interface.AddressStr())
+
+	// a split tunnel keeps the route to the realm when the defaults are applied to all peers
+	for i := range db.peers {
+		db.peers[i].AllowedIPsStr = domain.NewConfigOption("", true)
+	}
+	require.NoError(t, m.ApplyPeerDefaults(ctx, &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer,
+		PeerDefAllowedIPsStr: "10.0.0.0/16"}))
+	for _, p := range db.peers {
+		assert.Equal(t, map[domain.PeerIdentifier]string{"main": "10.0.0.0/16", "guest": "10.0.0.0/16,10.69.1.0/24"}[p.Identifier],
+			p.AllowedIPsStr.GetValue())
+	}
+
+	// a full default network must not run on into the guests
+	for i := 3; i <= 255; i++ {
+		db.peers = append(db.peers, addressPeer(fmt.Sprint("p", i), fmt.Sprintf("10.69.0.%d/32", i)))
+	}
+	assert.Equal(t, "10.69.4.2/32", address(m.PreparePeer(ctx, "wg0")))
+
+	for _, in := range []domain.Realm{
+		{Name: "", InterfaceIdentifier: "wg0"},
+		{Name: "guests", InterfaceIdentifier: "wg0"},
+		{Name: "x", InterfaceIdentifier: "wg0", SubnetsStr: "10.69.1.128/25"},
+		{Name: "x", InterfaceIdentifier: "wg0", SubnetsStr: "10.69.0.0/24"},
+		{Name: "x", InterfaceIdentifier: "wg0", SubnetsStr: "fd00::/64"},
+		{Name: "x", InterfaceIdentifier: "wg0", Users: []domain.UserIdentifier{"bob"}},
+	} {
+		_, err := m.SaveRealm(ctx, &in)
+		assert.ErrorIs(t, err, domain.ErrInvalidData, "%+v", in)
+	}
+
+	db.peers = append(db.peers, addressPeer("partner", "10.69.2.2/32"))
+	assert.ErrorIs(t, m.DeleteRealm(ctx, partners.Id), domain.ErrInvalidData, "its peer would lose the server address")
+	db.peers = db.peers[:len(db.peers)-1]
+	require.NoError(t, m.DeleteRealm(ctx, partners.Id))
+	assert.Equal(t, "10.69.0.1/23,10.69.4.1/23", domain.CidrsToString(db.iface.Addresses))
+	require.NoError(t, m.DeleteRealm(ctx, guests.Id), "undo: its peer was adopted and stays in the interface's /23")
+	assert.Equal(t, "10.69.0.1/23,10.69.4.1/23", domain.CidrsToString(db.iface.Addresses))
+
+	user := domain.SetUserInfo(context.Background(), &domain.ContextUserInfo{Id: "bob"})
+	_, err = m.SaveRealm(user, &domain.Realm{Name: "x", InterfaceIdentifier: "wg0"})
+	assert.ErrorIs(t, err, domain.ErrNoPermission)
+	_, err = m.PrepareRealmPeer(user, "wg0", "")
+	assert.ErrorIs(t, err, domain.ErrNoPermission)
 }

@@ -148,6 +148,9 @@ func (r *Recorder) interfaceEventToAuditEntry(event domain.AuditEventWrapper[Int
 	switch event.Event.Action {
 	case "save":
 		e.Message = fmt.Sprintf("%s updated", event.Event.Interface.Identifier)
+	case "realm":
+		e.Severity = domain.AuditSeverityLevelHigh
+		e.Message = fmt.Sprintf("%s: %s", event.Event.Interface.Identifier, event.Event.Detail)
 	default:
 		e.Message = fmt.Sprintf("%s: unknown action", event.Event.Interface.Identifier)
 	}

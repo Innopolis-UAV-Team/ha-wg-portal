@@ -15,6 +15,7 @@ type HaNode struct {
 	Priority         int // unused since all jumpers are active; kept for old binaries during the upgrade
 	RegisteredAt     time.Time
 	LastHeartbeat    *time.Time
+	RealmsEnforcedAt *time.Time // equals LastHeartbeat if the node isolates realms, see EnforcesRealms
 	LastProbeAt      *time.Time
 	LastProbeOk      bool
 	LastProbeResult  string // observed egress IP or the probe error
@@ -28,6 +29,12 @@ type HaNode struct {
 	// ExtraIps are the node's other public addresses (a second interface), set by the admin: managed clients try
 	// them before they leave the node. Exits, the mesh and the probes use PublicIp only.
 	ExtraIps []string `gorm:"serializer:json"`
+}
+
+// EnforcesRealms is false if the node runs a version that lets everything between realms through. Such a version only
+// updates LastHeartbeat, so this also notices a node that was rolled back.
+func (n HaNode) EnforcesRealms() bool {
+	return n.RealmsEnforcedAt != nil && n.LastHeartbeat != nil && n.RealmsEnforcedAt.Equal(*n.LastHeartbeat)
 }
 
 // EffectiveEndpoint returns Endpoint, or PublicIp:port when the admin set none.

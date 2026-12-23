@@ -1430,6 +1430,12 @@
                         "name": "iface",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "The realm to take the address from, admins only (default: the realm of the current user)",
+                        "name": "realm",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -1619,6 +1625,140 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/realms/all": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Realms"
+                ],
+                "summary": "Get the realms of all server interfaces, the main realm (empty Id) of each first.",
+                "operationId": "realms_handleAllGet",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/model.Realm"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/realms/new": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Realms"
+                ],
+                "summary": "Create a realm, or change the name and users of one.",
+                "operationId": "realms_handleSave",
+                "parameters": [
+                    {
+                        "description": "The realm",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.RealmRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.Realm"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/realms/{id}": {
+            "put": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Realms"
+                ],
+                "summary": "Create a realm, or change the name and users of one.",
+                "operationId": "realms_handleSave",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "The realm id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "The realm",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.RealmRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.Realm"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Realms"
+                ],
+                "summary": "Delete a realm. Its peers join the main realm; refused if their subnet would be removed with it.",
+                "operationId": "realms_handleDelete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "The realm id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/model.Error"
                         }
@@ -2798,6 +2938,10 @@
                     "description": "set by the admin, \"\" = PublicIp:port",
                     "type": "string"
                 },
+                "EnforcesRealms": {
+                    "description": "the node runs a version that isolates realms",
+                    "type": "boolean"
+                },
                 "LastHeartbeat": {
                     "type": "string"
                 },
@@ -3349,6 +3493,62 @@
                     "type": "object",
                     "additionalProperties": {
                         "$ref": "#/definitions/model.PeerStatData"
+                    }
+                }
+            }
+        },
+        "model.Realm": {
+            "type": "object",
+            "properties": {
+                "Free": {
+                    "description": "addresses left before the realm gets another subnet",
+                    "type": "integer"
+                },
+                "Id": {
+                    "description": "empty: the main realm of the interface, its default peer networks",
+                    "type": "string"
+                },
+                "InterfaceIdentifier": {
+                    "type": "string"
+                },
+                "Name": {
+                    "type": "string"
+                },
+                "Peers": {
+                    "type": "integer"
+                },
+                "Subnets": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "Users": {
+                    "description": "their new peers get an address of this realm",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "model.RealmRequest": {
+            "type": "object",
+            "properties": {
+                "InterfaceIdentifier": {
+                    "type": "string"
+                },
+                "Name": {
+                    "type": "string"
+                },
+                "Subnet": {
+                    "description": "empty: the next free one",
+                    "type": "string"
+                },
+                "Users": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
                     }
                 }
             }

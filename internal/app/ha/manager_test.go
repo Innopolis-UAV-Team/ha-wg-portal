@@ -146,7 +146,7 @@ func TestRegister(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n.PublicIp != "203.0.113.11" || !n.Draining || n.Endpoint != "a.vpn.example.com:51820" ||
-		n.MeshIndex == nil || n.MeshPublicKey != "meshkey" || n.LastHeartbeat == nil {
+		n.MeshIndex == nil || n.MeshPublicKey != "meshkey" || n.LastHeartbeat == nil || !n.EnforcesRealms() {
 		t.Fatalf("re-registration overwrote the node: %+v", n)
 	}
 }

@@ -4,7 +4,7 @@
 //
 // Debugging on a node: ip rule; ip route show table <0x57000000 + link index> (0x57000000 = 1459617792: overlay,
 // 0x57000001: unreachable); wg show; ipset list -t; iptables -S WGP-FWD; iptables -t mangle -S WGP-MARK;
-// iptables -t mangle -S WGP-MSS; iptables -t nat -S WGP-NAT (and the ip6tables equivalents).
+// iptables -S WGP-ACL; iptables -t mangle -S WGP-MSS; iptables -t nat -S WGP-NAT (and the ip6tables equivalents).
 package policyroute
 
 import (
@@ -28,9 +28,12 @@ import (
 
 const (
 	chainForward = "WGP-FWD"  // filter table, jumped from FORWARD position 1
+	chainAcl     = "WGP-ACL"  // filter table, jumped from WGP-FWD position 1, only with realms
 	chainMark    = "WGP-MARK" // mangle table, jumped from PREROUTING position 1
 	chainNat     = "WGP-NAT"  // nat table, jumped from POSTROUTING position 1, only with the overlay
 	chainMss     = "WGP-MSS"  // mangle table, jumped from FORWARD position 1, only with the overlay
+	setVpn       = "wgp-vpn"  // all networks in the VPN, only with realms
+	setRealm     = "wgp-r-"   // + realm id: its networks
 	setMaxElem   = 1 << 20
 	dnsTimeout   = 3600 // default timeout of DNS sets, entries always carry their own
 )
@@ -130,6 +133,7 @@ func (c *Controller) Apply(ctx context.Context, spec domain.PolicySpec) error {
 	if err := c.applyRules(spec, links, exitLinks); err != nil {
 		return err
 	}
+	c.removeRealmSets(spec) // after the chains that used them
 	return c.applyRoutes(spec, links, exitLinks, meshLinks)
 }
 
@@ -164,7 +168,38 @@ func (c *Controller) applySets(spec domain.PolicySpec) error {
 		}
 	}
 	c.staticHash = hash
-	return nil
+	if len(spec.Realms) == 0 {
+		return nil
+	}
+	f := families[0]
+	for _, r := range spec.Realms {
+		if err := rebuildSet(realmSet(r, f), f, r.Networks); err != nil {
+			return err
+		}
+	}
+	return rebuildSet(setVpn+f.suffix, f, spec.VpnNetworks)
+}
+
+func realmSet(r domain.PolicyRealm, f family) string { return setRealm + r.Id + f.suffix }
+
+// removeRealmSets destroys the sets of realms that are not in spec.
+func (c *Controller) removeRealmSets(spec domain.PolicySpec) {
+	keep := map[string]bool{setVpn + families[0].suffix: len(spec.Realms) > 0}
+	for _, r := range spec.Realms {
+		keep[realmSet(r, families[0])] = true
+	}
+	sets, err := netlink.IpsetListAll()
+	if err != nil {
+		slog.Debug("policyroute: listing sets failed", "error", err)
+		return
+	}
+	for _, s := range sets {
+		if (strings.HasPrefix(s.SetName, setRealm) || strings.HasPrefix(s.SetName, setVpn)) && !keep[s.SetName] {
+			if err := netlink.IpsetDestroy(s.SetName); err != nil {
+				slog.Debug("policyroute: set not removed", "set", s.SetName, "error", err)
+			}
+		}
+	}
 }
 
 func setExists(name string) bool {
@@ -230,48 +265,13 @@ func (c *Controller) AddDnsEntry(kind domain.RoutingListKind, addr netip.Addr, t
 }
 
 func (c *Controller) applyChains(ctx context.Context, f family, spec domain.PolicySpec) error {
-	_ = c.ipt(ctx, f, "-t", "filter", "-N", chainForward) // fails if it exists
-	_ = c.ipt(ctx, f, "-t", "mangle", "-N", chainMark)
-	// shortcut: flush and re-add leaves a sub-second window without rules; use iptables-restore if that matters
-	if err := c.ipt(ctx, f, "-t", "filter", "-F", chainForward); err != nil {
+	fwd, acl, mark := chainRules(spec, f)
+	// one transaction, so realms and blackhole lists never have a moment without rules
+	if err := c.restore(ctx, f, "filter", []chain{{chainForward, fwd}, {chainAcl, acl}}); err != nil {
 		return err
 	}
-	if err := c.ipt(ctx, f, "-t", "mangle", "-F", chainMark); err != nil {
+	if err := c.restore(ctx, f, "mangle", []chain{{chainMark, mark}}); err != nil {
 		return err
-	}
-	for _, r := range antiSpoofRules(spec, f) {
-		if err := c.ipt(ctx, f, append([]string{"-t", "filter", "-A", chainForward}, r...)...); err != nil {
-			return err
-		}
-	}
-	for _, pi := range spec.Interfaces {
-		for _, dns := range []bool{false, true} {
-			block := setName(domain.RoutingListBlackhole, dns, f)
-			rules := [][]string{
-				{"-t", "filter", "-A", chainForward, "-i", pi.Name, "-p", "tcp", "-m", "set", "--match-set", block,
-					"dst", "-j", "REJECT", "--reject-with", "tcp-reset"},
-				{"-t", "filter", "-A", chainForward, "-i", pi.Name, "-m", "set", "--match-set", block, "dst",
-					"-j", "REJECT", "--reject-with", f.icmpDeny},
-				{"-t", "mangle", "-A", chainMark, "-i", pi.Name, "-m", "set", "--match-set",
-					setName(domain.RoutingListBypass, dns, f), "dst", "-j", "MARK", "--set-xmark", markMask},
-			}
-			for _, r := range rules {
-				if err := c.ipt(ctx, f, r...); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	if spec.HasOverlay() { // after the blackhole REJECTs; never X->X, X->Y or wgm->wgm (no multi-hop)
-		wgx, wgm := exitLinkPrefix+"+", meshLinkPrefix+"+"
-		for _, pi := range spec.Interfaces {
-			for _, io := range [][2]string{{pi.Name, wgx}, {wgx, pi.Name}, {pi.Name, wgm}, {wgm, pi.Name}} {
-				err := c.ipt(ctx, f, "-t", "filter", "-A", chainForward, "-i", io[0], "-o", io[1], "-j", "ACCEPT")
-				if err != nil {
-					return err
-				}
-			}
-		}
 	}
 	if err := c.ensureJump(ctx, f, "filter", "FORWARD", chainForward); err != nil {
 		return err
@@ -279,22 +279,124 @@ func (c *Controller) applyChains(ctx context.Context, f family, spec domain.Poli
 	if err := c.ensureJump(ctx, f, "mangle", "PREROUTING", chainMark); err != nil {
 		return err
 	}
-	if !spec.HasOverlay() {
+	if nat := natRules(spec, f); len(nat) == 0 {
 		c.removeChain(ctx, f, "nat", "POSTROUTING", chainNat)
+	} else if err := c.fillChain(ctx, f, "nat", "POSTROUTING", chainNat, nat...); err != nil {
+		return err
+	}
+	if !spec.HasOverlay() {
 		c.removeChain(ctx, f, "mangle", "FORWARD", chainMss)
 		return nil
 	}
-	// traffic into exits and the mesh is never NATed, whatever the PostUp hook does
-	nat := [][]string{{"-o", exitLinkPrefix + "+", "-j", "ACCEPT"}, {"-o", meshLinkPrefix + "+", "-j", "ACCEPT"}}
-	if f.nl == netlink.FAMILY_V4 { // another jumper's own traffic leaves with this jumper's interface address
-		nat = append(nat, []string{"-s", domain.MeshSourceNet, "-j", "MASQUERADE"})
-	}
-	err := c.fillChain(ctx, f, "nat", "POSTROUTING", chainNat, nat...)
-	if err != nil {
-		return err
-	}
 	return c.fillChain(ctx, f, "mangle", "FORWARD", chainMss,
 		[]string{"-o", "wg+", "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"})
+}
+
+type chain struct {
+	name  string
+	rules [][]string
+}
+
+// chainRules returns the rules of WGP-FWD, WGP-ACL and WGP-MARK.
+func chainRules(spec domain.PolicySpec, f family) (fwd, acl, mark [][]string) {
+	if acl = aclRules(spec, f); len(acl) > 0 {
+		fwd = append(fwd, []string{"-j", chainAcl}) // before every ACCEPT, those for exits and the mesh included
+	}
+	fwd = append(fwd, antiSpoofRules(spec, f)...)
+	for _, pi := range spec.Interfaces {
+		for _, dns := range []bool{false, true} {
+			block := []string{"-i", pi.Name, "-m", "set", "--match-set", setName(domain.RoutingListBlackhole, dns, f), "dst"}
+			fwd = append(fwd, rejectRules(f, block...)...)
+			mark = append(mark, []string{"-i", pi.Name, "-m", "set", "--match-set",
+				setName(domain.RoutingListBypass, dns, f), "dst", "-j", "MARK", "--set-xmark", markMask})
+		}
+	}
+	if spec.HasOverlay() { // after the blackhole REJECTs; never X->X, X->Y or wgm->wgm (no multi-hop)
+		wgx, wgm := exitLinkPrefix+"+", meshLinkPrefix+"+"
+		for _, pi := range spec.Interfaces {
+			for _, io := range [][2]string{{pi.Name, wgx}, {wgx, pi.Name}, {pi.Name, wgm}, {wgm, pi.Name}} {
+				fwd = append(fwd, []string{"-i", io[0], "-o", io[1], "-j", "ACCEPT"})
+			}
+		}
+	}
+	return fwd, acl, mark
+}
+
+// rejectRules reject what matches at once: TCP with a reset, anything else with an ICMP error.
+func rejectRules(f family, match ...string) [][]string {
+	return [][]string{
+		slices.Concat(match, []string{"-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"}),
+		slices.Concat(match, []string{"-j", "REJECT", "--reject-with", f.icmpDeny}),
+	}
+}
+
+// aclRules isolate the realms from each other and from the main one. The chain only rejects or returns: what passes
+// goes on through WGP-FWD. Every realm reaches the tunnel addresses of the exits, clients ping them to pick an exit.
+func aclRules(spec domain.PolicySpec, f family) [][]string {
+	if len(spec.Realms) == 0 || f.nl != netlink.FAMILY_V4 {
+		return nil
+	}
+	rules := [][]string{{"-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "RETURN"}}
+	for _, pi := range spec.Interfaces {
+		for _, e := range pi.Exits {
+			for _, ip := range e.TunnelIps {
+				if ip.Is4() {
+					rules = append(rules, []string{"-d", ip.String() + "/32", "-j", "RETURN"})
+				}
+			}
+		}
+	}
+	match := func(set, dir string) []string { return []string{"-m", "set", "--match-set", set, dir} }
+	vpn := setVpn + f.suffix
+	for _, r := range spec.Realms {
+		realm := realmSet(r, f)
+		rules = append(rules, slices.Concat(match(realm, "src"), match(realm, "dst"), []string{"-j", "RETURN"}))
+		rules = append(rules, rejectRules(f, slices.Concat(match(realm, "src"), match(vpn, "dst"))...)...)
+		rules = append(rules, rejectRules(f, slices.Concat(match(vpn, "src"), match(realm, "dst"))...)...)
+	}
+	return rules
+}
+
+func natRules(spec domain.PolicySpec, f family) [][]string {
+	var nat [][]string
+	if spec.HasOverlay() {
+		// traffic into exits and the mesh is never NATed, whatever the PostUp hook does
+		nat = append(nat, []string{"-o", exitLinkPrefix + "+", "-j", "ACCEPT"},
+			[]string{"-o", meshLinkPrefix + "+", "-j", "ACCEPT"})
+		if f.nl == netlink.FAMILY_V4 { // another jumper's own traffic leaves with this jumper's interface address
+			nat = append(nat, []string{"-s", domain.MeshSourceNet, "-j", "MASQUERADE"})
+		}
+	}
+	if f.nl == netlink.FAMILY_V4 && len(spec.Masquerade) > 0 {
+		for _, pi := range spec.Interfaces {
+			nat = append(nat, []string{"-o", pi.Name, "-j", "RETURN"}) // peers see each other's addresses
+		}
+		for _, p := range spec.Masquerade {
+			nat = append(nat, []string{"-s", p.String(), "-j", "MASQUERADE"})
+		}
+	}
+	return nat
+}
+
+// restore replaces the rules of the chains in one transaction, creating them if needed. Other chains stay.
+func (c *Controller) restore(ctx context.Context, f family, table string, chains []chain) error {
+	var in strings.Builder
+	in.WriteString("*" + table + "\n")
+	for _, ch := range chains {
+		in.WriteString(":" + ch.name + " - [0:0]\n")
+	}
+	for _, ch := range chains {
+		for _, r := range ch.rules {
+			in.WriteString("-A " + ch.name + " " + strings.Join(r, " ") + "\n")
+		}
+	}
+	in.WriteString("COMMIT\n")
+	cmd := exec.CommandContext(ctx, f.ipt+"-restore", "-w", "--noflush")
+	cmd.Stdin = strings.NewReader(in.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s-restore of %s: %w: %s", f.ipt, table, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // fillChain creates the chain with exactly the given rules and keeps it jumped first from parent.
@@ -694,7 +796,13 @@ func (c *Controller) Verify(ctx context.Context, spec domain.PolicySpec) error {
 	defer c.mu.Unlock()
 	jumps := [][3]string{{"filter", "FORWARD", chainForward}, {"mangle", "PREROUTING", chainMark}}
 	if spec.HasOverlay() {
-		jumps = append(jumps, [3]string{"nat", "POSTROUTING", chainNat}, [3]string{"mangle", "FORWARD", chainMss})
+		jumps = append(jumps, [3]string{"mangle", "FORWARD", chainMss})
+	}
+	if len(natRules(spec, families[0])) > 0 {
+		jumps = append(jumps, [3]string{"nat", "POSTROUTING", chainNat})
+	}
+	if len(spec.Realms) > 0 {
+		jumps = append(jumps, [3]string{"filter", chainForward, chainAcl})
 	}
 	for _, j := range jumps {
 		first, err := c.firstRule(ctx, families[0], j[0], j[1])
@@ -746,6 +854,7 @@ func (c *Controller) Verify(ctx context.Context, spec domain.PolicySpec) error {
 func (c *Controller) cleanup(ctx context.Context) {
 	for _, f := range families {
 		c.removeChain(ctx, f, "filter", "FORWARD", chainForward)
+		c.removeChain(ctx, f, "filter", chainForward, chainAcl)
 		c.removeChain(ctx, f, "mangle", "PREROUTING", chainMark)
 		c.removeChain(ctx, f, "nat", "POSTROUTING", chainNat)
 		c.removeChain(ctx, f, "mangle", "FORWARD", chainMss)
@@ -774,6 +883,7 @@ func (c *Controller) cleanup(ctx context.Context) {
 			}
 		}
 	}
+	c.removeRealmSets(domain.PolicySpec{})
 	c.staticHash = [32]byte{}
 }
 

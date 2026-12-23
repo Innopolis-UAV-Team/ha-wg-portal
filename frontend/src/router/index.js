@@ -82,6 +82,11 @@ const router = createRouter({
       component: () => import('../views/RoutingView.vue')
     },
     {
+      path: '/realms',
+      name: 'realms',
+      component: () => import('../views/RealmsView.vue')
+    },
+    {
       path: '/key-generator',
       name: 'key-generator',
       // route level code-splitting
@@ -188,7 +193,8 @@ router.afterEach(async (to, from) => {
   const sec = securityStore()
   const csrfPages = ['/', '/login']
 
-  if (csrfPages.includes(to.path)) {
+  // the login starts a new session, also if it leads straight to another page
+  if (csrfPages.includes(to.path) || from.path === '/login') {
     await sec.LoadSecurityProperties() // make sure we have a valid csrf token
   }
 })

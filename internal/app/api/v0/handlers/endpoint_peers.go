@@ -20,6 +20,8 @@ type PeerService interface {
 	GetInterfaceAndPeers(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Interface, []domain.Peer, error)
 	// PreparePeer returns a new peer with default values for the given interface.
 	PreparePeer(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Peer, error)
+	// PrepareRealmPeer returns a new peer with an address of the given realm (empty: the main one).
+	PrepareRealmPeer(ctx context.Context, id domain.InterfaceIdentifier, realmId string) (*domain.Peer, error)
 	// GetPeer returns the peer with the given id.
 	GetPeer(ctx context.Context, id domain.PeerIdentifier) (*domain.Peer, error)
 	// CreatePeer creates a new peer.
@@ -167,6 +169,7 @@ func (e PeerEndpoint) handleSingleGet() http.HandlerFunc {
 // @Summary Prepare a new peer for the given interface.
 // @Produce json
 // @Param iface path string true "The interface identifier"
+// @Param realm query string false "The realm id, empty for the main realm (admins only; default: the current user's realm)"
 // @Success 200 {object} model.Peer
 // @Failure 400 {object} model.Error
 // @Failure 500 {object} model.Error
@@ -180,7 +183,14 @@ func (e PeerEndpoint) handlePrepareGet() http.HandlerFunc {
 			return
 		}
 
-		peer, err := e.peerService.PreparePeer(r.Context(), domain.InterfaceIdentifier(interfaceId))
+		var peer *domain.Peer
+		var err error
+		if query := r.URL.Query(); query.Has("realm") {
+			peer, err = e.peerService.PrepareRealmPeer(r.Context(), domain.InterfaceIdentifier(interfaceId),
+				query.Get("realm"))
+		} else {
+			peer, err = e.peerService.PreparePeer(r.Context(), domain.InterfaceIdentifier(interfaceId))
+		}
 		if err != nil {
 			respond.JSON(w, http.StatusInternalServerError,
 				model.Error{Code: http.StatusInternalServerError, Message: err.Error()})

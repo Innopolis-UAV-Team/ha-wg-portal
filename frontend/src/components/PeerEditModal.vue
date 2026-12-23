@@ -11,6 +11,8 @@ import isCidr from "is-cidr";
 import { isIP } from 'is-ip';
 import { freshPeer, freshInterface } from '@/helpers/models';
 import { profileStore } from "@/stores/profile";
+import { apiWrapper } from "@/helpers/fetch-wrapper";
+import { base64_url_encode } from "@/helpers/encoding";
 
 const { t } = useI18n()
 
@@ -78,8 +80,47 @@ const isDeleting = ref(false)
 
 // functions
 
+const realms = ref([]) // of the interface, only if it has more than the main one
+const realmId = ref(null) // null: the address was not taken from a realm here; "" is main
+
+async function loadRealms() {
+  realmId.value = null
+  realms.value = []
+  try {
+    const own = (await apiWrapper.get('/realms/all')).filter(r => r.InterfaceIdentifier === selectedInterface.value.Identifier)
+    realms.value = own.length > 1 ? own : []
+  } catch (e) { /* no admin: the server picks the realm */ }
+}
+
+// a new address from the realm, and the allowed IPs to reach it
+async function useRealm(id) {
+  try {
+    const p = await apiWrapper.get(`/peer/iface/${base64_url_encode(selectedInterface.value.Identifier)}/prepare?realm=${id}`)
+    formData.value.Addresses = p.Addresses
+    const allowed = formData.value.AllowedIPs
+    if (!selectedPeer.value) {
+      formData.value.AllowedIPs = p.AllowedIPs
+    } else if (!allowed.Value.includes('0.0.0.0/0')) { // keep an existing peer's own list, but let it reach its realm
+      const subnets = realms.value.find(r => r.Id === id).Subnets
+      allowed.Value = [...allowed.Value, ...subnets.filter(s => !allowed.Value.includes(s))]
+    }
+    realmId.value = id
+  } catch (e) {
+    notify({ title: "Failed to get an address of the realm", text: e.toString(), type: 'error' })
+  }
+}
+
+// a new peer follows its user into the user's realm
+watch(() => formData.value.UserIdentifier, (user) => {
+  if (selectedPeer.value || !realms.value.length) return
+  const id = realms.value.find(r => r.Users.includes(user))?.Id || ''
+  if (id !== (realmId.value || '')) useRealm(id)
+  else realmId.value = id
+})
+
 watch(() => props.visible, async (newValue, oldValue) => {
   if (oldValue === false && newValue === true) { // if modal is shown
+    await loadRealms()
     if (!selectedPeer.value) {
       await peers.PreparePeer(selectedInterface.value.Identifier)
 
@@ -358,6 +399,14 @@ async function del() {
           <label class="form-label mt-4">{{ $t('modals.peer-edit.endpoint.label') }}</label>
           <input type="text" class="form-control" :placeholder="$t('modals.peer-edit.endpoint.placeholder')"
             v-model="formData.Endpoint.Value">
+        </div>
+        <div class="form-group" v-if="realms.length">
+          <label class="form-label mt-4" for="peerRealm">{{ $t('modals.peer-edit.realm.label') }}</label>
+          <select id="peerRealm" class="form-select" :value="realmId ?? 'keep'" @change="useRealm($event.target.value)">
+            <option value="keep" disabled>{{ $t('modals.peer-edit.realm.placeholder') }}</option>
+            <option v-for="r in realms" :key="r.Id" :value="r.Id">{{ r.Id ? r.Name : 'main' }}</option>
+          </select>
+          <small class="form-text text-muted">{{ $t('modals.peer-edit.realm.description') }}</small>
         </div>
         <div class="form-group" v-if="selectedInterface.Mode !== 'client'">
           <label class="form-label mt-4">{{ $t('modals.peer-edit.ip.label') }}</label>

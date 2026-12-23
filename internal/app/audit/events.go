@@ -10,6 +10,7 @@ type AuthEvent struct {
 type InterfaceEvent struct {
 	Interface domain.Interface
 	Action    string
+	Detail    string // only for the action "realm"
 }
 
 type PeerEvent struct {

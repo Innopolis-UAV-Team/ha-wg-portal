@@ -31,6 +31,18 @@ func TestPeerLocations(t *testing.T) {
 		"localonly": "a"}, got)
 }
 
+func TestEnforcesRealms(t *testing.T) {
+	now, before := time.Now(), time.Now().Add(-time.Minute)
+	for _, c := range []struct {
+		heartbeat, enforced *time.Time
+		want                bool
+	}{{&now, &now, true}, {&now, &before, false}, {&now, nil, false}, {nil, nil, false}} {
+		if got := (HaNode{LastHeartbeat: c.heartbeat, RealmsEnforcedAt: c.enforced}).EnforcesRealms(); got != c.want {
+			t.Errorf("%v, %v: got %v", c.heartbeat, c.enforced, got)
+		}
+	}
+}
+
 func TestStatsLeader(t *testing.T) {
 	now := time.Now()
 	fresh, stale := now.Add(-5*time.Second), now.Add(-5*time.Minute)

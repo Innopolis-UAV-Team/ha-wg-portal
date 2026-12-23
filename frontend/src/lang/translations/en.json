@@ -623,6 +623,11 @@
         "label": "Endpoint Address",
         "placeholder": "The address of the remote endpoint"
       },
+      "realm": {
+        "label": "Address from realm",
+        "placeholder": "Keep the address below",
+        "description": "Replaces the address below with a free one of the realm. The device needs the new config."
+      },
       "ip": {
         "label": "IP Addresses",
         "placeholder": "IP Addresses (CIDR format)"

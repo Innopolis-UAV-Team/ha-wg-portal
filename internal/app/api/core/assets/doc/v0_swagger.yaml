@@ -139,6 +139,9 @@ definitions:
       Endpoint:
         description: set by the admin, "" = PublicIp:port
         type: string
+      EnforcesRealms:
+        description: the node runs a version that isolates realms
+        type: boolean
       LastHeartbeat:
         type: string
       LastProbeAt:
@@ -516,6 +519,44 @@ definitions:
           $ref: '#/definitions/model.PeerStatData'
         description: stats, map key = Peer identifier
         type: object
+    type: object
+  model.Realm:
+    properties:
+      Free:
+        description: addresses left before the realm gets another subnet
+        type: integer
+      Id:
+        description: 'empty: the main realm of the interface, its default peer networks'
+        type: string
+      InterfaceIdentifier:
+        type: string
+      Name:
+        type: string
+      Peers:
+        type: integer
+      Subnets:
+        items:
+          type: string
+        type: array
+      Users:
+        description: their new peers get an address of this realm
+        items:
+          type: string
+        type: array
+    type: object
+  model.RealmRequest:
+    properties:
+      InterfaceIdentifier:
+        type: string
+      Name:
+        type: string
+      Subnet:
+        description: 'empty: the next free one'
+        type: string
+      Users:
+        items:
+          type: string
+        type: array
     type: object
   model.RoutingActiveExitRequest:
     properties:
@@ -1769,6 +1810,10 @@ paths:
         name: iface
         required: true
         type: string
+      - description: 'The realm to take the address from, admins only (default: the realm of the current user)'
+        in: query
+        name: realm
+        type: string
       produces:
       - application/json
       responses:
@@ -1819,6 +1864,94 @@ paths:
       summary: Get peer stats for the given interface.
       tags:
       - Peer
+  /realms/all:
+    get:
+      operationId: realms_handleAllGet
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/model.Realm'
+            type: array
+      summary: Get the realms of all server interfaces, the main realm (empty Id) of each first.
+      tags:
+      - Realms
+  /realms/new:
+    post:
+      operationId: realms_handleSave
+      parameters:
+      - description: The realm
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/model.RealmRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.Realm'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.Error'
+      summary: Create a realm, or change the name and users of one.
+      tags:
+      - Realms
+  /realms/{id}:
+    delete:
+      operationId: realms_handleDelete
+      parameters:
+      - description: The realm id
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.Error'
+      summary: Delete a realm. Its peers join the main realm; refused if their subnet would be removed with it.
+      tags:
+      - Realms
+    put:
+      operationId: realms_handleSave
+      parameters:
+      - description: The realm id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: The realm
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/model.RealmRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.Realm'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.Error'
+      summary: Create a realm, or change the name and users of one.
+      tags:
+      - Realms
   /routing/clients:
     get:
       operationId: routing_handleClientsGet

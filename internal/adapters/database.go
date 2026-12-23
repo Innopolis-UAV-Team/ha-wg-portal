@@ -234,7 +234,8 @@ func (r *SqlRepo) migrate() error {
 	slog.Debug("running migration: ha", "result", r.db.AutoMigrate(&domain.HaNode{}, &domain.HaState{},
 		&domain.HaJoinToken{}, &domain.HaProbePeer{}, &domain.HaPeerSession{}))
 	slog.Debug("running migration: routing", "result", r.db.AutoMigrate(&domain.ExitCandidate{},
-		&domain.RoutingList{}, &domain.RoutingSettings{}, &domain.ClientState{}))
+		&domain.RoutingList{}, &domain.RoutingSettings{}, &domain.ClientState{}, &domain.Realm{},
+		&domain.RealmUser{}))
 
 	var existingSysStat SysStat
 	var err error
@@ -357,6 +358,7 @@ func (r *SqlRepo) GetInterface(ctx context.Context, id domain.InterfaceIdentifie
 	if err != nil {
 		return nil, err
 	}
+	in.SortAddresses()
 
 	return &in, nil
 }
@@ -404,6 +406,10 @@ func (r *SqlRepo) GetAllInterfaces(ctx context.Context) ([]domain.Interface, err
 	err := r.db.WithContext(ctx).Preload("Addresses").Find(&interfaces).Error
 	if err != nil {
 		return nil, err
+	}
+
+	for i := range interfaces {
+		interfaces[i].SortAddresses()
 	}
 
 	return interfaces, nil
@@ -540,7 +546,7 @@ func (r *SqlRepo) DeleteInterface(ctx context.Context, id domain.InterfaceIdenti
 			return err
 		}
 
-		for _, model := range []any{&domain.ExitCandidate{}, &domain.HaProbePeer{}} {
+		for _, model := range []any{&domain.ExitCandidate{}, &domain.HaProbePeer{}, &domain.Realm{}} {
 			if err := tx.Where("interface_identifier = ?", id).Delete(model).Error; err != nil {
 				return err
 			}

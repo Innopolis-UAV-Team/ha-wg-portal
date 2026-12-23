@@ -83,7 +83,21 @@ apply even without candidates and lists. Client isolation needs a second
 rule for clients on other nodes, because `WGP-FWD` accepts the mesh first: see *Client isolation* in
 [High availability](high-availability.md).
 
-When there are no candidates, no enabled lists and no other HA node, wg-portal removes all chains, sets, rules,
+**Realms.** The *Realms* page (admins) divides a server interface into isolated subnets. The chain `WGP-ACL`, which comes
+first in `WGP-FWD`, rejects new connections between a realm and every other VPN network, including the networks behind
+peers of other realms, on the same node and across the mesh. Peers of one realm reach each other, and every realm
+reaches the internet, the server itself and the tunnel addresses of the exits.
+
+- Peers belong to the realm whose subnet contains their address. All others are in the main realm, the interface's
+  default peer networks. To put existing peers into a realm, create it with their subnet: their configs stay valid.
+- New peers of a user get an address of the realm the user is assigned to. If you change the address of an existing
+  peer, its device must download the config again.
+- A full realm gets the next free subnet. Clients with a split tunnel only reach it after they download their config again.
+- Connections that are open when you create a realm stay open.
+- Realms are IPv4 only, and refused on interfaces with IPv6 addresses.
+- On an HA cluster, update every node first. The page lists the nodes that do not enforce realms yet.
+
+When there are no candidates, no enabled lists, no realms and no other HA node, wg-portal removes all chains, sets, rules,
 exit and mesh interfaces and routes.
 
 ## Setting up an exit host

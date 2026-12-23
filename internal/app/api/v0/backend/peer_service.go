@@ -16,6 +16,7 @@ type PeerServicePeerManager interface {
 	GetUserPeers(ctx context.Context, id domain.UserIdentifier) ([]domain.Peer, error)
 	GetInterfaceAndPeers(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Interface, []domain.Peer, error)
 	PreparePeer(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Peer, error)
+	PrepareRealmPeer(ctx context.Context, id domain.InterfaceIdentifier, realmId string) (*domain.Peer, error)
 	CreatePeer(ctx context.Context, peer *domain.Peer) (*domain.Peer, error)
 	UpdatePeer(ctx context.Context, peer *domain.Peer) (*domain.Peer, error)
 	DeletePeer(ctx context.Context, id domain.PeerIdentifier) error
@@ -71,6 +72,11 @@ func (p PeerService) GetInterfaceAndPeers(ctx context.Context, id domain.Interfa
 
 func (p PeerService) PreparePeer(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Peer, error) {
 	return p.peers.PreparePeer(ctx, id)
+}
+
+func (p PeerService) PrepareRealmPeer(ctx context.Context, id domain.InterfaceIdentifier, realmId string) (
+	*domain.Peer, error) {
+	return p.peers.PrepareRealmPeer(ctx, id, realmId)
 }
 
 func (p PeerService) GetPeer(ctx context.Context, id domain.PeerIdentifier) (*domain.Peer, error) {

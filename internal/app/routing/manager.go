@@ -44,6 +44,7 @@ type Repo interface {
 	GetClientStates(ctx context.Context) ([]domain.ClientState, error)
 	UpsertClientState(ctx context.Context, s *domain.ClientState, columns ...string) error
 	GetUser(ctx context.Context, id domain.UserIdentifier) (*domain.User, error)
+	GetRealms(ctx context.Context) ([]domain.Realm, error)
 	SaveAuditEntry(ctx context.Context, entry *domain.AuditEntry) error
 }
 
@@ -114,6 +115,7 @@ func NewManager(cfg *config.Config, bus EventBus, repo Repo, peers PeerUpdater, 
 	m.dns = newDnsForwarder(policy, &m.matcher)
 	m.download = newDownloadServer()
 	_ = bus.Subscribe(app.TopicPeerIdentifierUpdated, m.handlePeerIdentifierUpdated)
+	_ = bus.Subscribe(app.TopicRealmsChanged, m.Kick)
 	return m
 }
 
@@ -184,8 +186,8 @@ func (m *Manager) Apply(ctx context.Context) error {
 	m.resyncRoutesOnExitModeChange(ctx, exitModes)
 
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s|%+v|%v|%d|%s|%+v", m.listsKey, spec.Interfaces, spec.Mesh, spec.MeshIndex, spec.MeshKey,
-		spec.MeshLinks)
+	_, _ = fmt.Fprintf(h, "%s|%+v|%v|%d|%s|%+v|%+v|%v|%v", m.listsKey, spec.Interfaces, spec.Mesh, spec.MeshIndex,
+		spec.MeshKey, spec.MeshLinks, spec.Realms, spec.VpnNetworks, spec.Masquerade)
 	var fingerprint [32]byte
 	copy(fingerprint[:], h.Sum(nil))
 	verifyErr := errors.New("changed")
@@ -326,6 +328,10 @@ func (m *Manager) buildSpec(ctx context.Context) (
 		states[s.PeerIdentifier] = s.Exit
 		load[s.Exit]++
 	}
+	realms, err := m.repo.GetRealms(ctx)
+	if err != nil {
+		return domain.PolicySpec{}, nil, nil, fmt.Errorf("load realms: %w", err)
+	}
 	usable := m.policy.UsableExitSlots(ctx)
 	spec, meshIndexes, err := m.meshSpec(ctx)
 	if err != nil {
@@ -356,7 +362,8 @@ func (m *Manager) buildSpec(ctx context.Context) (
 		if err != nil {
 			return domain.PolicySpec{}, nil, nil, fmt.Errorf("load peers of %s: %w", iface.Identifier, err)
 		}
-		enabled = enabled || len(candidates) > 0
+		addRealms(&spec, &iface, peers, realms)
+		enabled = enabled || len(candidates) > 0 || len(spec.Realms)+len(spec.Masquerade) > 0
 		exitModes[iface.Identifier] = len(candidates) > 0
 		for _, p := range detectedExits(candidates, peers) {
 			if m.warnedDetected[p.Identifier] {
@@ -412,6 +419,40 @@ func (m *Manager) buildSpec(ctx context.Context) (
 	}
 	spec.Block, spec.Bypass = m.static[0], m.static[1]
 	return spec, dnsAddrs, exitModes, nil
+}
+
+// addRealms adds the realms of the interface, and its share of what they are isolated from.
+func addRealms(spec *domain.PolicySpec, iface *domain.Interface, peers []domain.Peer, realms []domain.Realm) {
+	v4 := func(cidrs []domain.Cidr) []netip.Prefix {
+		seen := map[netip.Prefix]bool{}
+		for _, c := range domain.StripDefaultRoutes(cidrs) {
+			if c.IsV4() {
+				seen[c.Prefix().Masked()] = true
+			}
+		}
+		return sortedKeys(seen, comparePrefix)
+	}
+
+	defaults, _ := domain.CidrsFromString(iface.PeerDefNetworkStr)
+	own := slices.Clone(defaults)
+	for _, r := range realms {
+		if r.InterfaceIdentifier != iface.Identifier {
+			continue
+		}
+		networks := r.Subnets()
+		own = append(own, networks...)
+		for _, p := range peers {
+			if slices.ContainsFunc(p.Interface.Addresses, r.Contains) {
+				networks = append(networks, iface.GetAllowedIPs([]domain.Peer{p})...)
+			}
+		}
+		spec.Realms = append(spec.Realms, domain.PolicyRealm{Id: r.Id, Networks: v4(networks)})
+	}
+	defaultsV4 := v4(defaults)
+	if ownV4 := v4(own); len(ownV4) > len(defaultsV4) || len(defaultsV4) > 1 {
+		spec.Masquerade = append(spec.Masquerade, ownV4...)
+	}
+	spec.VpnNetworks = append(spec.VpnNetworks, v4(slices.Concat(iface.Addresses, own, iface.GetAllowedIPs(peers)))...)
 }
 
 // region lists and settings api
