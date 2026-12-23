@@ -14,16 +14,19 @@ import (
 )
 
 type fakeStatsSink struct {
-	os    []string
-	links []clientapi.LinkStats
-	moves []clientapi.AutoMove
+	os, asn   []string
+	links     []clientapi.LinkStats
+	moves     []clientapi.AutoMove
+	reporters map[string]int
 }
 
-func (f *fakeStatsSink) ObserveClientLink(os string, l clientapi.LinkStats) {
-	f.os, f.links = append(f.os, os), append(f.links, l)
+func (f *fakeStatsSink) ObserveClientLink(os, asn string, l clientapi.LinkStats) {
+	f.os, f.asn, f.links = append(f.os, os), append(f.asn, asn), append(f.links, l)
 }
 
-func (f *fakeStatsSink) ObserveClientAutoMove(_ string, move clientapi.AutoMove) {
+func (f *fakeStatsSink) SetClientReporters(perAsn map[string]int) { f.reporters = perAsn }
+
+func (f *fakeStatsSink) ObserveClientAutoMove(_, _ string, move clientapi.AutoMove) {
 	f.moves = append(f.moves, move)
 }
 
@@ -31,33 +34,38 @@ func TestClientStats(t *testing.T) {
 	m, repo, _ := newTestManager(t)
 	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
 	require.NoError(t, repo.SaveHaNode(ctx, &domain.HaNode{NodeId: "node-a", PublicIp: "203.0.113.10"}))
+	for _, id := range []domain.PeerIdentifier{"p", "q"} {
+		require.NoError(t, repo.SavePeer(ctx, id, func(*domain.Peer) (*domain.Peer, error) {
+			return &domain.Peer{Identifier: id, InterfaceIdentifier: "wg0"}, nil
+		}))
+	}
 	now := time.Unix(1_000_000, 0)
 	m.now = func() time.Time { return now }
 	ok := clientapi.LinkStats{Jumper: "node-a", Transport: "awg", RttMs: []float64{12}, PingsSent: 6, PingsLost: 1}
 
-	m.ClientStats(ctx, "p", &clientapi.Stats{Links: []clientapi.LinkStats{ok}}) // no sink: ignored
+	m.ClientStats(ctx, "p", "203.0.113.1", &clientapi.Stats{Links: []clientapi.LinkStats{ok}}) // no sink: ignored
 
 	sink := &fakeStatsSink{}
 	m.SetStatsSink(sink)
-	m.ClientStats(ctx, "p", &clientapi.Stats{Os: "windows", Links: []clientapi.LinkStats{ok}})
+	m.ClientStats(ctx, "p", "203.0.113.1", &clientapi.Stats{Os: "windows", Links: []clientapi.LinkStats{ok}})
 	assert.Equal(t, []clientapi.LinkStats{ok}, sink.links)
 	assert.Equal(t, []string{"windows"}, sink.os)
 
-	m.ClientStats(ctx, "p", &clientapi.Stats{Links: []clientapi.LinkStats{ok}})
+	m.ClientStats(ctx, "p", "203.0.113.1", &clientapi.Stats{Links: []clientapi.LinkStats{ok}})
 	assert.Len(t, sink.links, 1, "a second report at once is dropped")
-	m.ClientStats(ctx, "q", &clientapi.Stats{Links: []clientapi.LinkStats{ok}})
+	m.ClientStats(ctx, "q", "203.0.113.1", &clientapi.Stats{Links: []clientapi.LinkStats{ok}})
 	assert.Len(t, sink.links, 2, "the limit is per peer")
 	assert.Equal(t, "other", sink.os[1])
 
 	for _, bad := range []clientapi.LinkStats{{Jumper: "evil", Transport: "awg"}, {Jumper: "node-a", Transport: "auto"}} {
 		now = now.Add(statsInterval)
-		m.ClientStats(ctx, "p", &clientapi.Stats{Links: []clientapi.LinkStats{ok, bad}})
+		m.ClientStats(ctx, "p", "203.0.113.1", &clientapi.Stats{Links: []clientapi.LinkStats{ok, bad}})
 		assert.Len(t, sink.links, 2, bad)
 	}
 
 	now = now.Add(statsInterval)
 	*sink = fakeStatsSink{}
-	m.ClientStats(ctx, "p", &clientapi.Stats{
+	m.ClientStats(ctx, "p", "203.0.113.1", &clientapi.Stats{
 		Links: slices.Repeat([]clientapi.LinkStats{{Jumper: "node-a", Transport: "plain",
 			RttMs: slices.Repeat([]float64{-1, 1e9}, 50), ControlMs: 1e9, PingsSent: -5, PingsLost: 7, Connects: 1e6,
 			PeakRxBps: 1e30, PeakTxBps: -1,

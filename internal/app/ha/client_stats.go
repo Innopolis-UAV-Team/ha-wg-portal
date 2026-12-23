@@ -18,10 +18,11 @@ const (
 
 var statsTransports = []string{clientapi.TransportPlain, clientapi.TransportAwg, clientapi.TransportTls}
 
-// ClientStats passes the quality figures of a poll on to the metrics, without the peer. Any admitted peer can send
+// ClientStats passes the quality figures of a poll on to the metrics, without the peer and its address. Any admitted peer can send
 // anything, so names must be known ones, and lists and values are cut to what a real client sends in one window. A bad
 // report is dropped and never fails the poll.
-func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, s *clientapi.Stats) {
+func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, clientIp string,
+	s *clientapi.Stats) {
 	if m.stats == nil || !m.statsAllowed(id) {
 		return
 	}
@@ -43,16 +44,22 @@ func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, s *
 			return
 		}
 	}
+	peer, err := m.repo.GetPeer(ctx, id)
+	if err != nil {
+		slog.Warn("client stats: cannot load the peer", "error", err)
+		return
+	}
+	asn := m.clientNetwork(peer, clientIp)
 	os := s.Os
 	if os != "windows" && os != "linux" {
 		os = "other"
 	}
 	for _, l := range s.Links[:min(len(s.Links), maxLinks)] {
-		m.stats.ObserveClientLink(os, clampLink(l))
+		m.stats.ObserveClientLink(os, asn, clampLink(l))
 	}
 	for _, move := range s.AutoMoves[:min(len(s.AutoMoves), maxSamples)] {
 		if slices.Contains(statsTransports, move.From) && slices.Contains(statsTransports, move.To) {
-			m.stats.ObserveClientAutoMove(os, move)
+			m.stats.ObserveClientAutoMove(os, asn, move)
 		}
 	}
 }

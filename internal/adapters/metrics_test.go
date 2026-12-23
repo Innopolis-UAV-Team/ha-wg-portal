@@ -83,10 +83,13 @@ func TestDeletePeerMetricsLeavesRetainedPeerSeries(t *testing.T) {
 func TestClientMetrics(t *testing.T) {
 	cfg := &config.Config{}
 	m := NewMetricsServer(cfg)
-	m.ObserveClientLink("linux", clientapi.LinkStats{Jumper: "alfa", Transport: "awg", RttMs: []float64{20, 30},
+	m.ObserveClientLink("linux", "unknown", clientapi.LinkStats{Jumper: "alfa", Transport: "awg", RttMs: []float64{20, 30},
 		PingsSent: 3, PingsLost: 1, ControlFailed: true, PeakRxBps: 5e6,
 		Sessions: []clientapi.SessionStats{{Seconds: 60, Bytes: 1e6, Reason: clientapi.SessionPing}}})
-	m.ObserveClientAutoMove("linux", clientapi.AutoMove{From: "plain", To: "awg"})
+	m.ObserveClientAutoMove("linux", "unknown", clientapi.AutoMove{From: "plain", To: "awg"})
+
+	m.SetClientReporters(map[string]int{"gone": 1})
+	m.SetClientReporters(map[string]int{"other": 2})
 
 	rec := httptest.NewRecorder()
 	m.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
@@ -98,6 +101,7 @@ func TestClientMetrics(t *testing.T) {
 		"wgportal_client_control_failed_total" + labels + " 1",
 		"wgportal_client_peak_rx_bps_count" + labels + " 1",
 		`wgportal_client_sessions_ended_total{asn="unknown",jumper="alfa",os="linux",reason="ping",transport="awg"} 1`,
+		`wgportal_client_reporters{asn="other"} 2`,
 		`wgportal_client_auto_moves_total{asn="unknown",from="plain",os="linux",to="awg"} 1`,
 	} {
 		if !strings.Contains(rec.Body.String(), want+"\n") {

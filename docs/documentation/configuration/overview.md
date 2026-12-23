@@ -64,6 +64,8 @@ statistics:
   collect_peer_data: true
   collect_audit_data: true
   listening_address: :8787
+  asn_database: ""
+  own_hosts: []
 
 mail:
   host: 127.0.0.1
@@ -512,6 +514,16 @@ Controls how WireGuard Portal collects and reports usage statistics, including p
 - **Default:** `:8787`
 - **Environment Variable:** `WG_PORTAL_STATISTICS_LISTENING_ADDRESS`
 - **Description:** Address and port for the integrated Prometheus metric server (e.g., `:8787` or `127.0.0.1:8787`). If it is empty, there is no metric server.
+
+### `asn_database`
+- **Default:** *(empty)*
+- **Environment Variable:** `WG_PORTAL_STATISTICS_ASN_DATABASE`
+- **Description:** Path of the unpacked `ip2asn-combined.tsv` from [iptoasn.com](https://iptoasn.com/). With it, the quality statistics that clients share name the network (ASN) they came from, once at least 5 users reported from it; smaller networks count as `other`. A replaced file is loaded within an hour; replace it by a rename (`mv`), so it is never read half-written. It takes about 50 MB of memory. Used by the coordinator (or a standalone server).
+
+### `own_hosts`
+- **Default:** *(empty)*
+- **Environment Variable:** `WG_PORTAL_STATISTICS_OWN_HOSTS` (comma-separated)
+- **Description:** Peer identifiers (public keys) of your own machines. Their network is named without waiting for 5 users. Do not list users' devices: it would name their network against what the client told them.
 
 ---
 

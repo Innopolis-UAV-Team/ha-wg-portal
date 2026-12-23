@@ -27,6 +27,10 @@ aggregates labelled `jumper`, `transport`, `os` and `asn`, never a peer, a user 
 | `wgportal_client_control_failed_total` | counter | Failed TCP connects to the node. |
 | `wgportal_client_sessions_ended_total` | counter | By `reason`: `ping` = died, `switch` = left while working. |
 | `wgportal_client_auto_moves_total` | counter | The automatic transport choice moved on, `from` and `to`. |
+| `wgportal_client_reporters` | gauge | Users (and own hosts) per `asn` in the last 24 h. |
+
+`asn` is `unknown` until you set [`asn_database`](../configuration/overview.md#asn_database), and `other` for networks with
+fewer than 5 users.
 
 Import [`client-quality-dashboard.json`](../../assets/client-quality-dashboard.json) into Grafana to see them.
 

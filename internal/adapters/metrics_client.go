@@ -13,12 +13,10 @@ type clientMetrics struct {
 	rtt, controlRtt, sessionSeconds, sessionBytes, peakRx, peakTx *prometheus.HistogramVec
 	pingsSent, pingsLost, controlFailed, connects, connectsFailed *prometheus.CounterVec
 	sessionsEnded, autoMoves                                      *prometheus.CounterVec
+	reporters                                                     *prometheus.GaugeVec
 }
 
 var clientLabels = []string{"jumper", "transport", "os", "asn"}
-
-// asnUnknown is the asn label until the coordinator looks networks up (phase 2 of docs/design/telemetry.md).
-const asnUnknown = "unknown"
 
 func newClientMetrics(reg prometheus.Registerer) clientMetrics {
 	f := promauto.With(reg)
@@ -47,12 +45,14 @@ func newClientMetrics(reg prometheus.Registerer) clientMetrics {
 		sessionsEnded: counter("sessions_ended", "Ended sessions: ping = died, switch = left while working.",
 			append([]string{"reason"}, clientLabels...)...),
 		autoMoves: counter("auto_moves", "The auto strategy gave up a transport.", "from", "to", "os", "asn"),
+		reporters: f.NewGaugeVec(prometheus.GaugeOpts{Name: "wgportal_client_reporters",
+			Help: "Users, and own hosts, that reported from the network in the last 24 h."}, []string{"asn"}),
 	}
 }
 
 // ObserveClientLink adds one window of one client. The caller has checked the values.
-func (m *MetricsServer) ObserveClientLink(os string, s clientapi.LinkStats) {
-	c, l := m.client, []string{s.Jumper, s.Transport, os, asnUnknown}
+func (m *MetricsServer) ObserveClientLink(os, asn string, s clientapi.LinkStats) {
+	c, l := m.client, []string{s.Jumper, s.Transport, os, asn}
 	for _, ms := range s.RttMs {
 		c.rtt.WithLabelValues(l...).Observe(ms / 1000)
 	}
@@ -80,6 +80,14 @@ func (m *MetricsServer) ObserveClientLink(os string, s clientapi.LinkStats) {
 	}
 }
 
-func (m *MetricsServer) ObserveClientAutoMove(os string, move clientapi.AutoMove) {
-	m.client.autoMoves.WithLabelValues(move.From, move.To, os, asnUnknown).Inc()
+func (m *MetricsServer) ObserveClientAutoMove(os, asn string, move clientapi.AutoMove) {
+	m.client.autoMoves.WithLabelValues(move.From, move.To, os, asn).Inc()
+}
+
+// SetClientReporters replaces the number of reporters of every network.
+func (m *MetricsServer) SetClientReporters(perAsn map[string]int) {
+	m.client.reporters.Reset()
+	for asn, n := range perAsn {
+		m.client.reporters.WithLabelValues(asn).Set(float64(n))
+	}
 }

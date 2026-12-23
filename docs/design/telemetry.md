@@ -1,6 +1,6 @@
 # Telemetry: how well the VPN works, and how hard the network fights it
 
-Status: designed and phase 1 implemented 2026-12-23 (see Phases). It builds on
+Status: see Phases. It builds on
 `docs/design/jumpers.md` (the poll, the health loop) and `docs/design/transports.md` (`plain`, `awg`, `tls`, `auto`). Keep this file updated when the implementation diverges.
 
 ## Why
@@ -104,26 +104,27 @@ No single "interference index": it would hide which part moved. The dashboard sh
   - at most 10 links and 20 samples per list, values clamped (RTT 0-10 000 ms, session 0-7 days, rates 0-10 Gbit/s);
   - `Jumper` must be a known node id and `Transport` a known kind, else the report is dropped;
   - `Os` is mapped to `windows`, `linux` or `other`.
-- Metrics, labels `jumper, transport, os, asn` (no peer, user or IP; `asn` is `unknown` until phase 2):
+- Metrics, labels `jumper, transport, os, asn` (no peer, user or IP):
   - histograms `wgportal_client_rtt_seconds`, `_control_rtt_seconds`, `_session_seconds`, `_session_bytes`,
     `_peak_rx_bps`, `_peak_tx_bps`, with fixed exponential buckets: changing them breaks the graphs;
   - counters `_pings_sent_total`, `_pings_lost_total`, `_connects_total`, `_connects_failed_total`,
     `_control_failed_total`, `_sessions_ended_total{reason}`, `_auto_moves_total{from,to}` (no jumper or transport);
-  - phase 2: gauge `wgportal_client_reporters` per `asn` label (distinct peers in the last 24 h), to judge how much a
-    series means. It uses the label after the threshold, so small networks count under `other` here too.
+  - gauge `wgportal_client_reporters` per `asn` label (distinct users in the last 24 h), to judge how much a series
+    means. It uses the label after the threshold, so small networks count under `other` here too.
 
 ### ASN
 - The coordinator sees the client's own network because the poll never goes through the VPN.
   `request.ClientIp(r, trusted proxies)` gives the IP, a lookup gives the ASN, and the IP is dropped right there.
   The statistics never log or store it. (`web.request_logging` and a reverse proxy can log every request's IP.)
-- Database: iptoasn.com `ip2asn-combined.tsv` (public domain, about 25 MB), loaded at startup and looked up with a
-  binary search from the standard library. No new dependency. The admin points to the file in config and refreshes it
-  with a cron job. Without the file, `asn` is `unknown`.
-- **k-anonymity:** the label is `AS<n> <short name>` only after at least 5 distinct peers reported from that ASN in the
-  last 24 h. Until then it is `other`. With few users, ASN + OS + jumper could otherwise point to one person. Counting
-  them keeps peer -> ASN in memory for 24 h, never on disk.
-- **Our own hosts skip the threshold:** an admin-set list of peers (config) whose ASN is named at once. With few
-  managed clients nothing else would have a name.
+- Database: iptoasn.com `ip2asn-combined.tsv` (public domain, 55 MB, 719k ranges), looked up with a binary search
+  (`internal/app/ha/client_asn.go`). The admin points `statistics.asn_database` to it and refreshes it with a cron job; the
+  coordinator looks for a new file every hour. Without the file, `asn` is `unknown`.
+- **k-anonymity:** the label is `AS<n> <short name>` only after at least 5 distinct **users** reported from that ASN in the
+  last 24 h, until then it is `other`. Users, not peers: five devices of one person are no crowd. All peers without a user
+  count as one user together, as they may be one person: link peers to users to get names. With few users, ASN + OS +
+  jumper could otherwise point to one person. Counting keeps user -> ASN in memory for 24 h, never on disk.
+- **Our own hosts skip the threshold:** `statistics.own_hosts` lists their peers; their figures are named at once and they
+  do not count towards the 5. With few managed clients nothing else would have a name.
 
 ## Client side
 - Config line `# wgp-stats = on`, off by default. InnoAccess for Windows: "Quality statistics" in the tunnel's view, and
@@ -148,6 +149,6 @@ No single "interference index": it would hide which part moved. The dashboard sh
 ## Phases
 1. **Done 2026-12-23:** Tier 1 in `pkg/wgpclient`, `clientapi.Stats`, the server's checks and metrics, the setting in both
    clients, the Grafana dashboard `docs/assets/client-quality-dashboard.json`.
-2. ASN lookup, the k-anonymity threshold and the list of our own hosts.
+2. **Done 2026-12-23:** ASN lookup, the k-anonymity threshold and the list of our own hosts.
 3. Tier 2 probes on our own hosts, with the probe peer and the download.
 4. Tier 3 speed test.

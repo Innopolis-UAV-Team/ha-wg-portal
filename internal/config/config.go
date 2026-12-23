@@ -68,6 +68,11 @@ type Config struct {
 		CollectPeerData        bool          `yaml:"collect_peer_data"`
 		CollectAuditData       bool          `yaml:"collect_audit_data"`
 		ListeningAddress       string        `yaml:"listening_address"`
+		// AsnDatabase is the path of iptoasn.com's ip2asn-combined.tsv. The client statistics name the clients'
+		// networks with it, see docs/design/telemetry.md. Empty: unknown.
+		AsnDatabase string `yaml:"asn_database"`
+		// OwnHosts are the peer identifiers of our own machines: their network is named without waiting for 5 users.
+		OwnHosts []string `yaml:"own_hosts"`
 	} `yaml:"statistics"`
 
 	Mail MailConfig `yaml:"mail"`
@@ -211,6 +216,8 @@ func defaultConfig() *Config {
 	cfg.Statistics.CollectPeerData = getEnvBool("WG_PORTAL_STATISTICS_COLLECT_PEER_DATA", true)
 	cfg.Statistics.CollectAuditData = getEnvBool("WG_PORTAL_STATISTICS_COLLECT_AUDIT_DATA", true)
 	cfg.Statistics.ListeningAddress = getEnvStr("WG_PORTAL_STATISTICS_LISTENING_ADDRESS", ":8787")
+	cfg.Statistics.AsnDatabase = getEnvStr("WG_PORTAL_STATISTICS_ASN_DATABASE", "")
+	cfg.Statistics.OwnHosts = getEnvStrSlice("WG_PORTAL_STATISTICS_OWN_HOSTS", nil)
 
 	cfg.Mail = MailConfig{
 		Host:           getEnvStr("WG_PORTAL_MAIL_HOST", "127.0.0.1"),

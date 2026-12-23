@@ -24,7 +24,7 @@ type ClientService interface {
 	ClientKey(ctx context.Context, id domain.PeerIdentifier) ([]byte, error)
 	ClientPoll(ctx context.Context, id domain.PeerIdentifier, version, clientIp string) (*clientapi.PollResponse,
 		error)
-	ClientStats(ctx context.Context, id domain.PeerIdentifier, s *clientapi.Stats)
+	ClientStats(ctx context.Context, id domain.PeerIdentifier, clientIp string, s *clientapi.Stats)
 	ClientSetExit(ctx context.Context, id domain.PeerIdentifier, exit string) (*clientapi.PollResponse, error)
 	ClientSetJumper(ctx context.Context, id domain.PeerIdentifier, jumper string) (*clientapi.PollResponse, error)
 	ClientDnsQuery(ctx context.Context, clientIp string, query []byte) ([]byte, error)
@@ -142,9 +142,10 @@ func (e ClientEndpoint) handlePollPost(ctx context.Context, peer domain.PeerIden
 	if err := decodeClientBody(body, &req); err != nil {
 		return nil, err
 	}
-	resp, err := e.clients.ClientPoll(ctx, peer, req.Version, request.ClientIp(r, e.cfg.Web.TrustedProxies...))
+	clientIp := request.ClientIp(r, e.cfg.Web.TrustedProxies...)
+	resp, err := e.clients.ClientPoll(ctx, peer, req.Version, clientIp)
 	if err == nil && req.Stats != nil {
-		e.clients.ClientStats(ctx, peer, req.Stats)
+		e.clients.ClientStats(ctx, peer, clientIp, req.Stats)
 	}
 	return resp, err
 }

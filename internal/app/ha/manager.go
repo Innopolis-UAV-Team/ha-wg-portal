@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -68,8 +69,9 @@ const probePeerName = "ha-probe (used by the HA orchestrator, do not delete)"
 
 // StatsSink takes the checked quality figures of the clients. It gets no peer, user or IP.
 type StatsSink interface {
-	ObserveClientLink(os string, l clientapi.LinkStats)
-	ObserveClientAutoMove(os string, move clientapi.AutoMove)
+	ObserveClientLink(os, asn string, l clientapi.LinkStats)
+	ObserveClientAutoMove(os, asn string, move clientapi.AutoMove)
+	SetClientReporters(perAsn map[string]int)
 }
 
 type Manager struct {
@@ -90,6 +92,10 @@ type Manager struct {
 	stats       StatsSink // nil: the clients' figures are ignored
 	statsMu     sync.Mutex
 	lastStatsAt map[domain.PeerIdentifier]time.Time
+	reporters   map[uint32]map[reporter]time.Time // AS number -> who reported from it, and when last
+
+	asnTable   atomic.Pointer[asnTable]
+	asnModTime time.Time // of the loaded statistics.asn_database, refreshAsnTable only
 }
 
 func NewManager(cfg *config.Config, repo Repo, peers PeerCreator) *Manager {
@@ -108,6 +114,9 @@ func (m *Manager) StartBackgroundJobs(ctx context.Context) {
 	if !m.cfg.Ha.IsNode() { // the coordinator, or a standalone server (a cluster of one jumper)
 		if err := m.ensureCoordinatorKey(ctx); err != nil {
 			slog.Error("ha: failed to create the coordinator key", "error", err)
+		}
+		if m.stats != nil && m.cfg.Statistics.AsnDatabase != "" {
+			go m.every(ctx, time.Hour, m.refreshAsnTable)
 		}
 	}
 	switch m.cfg.Ha.Role {

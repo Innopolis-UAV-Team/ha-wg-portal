@@ -43,7 +43,8 @@ func (s *stubClientService) ClientPoll(_ context.Context, _ domain.PeerIdentifie
 	return &clientapi.PollResponse{Mode: clientapi.ModeClient, AssignedExit: version}, nil
 }
 
-func (s *stubClientService) ClientStats(_ context.Context, _ domain.PeerIdentifier, stats *clientapi.Stats) {
+func (s *stubClientService) ClientStats(_ context.Context, _ domain.PeerIdentifier, _ string,
+	stats *clientapi.Stats) {
 	s.stats = stats
 }
 
