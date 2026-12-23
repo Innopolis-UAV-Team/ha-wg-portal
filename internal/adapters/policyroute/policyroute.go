@@ -22,6 +22,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"github.com/h44z/wg-portal/internal/awg"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
 )
@@ -70,10 +71,12 @@ type Controller struct {
 
 	mu         sync.Mutex
 	staticHash [32]byte // static set content applied by this process
+	// translators of the disguised mesh links. They live in this process, so those links pause while it restarts.
+	meshAwg map[meshAwgLink]*awg.Client
 }
 
 func NewController(cfg *config.Config) *Controller {
-	return &Controller{cfg: cfg}
+	return &Controller{cfg: cfg, meshAwg: map[meshAwgLink]*awg.Client{}}
 }
 
 // region apply

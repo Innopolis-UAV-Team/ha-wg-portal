@@ -189,6 +189,16 @@ the remote `/32`s.
   - listen port 51700 + j;
   - one peer: j's mesh key, endpoint `j.PublicIp:51700 + i`, allowed IPs `0.0.0.0/0` and `::/0`, keepalive 25 s;
   - no addresses. Routes use `dev`, and the overlay table decides.
+- **Disguise (2026-12-23):** providers drop WireGuard between two jumpers too, so a link between two jumpers that
+  support it is AmneziaWG on the wire. `internal/awg` translates at both ends (`awg.DialMesh`), as for clients.
+  - The profile comes from the X25519 secret of the two mesh keys (`awg.MeshProfile`): nothing to configure or store,
+    and each link looks different.
+  - The translator takes over port 51700 + j, so the published ports stay; `wgm<j>` moves to 51600 + j, reached only
+    by its translator on 127.0.0.1.
+  - `HaNode.DisguisesMesh()` says whether j supports it (it came with realms and uses the same mark). Otherwise the
+    link stays plain, so nodes can be updated and rolled back one at a time.
+  - shortcut: a userspace translator, about 300 instead of 1500 Mbit/s in the lab. Batch its system calls
+    (`recvmmsg`/`sendmmsg`) if client↔client traffic between jumpers needs more.
 - Full mesh, no multi-hop: if the A↔B link itself is blocked, client↔client traffic between clients on A and B fails.
   shortcut: add a routing daemon (Babel) when partial mesh links become real.
 - The mesh carries client↔client traffic only. Internet traffic never crosses it, because every exit connects to every

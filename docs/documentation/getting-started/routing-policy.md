@@ -240,7 +240,7 @@ ip rule                                  # prefs 5100, 5200, 5210, 5215, 5220
 ip route show table $((0x57000000))      # overlay
 ip route show table $((0x57000000 + $(cat /sys/class/net/wgx1/ifindex)))
 wg show wgx1                             # the exit's handshake decides whether it is usable
-wg show wgm2                             # HA: the mesh link to the node with mesh index 2
+wg show wgm2                             # HA: the mesh link to the node with mesh index 2 (endpoint 127.0.0.1: disguised)
 ipset list -t                            # wgp-block4, wgp-block-dns4, wgp-bypass4, ... and their sizes
 iptables -S WGP-FWD
 iptables -t mangle -S WGP-MARK           # and the ip6tables equivalents

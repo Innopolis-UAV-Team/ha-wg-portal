@@ -32,7 +32,7 @@ func (m *Manager) meshSpec(ctx context.Context) (domain.PolicySpec, map[string]i
 			spec.MeshIndex = *n.MeshIndex
 		case n.MeshPublicKey != "" && n.PublicIp != "":
 			spec.MeshLinks = append(spec.MeshLinks, domain.PolicyMeshLink{Index: *n.MeshIndex,
-				PublicKey: n.MeshPublicKey, Ip: n.PublicIp})
+				PublicKey: n.MeshPublicKey, Ip: n.PublicIp, Awg: n.DisguisesMesh()})
 		}
 	}
 	spec.Mesh = len(indexes) > 1

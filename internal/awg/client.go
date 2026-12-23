@@ -12,17 +12,29 @@ import (
 // BufferSize holds any datagram of a tunnel that passed CheckMtu; a longer one is cut and dropped as garbage.
 const BufferSize = 2048
 
-// Client is the client's translator: the stock WireGuard tunnel sends to Addr, the jumper gets AmneziaWG.
+// Client is the client's translator: the stock WireGuard tunnel sends to Addr, the jumper gets AmneziaWG. A mesh link
+// between two jumpers has one at each end.
 type Client struct {
 	profile *Profile
 	jumper  netip.AddrPort
+	anyFrom bool                           // accept the jumper's packets from any address
 	local   *net.UDPConn                   // the tunnel's endpoint, on 127.0.0.1
 	remote  *net.UDPConn                   // to the jumper; not connected, so it follows the host to another network
 	tunnel  atomic.Pointer[netip.AddrPort] // where the tunnel sends from
 }
 
 // Dial starts a translator to the jumper's AmneziaWG port.
-func Dial(p *Profile, jumper netip.AddrPort) (*Client, error) {
+func Dial(p *Profile, jumper netip.AddrPort) (*Client, error) { return dial(p, jumper, 0, nil) }
+
+// DialMesh starts one end of a mesh link: the other jumper sends to port, and the tunnel is at tunnel, so that packets
+// reach it before it has sent any. NAT may change the other jumper's address, so that is not checked: without the
+// link's profile no packet gets through, and WireGuard authenticates them anyway.
+// shortcut: one system call per packet, about 300 Mbit/s in the lab; batch them if traffic between jumpers needs more.
+func DialMesh(p *Profile, jumper netip.AddrPort, port int, tunnel netip.AddrPort) (*Client, error) {
+	return dial(p, jumper, port, &tunnel)
+}
+
+func dial(p *Profile, jumper netip.AddrPort, port int, tunnel *netip.AddrPort) (*Client, error) {
 	local, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return nil, err
@@ -31,12 +43,13 @@ func Dial(p *Profile, jumper netip.AddrPort) (*Client, error) {
 	if jumper.Addr().Is6() {
 		network = "udp6"
 	}
-	remote, err := net.ListenUDP(network, nil)
+	remote, err := net.ListenUDP(network, &net.UDPAddr{Port: port})
 	if err != nil {
 		local.Close()
 		return nil, err
 	}
-	c := &Client{profile: p, jumper: jumper, local: local, remote: remote}
+	c := &Client{profile: p, jumper: jumper, anyFrom: port != 0, local: local, remote: remote}
+	c.tunnel.Store(tunnel)
 	go c.send()
 	go c.receive()
 	return c, nil
@@ -70,7 +83,7 @@ func (c *Client) receive() {
 	buf := make([]byte, BufferSize)
 	ReadLoop(c.remote, buf, func(n int, from netip.AddrPort) {
 		tunnel := c.tunnel.Load()
-		if from != c.jumper || tunnel == nil {
+		if from != c.jumper && !c.anyFrom || tunnel == nil {
 			return
 		}
 		if msg, t := c.profile.Decode(buf[:n]); t != 0 {

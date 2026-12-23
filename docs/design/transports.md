@@ -108,6 +108,7 @@ protection:
 - Unmasked and stripped of its padding, every message is then **byte-for-byte stock WireGuard**. The MACs are
   computed over the plain message, so nothing has to be re-signed, cookies pass through untouched, and no key but the
   profile's is involved.
+- The mesh between jumpers uses the same translation with a derived profile: `jumpers.md`, "Mesh".
 - It is also what works today: Amnezia made v3 "in response to widespread blocking in Russia in June and July 2026";
   an older profile may already be detected there.
 - Rejected options: `H` values other than 1–4, `RandomTrailers`, `ContentPaddingAddition`, timer options, and for now

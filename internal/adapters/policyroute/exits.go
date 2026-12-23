@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"time"
 
@@ -44,12 +45,12 @@ func (c *Controller) applyExitLinks(spec domain.PolicySpec, links map[string]net
 			}
 		}
 	}
-	return exitLinks, deleteLinks(exitLinkPrefix, domain.ExitPortBase, exitLinks)
+	return exitLinks, deleteLinks(exitLinkPrefix, exitLinks, domain.ExitPortBase)
 }
 
-// deleteLinks deletes our WireGuard interfaces prefix<n> that are not in keep: ours listen on portBase+n. Another
+// deleteLinks deletes our WireGuard interfaces prefix<n> that are not in keep: ours listen on a portBase+n. Another
 // interface with such a name, e.g. the admin's own, is left alone.
-func deleteLinks(prefix string, portBase int, keep map[int]netlink.Link) error {
+func deleteLinks(prefix string, keep map[int]netlink.Link, portBases ...int) error {
 	all, err := netlink.LinkList()
 	if err != nil {
 		return fmt.Errorf("ip link list: %w", err)
@@ -75,9 +76,9 @@ func deleteLinks(prefix string, portBase int, keep map[int]netlink.Link) error {
 		if err != nil {
 			return fmt.Errorf("wg show %s: %w", name, err)
 		}
-		if dev.ListenPort != portBase+n {
+		if !slices.Contains(portBases, dev.ListenPort-n) {
 			slog.Warn("policyroute: not removing a WireGuard interface with a reserved name, it is not ours",
-				"interface", name, "listen_port", dev.ListenPort, "ours_listen_on", portBase+n)
+				"interface", name, "listen_port", dev.ListenPort)
 			continue
 		}
 		if err := netlink.LinkDel(l); err != nil {
