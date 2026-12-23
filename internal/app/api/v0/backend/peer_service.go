@@ -19,6 +19,7 @@ type PeerServicePeerManager interface {
 	CreatePeer(ctx context.Context, peer *domain.Peer) (*domain.Peer, error)
 	UpdatePeer(ctx context.Context, peer *domain.Peer) (*domain.Peer, error)
 	DeletePeer(ctx context.Context, id domain.PeerIdentifier) error
+	TransferPeers(ctx context.Context, userId domain.UserIdentifier, ids ...domain.PeerIdentifier) error
 	CreateMultiplePeers(
 		ctx context.Context,
 		interfaceId domain.InterfaceIdentifier,
@@ -132,6 +133,14 @@ func (p PeerService) BulkDelete(ctx context.Context, ids []domain.PeerIdentifier
 	}
 
 	return nil
+}
+
+func (p PeerService) BulkTransfer(
+	ctx context.Context,
+	ids []domain.PeerIdentifier,
+	userId domain.UserIdentifier,
+) error {
+	return p.peers.TransferPeers(ctx, userId, ids...)
 }
 
 func (p PeerService) BulkUpdate(ctx context.Context, ids []domain.PeerIdentifier, updateFn func(*domain.Peer)) error {

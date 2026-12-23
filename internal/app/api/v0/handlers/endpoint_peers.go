@@ -46,6 +46,8 @@ type PeerService interface {
 	BulkDelete(context.Context, []domain.PeerIdentifier) error
 	// BulkUpdate modifies multiple peers.
 	BulkUpdate(context.Context, []domain.PeerIdentifier, func(*domain.Peer)) error
+	// BulkTransfer makes the given user the owner of multiple peers.
+	BulkTransfer(context.Context, []domain.PeerIdentifier, domain.UserIdentifier) error
 }
 
 type PeerEndpoint struct {
@@ -93,6 +95,7 @@ func (e PeerEndpoint) RegisterRoutes(g *routegroup.Bundle) {
 	apiGroup.HandleFunc("POST /bulk-delete", e.handleBulkDelete())
 	apiGroup.HandleFunc("POST /bulk-enable", e.handleBulkEnable())
 	apiGroup.HandleFunc("POST /bulk-disable", e.handleBulkDisable())
+	apiGroup.With(e.authenticator.LoggedIn(ScopeAdmin)).HandleFunc("POST /bulk-transfer", e.handleBulkTransfer())
 }
 
 // handleAllGet returns a gorm Handler function.
@@ -635,6 +638,46 @@ func (e PeerEndpoint) handleBulkDisable() http.HandlerFunc {
 			p.Disabled = &now
 			p.DisabledReason = domain.DisabledReasonAdmin
 		})
+		if err != nil {
+			respond.JSON(w, http.StatusInternalServerError,
+				model.Error{Code: http.StatusInternalServerError, Message: err.Error()})
+			return
+		}
+
+		respond.Status(w, http.StatusNoContent)
+	}
+}
+
+// handleBulkTransfer returns a gorm Handler function.
+//
+// @ID peers_handleBulkTransfer
+// @Tags Peer
+// @Summary Transfer selected peers to another user.
+// @Produce json
+// @Param request body model.BulkPeerTransferRequest true "A list of peer identifiers and their new owner"
+// @Success 204 "No content if action was successful"
+// @Failure 400 {object} model.Error
+// @Failure 500 {object} model.Error
+// @Router /peer/bulk-transfer [post]
+func (e PeerEndpoint) handleBulkTransfer() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req model.BulkPeerTransferRequest
+		if err := request.BodyJson(r, &req); err != nil {
+			respond.JSON(w, http.StatusBadRequest, model.Error{Code: http.StatusBadRequest, Message: err.Error()})
+			return
+		}
+		if req.UserIdentifier == "" {
+			respond.JSON(w, http.StatusBadRequest,
+				model.Error{Code: http.StatusBadRequest, Message: "missing user identifier"})
+			return
+		}
+
+		ids := make([]domain.PeerIdentifier, len(req.Identifiers))
+		for i, id := range req.Identifiers {
+			ids[i] = domain.PeerIdentifier(id)
+		}
+
+		err := e.peerService.BulkTransfer(r.Context(), ids, domain.UserIdentifier(req.UserIdentifier))
 		if err != nil {
 			respond.JSON(w, http.StatusInternalServerError,
 				model.Error{Code: http.StatusInternalServerError, Message: err.Error()})

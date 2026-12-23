@@ -405,8 +405,47 @@ func (m Manager) UpdatePeer(ctx context.Context, peer *domain.Peer) (*domain.Pee
 	}
 
 	m.bus.Publish(app.TopicPeerUpdated, *peer)
+	if existingPeer.UserIdentifier != peer.UserIdentifier {
+		m.bus.Publish(app.TopicAuditPeerChanged, domain.AuditEventWrapper[audit.PeerEvent]{
+			Ctx: ctx,
+			Event: audit.PeerEvent{
+				Action:        "transfer",
+				Peer:          *peer,
+				PreviousOwner: existingPeer.UserIdentifier,
+			},
+		})
+	}
 
 	return peer, nil
+}
+
+// TransferPeers makes the given user the owner of the peers. Keys and addresses stay, so the devices keep working
+// (and a previous owner who still has the config can keep using it).
+func (m Manager) TransferPeers(ctx context.Context, userId domain.UserIdentifier, ids ...domain.PeerIdentifier) error {
+	if err := domain.ValidateAdminAccessRights(ctx); err != nil {
+		return err
+	}
+
+	user, err := m.db.GetUser(ctx, userId)
+	if err != nil {
+		return fmt.Errorf("unable to find user %s: %w", userId, err)
+	}
+	if user.IsDisabled() {
+		return fmt.Errorf("user %s is disabled: %w", userId, domain.ErrInvalidData)
+	}
+
+	for _, id := range ids {
+		peer, err := m.db.GetPeer(ctx, id)
+		if err != nil {
+			return fmt.Errorf("unable to find peer %s: %w", id, err)
+		}
+		peer.UserIdentifier = user.Identifier
+		if _, err := m.UpdatePeer(ctx, peer); err != nil {
+			return fmt.Errorf("failed to transfer peer %s: %w", id, err)
+		}
+	}
+
+	return nil
 }
 
 // DeletePeer deletes the peer with the given identifier.
@@ -610,32 +649,78 @@ func (m Manager) getFreshPeerIpConfig(ctx context.Context, iface *domain.Interfa
 	}
 
 	for _, network := range networks {
+		used := make(map[string]bool, len(existingIps[network])+1)
+		for _, usedIp := range existingIps[network] {
+			used[usedIp.Addr] = true
+		}
+		if network.IsV4() && network.NetLength < 31 {
+			used[network.BroadcastAddr().Addr] = true
+		}
+
 		ip := network.NextAddr()
-
-		for {
-			ipConflict := false
-			for _, usedIp := range existingIps[network] {
-				if usedIp.Addr == ip.Addr {
-					ipConflict = true
-					break
-				}
-			}
-
-			if !ipConflict {
-				break
-			}
-
+		for network.Contains(ip) && used[ip.Addr] {
 			ip = ip.NextAddr()
-
-			if !ip.IsValid() {
-				return nil, fmt.Errorf("ip space on subnet %s is exhausted", network.String())
-			}
+		}
+		if !network.Contains(ip) { // never run on into the next subnet, it may belong to others
+			return nil, fmt.Errorf("ip space on subnet %s is exhausted", network.String())
 		}
 
 		ips = append(ips, ip.HostAddr())
 	}
 
 	return
+}
+
+// validatePeerAddresses rejects new addresses that the interface or another of its peers already has: WireGuard would
+// silently move the address to the peer that is saved last. Addresses the peer already had are not checked, so a
+// duplicate from before this check can still be edited, transferred and disabled.
+// shortcut: no lock between this check and the save, add one if peers are created by parallel requests
+func (m Manager) validatePeerAddresses(ctx context.Context, old, new *domain.Peer) error {
+	if new.Interface.Type == domain.InterfaceTypeServer {
+		return nil // a remote server, its addresses are not used as allowed IPs
+	}
+
+	added := make(map[string]bool, len(new.Interface.Addresses))
+	for _, a := range new.Interface.Addresses {
+		added[a.Addr] = true
+	}
+	if old != nil {
+		for _, a := range old.Interface.Addresses {
+			delete(added, a.Addr)
+		}
+	}
+	if len(added) == 0 {
+		return nil
+	}
+
+	iface, err := m.db.GetInterface(ctx, new.InterfaceIdentifier)
+	if err != nil {
+		return fmt.Errorf("unable to find interface %s: %w", new.InterfaceIdentifier, err)
+	}
+	for _, a := range iface.Addresses {
+		if added[a.Addr] {
+			return fmt.Errorf("address %s belongs to interface %s: %w", a.Addr, iface.Identifier,
+				domain.ErrDuplicateEntry)
+		}
+	}
+
+	peers, err := m.db.GetInterfacePeers(ctx, new.InterfaceIdentifier)
+	if err != nil {
+		return fmt.Errorf("failed to load peers of interface %s: %w", new.InterfaceIdentifier, err)
+	}
+	for _, p := range peers {
+		if p.Identifier == new.Identifier {
+			continue
+		}
+		for _, a := range p.Interface.Addresses {
+			if added[a.Addr] {
+				return fmt.Errorf("address %s is already used by peer %s (%s): %w", a.Addr, p.DisplayName,
+					p.Identifier, domain.ErrDuplicateEntry)
+			}
+		}
+	}
+
+	return nil
 }
 
 func (m Manager) validatePeerModifications(ctx context.Context, old, new *domain.Peer) error {
@@ -650,6 +735,9 @@ func (m Manager) validatePeerModifications(ctx context.Context, old, new *domain
 	}
 
 	if new != nil {
+		if err := m.validatePeerAddresses(ctx, old, new); err != nil {
+			return err
+		}
 		return m.validatePeer(ctx, new)
 	}
 
@@ -670,6 +758,10 @@ func (m Manager) validatePeerCreation(ctx context.Context, _, new *domain.Peer) 
 	_, err := m.db.GetInterface(ctx, new.InterfaceIdentifier)
 	if err != nil {
 		return fmt.Errorf("invalid interface: %w", domain.ErrInvalidData)
+	}
+
+	if err := m.validatePeerAddresses(ctx, nil, new); err != nil {
+		return err
 	}
 
 	return m.validatePeer(ctx, new)

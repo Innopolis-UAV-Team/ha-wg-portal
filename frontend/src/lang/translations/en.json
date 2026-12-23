@@ -164,6 +164,7 @@
     "button-bulk-delete": "Delete selected peers",
     "button-bulk-enable": "Enable selected peers",
     "button-bulk-disable": "Disable selected peers",
+    "button-bulk-transfer": "Transfer selected peers to another user",
     "confirm-bulk-delete": "Are you sure you want to delete {count} peers?",
     "confirm-bulk-disable": "Are you sure you want to disable {count} peers?",
     "peer-disabled": "Peer is disabled, reason:",
@@ -693,6 +694,15 @@
         "placeholder": "The prefix",
         "description": "A prefix that is added to the peers display name."
       }
+    },
+    "peer-transfer": {
+      "headline": "Transfer {count} peers",
+      "user": {
+        "label": "New owner",
+        "placeholder": "Select a user",
+        "description": "Keys and addresses stay the same, so the devices keep working. A previous owner who still has the config can keep using it."
+      },
+      "button-transfer": "Transfer"
     }
   }
 }
