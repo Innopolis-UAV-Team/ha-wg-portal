@@ -104,11 +104,11 @@ The same from an administrator console: `innoaccess-cli status`, `exits`, `exit-
 
 ### Linux users
 
-Install InnoAccess for Linux as root, with the config downloaded from the portal:
+Install InnoAccess for Linux with the config downloaded from the portal (tunnel "office": a service, started now and at boot), then use it as root:
 
 ```sh
-install -m 755 innoaccess-linux-amd64 /usr/local/bin/innoaccess
-innoaccess install --config office.conf   # tunnel "office": a service, started now and at boot
+curl -fsSL https://api.minio.innospector.ru/wgp-client/innoaccess/linux/install.sh | sudo sh -s -- --config office.conf
+innoaccess update                         # install the latest release (status says when there is one)
 innoaccess status                         # node, transport, exits, handshake
 innoaccess exits                          # the exits; then: innoaccess exit-set <exit|none|default>
 innoaccess transport-set auto             # plain by default; awg or tls on blocking networks

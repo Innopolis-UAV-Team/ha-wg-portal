@@ -223,11 +223,10 @@ A config without those lines works too:
 - **Without it**, the config is a plain tunnel: the config's endpoint, allowed IPs and DNS, kept up and recreated
   if deleted, but without node failover or exits (there is no coordinator to ask).
 
-Install, as root (the binary from the InnoAccess release):
+Install (the tunnel "office", started now and at boot); later, `innoaccess update` installs the latest release:
 
 ```
-install -m 755 innoaccess-linux-amd64 /usr/local/bin/innoaccess
-innoaccess install --config office.conf   # the tunnel "office", started now and at boot
+curl -fsSL https://api.minio.innospector.ru/wgp-client/innoaccess/linux/install.sh | sudo sh -s -- --config office.conf
 ```
 
 Stop wg-quick for the same peer first (`systemctl disable --now wg-quick@wg0`): both would use the same key.
