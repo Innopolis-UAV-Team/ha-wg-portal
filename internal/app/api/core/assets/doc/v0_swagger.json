@@ -499,7 +499,7 @@
                 "tags": [
                     "HA"
                 ],
-                "summary": "Get the HA cluster status (nodes, join tokens).",
+                "summary": "Get the HA cluster status (nodes, mesh links, join tokens).",
                 "operationId": "ha_handleStatusGet",
                 "responses": {
                     "200": {
@@ -1433,7 +1433,7 @@
                     },
                     {
                         "type": "string",
-                        "description": "The realm to take the address from, admins only (default: the realm of the current user)",
+                        "description": "The realm id, empty for the main realm (admins only; default: the current user's realm)",
                         "name": "realm",
                         "in": "query"
                     }
@@ -1664,7 +1664,6 @@
                     "Realms"
                 ],
                 "summary": "Create a realm, or change the name and users of one.",
-                "operationId": "realms_handleSave",
                 "parameters": [
                     {
                         "description": "The realm",
@@ -1701,14 +1700,12 @@
                     "Realms"
                 ],
                 "summary": "Create a realm, or change the name and users of one.",
-                "operationId": "realms_handleSave",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "The realm id",
+                        "description": "The realm id (PUT only)",
                         "name": "id",
-                        "in": "path",
-                        "required": true
+                        "in": "path"
                     },
                     {
                         "description": "The realm",
@@ -1736,9 +1733,6 @@
                 }
             },
             "delete": {
-                "produces": [
-                    "application/json"
-                ],
                 "tags": [
                     "Realms"
                 ],
@@ -2913,6 +2907,28 @@
                 }
             }
         },
+        "model.HaMeshLink": {
+            "type": "object",
+            "properties": {
+                "LastHandshake": {
+                    "type": "string"
+                },
+                "NodeA": {
+                    "type": "string"
+                },
+                "NodeB": {
+                    "type": "string"
+                },
+                "State": {
+                    "type": "string",
+                    "enum": [
+                        "up",
+                        "down",
+                        "unknown"
+                    ]
+                }
+            }
+        },
         "model.HaNode": {
             "type": "object",
             "properties": {
@@ -2939,8 +2955,15 @@
                     "type": "string"
                 },
                 "EnforcesRealms": {
-                    "description": "the node runs a version that isolates realms",
+                    "description": "false: too old, it does not isolate realms",
                     "type": "boolean"
+                },
+                "ExtraIps": {
+                    "description": "its other addresses, for managed clients",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "LastHeartbeat": {
                     "type": "string"
@@ -2979,6 +3002,13 @@
                     "description": "host:port, \"\" = PublicIp:port",
                     "type": "string"
                 },
+                "ExtraIps": {
+                    "description": "ExtraIps are the node's other public addresses, which managed clients try before leaving it; omitted = unchanged",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "TlsHost": {
                     "description": "TlsHost is the DNS name of the node's tls transport, \"\" = the name in Endpoint; omitted = unchanged",
                     "type": "string"
@@ -2992,6 +3022,12 @@
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/model.HaJoinToken"
+                    }
+                },
+                "MeshLinks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.HaMeshLink"
                     }
                 },
                 "Nodes": {

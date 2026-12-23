@@ -26,6 +26,14 @@ type HaNode struct {
 	ConnectedPeers    int        `json:"ConnectedPeers"` // fresh sessions seen by this node, HA probe peers excluded
 }
 
+// HaMeshLink is the link between two nodes, which carries the traffic between their clients.
+type HaMeshLink struct {
+	NodeA         string     `json:"NodeA"`
+	NodeB         string     `json:"NodeB"`
+	State         string     `json:"State" enums:"up,down,unknown"`
+	LastHandshake *time.Time `json:"LastHandshake"`
+}
+
 type HaJoinToken struct {
 	Id        string    `json:"Id"`
 	CreatedBy string    `json:"CreatedBy"`
@@ -38,6 +46,7 @@ type HaJoinToken struct {
 type HaStatus struct {
 	Role       string        `json:"Role"`
 	Nodes      []HaNode      `json:"Nodes"`
+	MeshLinks  []HaMeshLink  `json:"MeshLinks"`
 	JoinTokens []HaJoinToken `json:"JoinTokens"`
 }
 
@@ -63,12 +72,14 @@ type HaJoinTokenResponse struct {
 func NewHaStatus(
 	role string,
 	nodes []ha.StatusNode,
+	mesh []domain.MeshLink,
 	tokens []domain.HaJoinToken,
 	connectedPeers map[string]int,
 ) HaStatus {
 	s := HaStatus{
 		Role:       role,
 		Nodes:      make([]HaNode, len(nodes)),
+		MeshLinks:  make([]HaMeshLink, len(mesh)),
 		JoinTokens: make([]HaJoinToken, len(tokens)),
 	}
 	for i, n := range nodes {
@@ -90,6 +101,9 @@ func NewHaStatus(
 			ConsecutiveFails:  n.ConsecutiveFails,
 			ConnectedPeers:    connectedPeers[n.NodeId],
 		}
+	}
+	for i, l := range mesh {
+		s.MeshLinks[i] = HaMeshLink{NodeA: l.A, NodeB: l.B, State: string(l.State), LastHandshake: l.LastHandshake}
 	}
 	for i, t := range tokens {
 		s.JoinTokens[i] = HaJoinToken{

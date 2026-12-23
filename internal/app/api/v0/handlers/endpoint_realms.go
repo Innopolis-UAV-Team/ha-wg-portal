@@ -67,7 +67,6 @@ func (e RealmEndpoint) handleAllGet() http.HandlerFunc {
 
 // handleSave creates (POST) or updates (PUT) a realm.
 //
-// @ID realms_handleSave
 // @Tags Realms
 // @Summary Create a realm, or change the name and users of one.
 // @Param id path string false "The realm id (PUT only)"

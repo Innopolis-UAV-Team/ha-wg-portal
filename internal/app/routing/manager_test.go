@@ -446,7 +446,7 @@ func TestExitMigration(t *testing.T) {
 	assert.Equal(t, "0.0.0.0/0", peerExtra(t, repo, "exit-a"))
 	assert.Equal(t, "10.9.0.0/24", peerExtra(t, repo, "legacy"))
 
-	require.NoError(t, repo.TouchHaNodeHeartbeat(ctx, "old", time.Now(), "v2", ""))
+	require.NoError(t, repo.TouchHaNodeHeartbeat(ctx, "old", time.Now(), "v2", "", nil))
 	done, err = m.MigrateExits(ctx)
 	require.NoError(t, err)
 	assert.True(t, done)

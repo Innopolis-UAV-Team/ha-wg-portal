@@ -135,7 +135,7 @@ func TestRegister(t *testing.T) {
 	if _, err := repo.AllocateHaNodeMeshIndex(ctx, "node-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.TouchHaNodeHeartbeat(ctx, "node-a", time.Now(), "v", "meshkey"); err != nil {
+	if err := repo.TouchHaNodeHeartbeat(ctx, "node-a", time.Now(), "v", "meshkey", nil); err != nil {
 		t.Fatal(err)
 	}
 	again, _ := m.CreateJoinToken(ctx, time.Hour, 1)
@@ -273,6 +273,36 @@ func TestNodeMeshKey(t *testing.T) {
 	if err != nil || node.MeshPublicKey != again.PublicKey().String() {
 		t.Fatalf("heartbeat must publish the mesh public key: %+v %v", node, err)
 	}
+
+	// the link states survive the round trip through the database; a failed read keeps the heartbeat going
+	for _, id := range []string{"b", "c"} {
+		if err := repo.SaveHaNode(context.Background(), &domain.HaNode{NodeId: id, MeshPublicKey: id}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.AllocateHaNodeMeshIndex(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.Ha.HeartbeatTimeout = time.Minute
+	states := func() (got []domain.MeshLinkState) {
+		m.heartbeat(context.Background())
+		s, err := m.GetStatus(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range s.Mesh {
+			got = append(got, l.State)
+		}
+		return got
+	}
+	m.SetMeshReader(func() (map[int]time.Time, error) { return map[int]time.Time{2: time.Now(), 3: {}}, nil })
+	if got := states(); !slices.Equal(got, []domain.MeshLinkState{"up", "down", "unknown"}) { // a-b, a-c, b-c
+		t.Fatalf("got %v", got)
+	}
+	m.SetMeshReader(func() (map[int]time.Time, error) { return nil, errors.New("no kernel") })
+	if got := states(); !slices.Equal(got, []domain.MeshLinkState{"unknown", "unknown", "unknown"}) {
+		t.Fatalf("got %v", got)
+	}
 }
 
 // Draining: an admin setting next to the node's own columns; only a draining node can be removed.
@@ -328,7 +358,7 @@ func TestSetNodeAndRemove(t *testing.T) {
 	if err := m.SetNode(ctx, "a", "a.vpn.example.com:51820", nil, nil, true, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.TouchHaNodeHeartbeat(ctx, "a", time.Now(), "v", "key"); err != nil {
+	if err := repo.TouchHaNodeHeartbeat(ctx, "a", time.Now(), "v", "key", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.UpdateHaNodeProbe(ctx, "a", true, "203.0.113.1", time.Now()); err != nil {

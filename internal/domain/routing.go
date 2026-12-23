@@ -33,6 +33,7 @@ const (
 	MeshLocalPortBase  = 51600 // wgm<j> of a disguised link listens here + j, only for its translator
 	ExitPollFresh      = 90 * time.Second
 	ExitHandshakeFresh = 180 * time.Second // a wgx handshake younger than this makes the exit usable on a jumper
+	MeshHandshakeFresh = 180 * time.Second // a wgm link without a younger handshake is down: a working one renews it every 2 min
 )
 
 const (

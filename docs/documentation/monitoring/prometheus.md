@@ -11,6 +11,20 @@ By default, WG-Portal exposes Prometheus metrics on port `8787` if interface/pee
 | `wireguard_peer_sent_bytes_total`          | gauge | Bytes sent to the peer.                        |
 | `wireguard_peer_up`                        | gauge | Peer connection state (boolean: 1/0).          |
 
+### Mesh links of a cluster
+
+In a [cluster](../getting-started/high-availability.md) every node and the orchestrator export
+`wgportal_mesh_link_up` (gauge, labels `node_a` and `node_b`) for **all** links: 1 = up, 0 = down, or neither node
+reports it. One scrape target is therefore enough. An alert rule:
+
+```yaml
+- alert: MeshLinkDown
+  expr: min by (node_a, node_b) (wgportal_mesh_link_up) == 0
+  for: 2m
+  annotations:
+    summary: "Clients on {{ $labels.node_a }} and {{ $labels.node_b }} cannot reach each other"
+```
+
 ## Prometheus Config
 
 Add the following scrape job to your Prometheus config file:

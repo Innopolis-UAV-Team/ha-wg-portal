@@ -23,9 +23,13 @@ type HaNode struct {
 	MeshIndex        *int   `gorm:"uniqueIndex"` // 1-63, allocated by the node on start; NULL until then
 	Version          string // wg-portal version, written with the heartbeat (empty: too old for exits over wgx)
 	MeshPublicKey    string // of <ha.data_dir>/mesh.key, written with the heartbeat: the peer key of its wgm links
-	Endpoint         string // host:port for plain clients' configs, set by the admin; "" = PublicIp:<port>
-	Draining         bool   // keeps serving, but managed clients move away and pick it last (decommissioning)
-	TlsHost          string // DNS name of the tls transport, set by the admin; "" = the name in Endpoint, if it is one
+	// MeshHandshakes are the last handshakes of the node's wgm links by the other node's MeshIndex, written with the
+	// heartbeat. MeshReportedAt equals LastHeartbeat if they are current, see EnforcesRealms.
+	MeshHandshakes map[int]time.Time `gorm:"serializer:json"`
+	MeshReportedAt *time.Time
+	Endpoint       string // host:port for plain clients' configs, set by the admin; "" = PublicIp:<port>
+	Draining       bool   // keeps serving, but managed clients move away and pick it last (decommissioning)
+	TlsHost        string // DNS name of the tls transport, set by the admin; "" = the name in Endpoint, if it is one
 	// ExtraIps are the node's other public addresses (a second interface), set by the admin: managed clients try
 	// them before they leave the node. Exits, the mesh and the probes use PublicIp only.
 	ExtraIps []string `gorm:"serializer:json"`
@@ -39,6 +43,55 @@ func (n HaNode) EnforcesRealms() bool {
 
 // DisguisesMesh is false if the node only speaks plain WireGuard on its mesh links.
 func (n HaNode) DisguisesMesh() bool { return n.EnforcesRealms() } // both came with the same version
+
+// MeshLinkState is the state of the link between two nodes.
+type MeshLinkState string
+
+const (
+	MeshLinkUp      MeshLinkState = "up"
+	MeshLinkDown    MeshLinkState = "down"
+	MeshLinkUnknown MeshLinkState = "unknown" // neither node reports it: both are dead or too old
+)
+
+// MeshLink is the wgm link between nodes A and B.
+type MeshLink struct {
+	A, B          string
+	State         MeshLinkState
+	LastHandshake *time.Time // the newest one either node saw, nil = none
+}
+
+// MeshLinks returns the links between all nodes that take part in the mesh. A link is down as soon as one end says so:
+// if packets pass in one direction only, just one of them completes the handshake. Reports of nodes whose heartbeat is
+// older than timeout do not count.
+func MeshLinks(nodes []HaNode, now time.Time, timeout time.Duration) []MeshLink {
+	var links []MeshLink
+	for i, a := range nodes {
+		for _, b := range nodes[i+1:] {
+			if a.MeshIndex == nil || b.MeshIndex == nil || a.MeshPublicKey == "" || b.MeshPublicKey == "" {
+				continue
+			}
+			l := MeshLink{A: a.NodeId, B: b.NodeId, State: MeshLinkUnknown}
+			for _, end := range []struct{ self, other HaNode }{{a, b}, {b, a}} {
+				seen := end.self.LastHeartbeat
+				if seen == nil || now.Sub(*seen) > timeout || end.self.MeshReportedAt == nil ||
+					!end.self.MeshReportedAt.Equal(*seen) {
+					continue
+				}
+				handshake := end.self.MeshHandshakes[*end.other.MeshIndex] // zero: never, or no such interface
+				if !handshake.IsZero() && (l.LastHandshake == nil || handshake.After(*l.LastHandshake)) {
+					l.LastHandshake = &handshake
+				}
+				if seen.Sub(handshake) > MeshHandshakeFresh { // both from the clock of that node
+					l.State = MeshLinkDown
+				} else if l.State == MeshLinkUnknown {
+					l.State = MeshLinkUp
+				}
+			}
+			links = append(links, l)
+		}
+	}
+	return links
+}
 
 // EffectiveEndpoint returns Endpoint, or PublicIp:port when the admin set none.
 func (n HaNode) EffectiveEndpoint(port int) string {

@@ -43,6 +43,44 @@ func TestEnforcesRealms(t *testing.T) {
 	}
 }
 
+func TestMeshLinks(t *testing.T) {
+	now := time.Now()
+	node := func(id string, index int, heartbeat time.Duration, handshakes map[int]time.Duration) HaNode {
+		seen := now.Add(-heartbeat)
+		n := HaNode{NodeId: id, MeshIndex: &index, MeshPublicKey: id, LastHeartbeat: &seen, MeshReportedAt: &seen,
+			MeshHandshakes: map[int]time.Time{}}
+		for other, ago := range handshakes {
+			n.MeshHandshakes[other] = seen.Add(-ago)
+		}
+		return n
+	}
+	state := func(nodes ...HaNode) MeshLinkState {
+		links := MeshLinks(nodes, now, time.Minute)
+		if len(links) != 1 {
+			t.Fatalf("got %v", links)
+		}
+		return links[0].State
+	}
+	const s = time.Second
+	fresh, stale := map[int]time.Duration{1: 100 * s, 2: 100 * s}, map[int]time.Duration{1: 200 * s, 2: 200 * s}
+	a, b := node("a", 1, s, fresh), node("b", 2, s, fresh)
+	dead := node("b", 2, 5*time.Minute, fresh)
+	rolledBack := node("b", 2, s, fresh)
+	rolledBack.MeshReportedAt = dead.LastHeartbeat
+
+	assert.Equal(t, MeshLinkUp, state(a, b))
+	assert.Equal(t, MeshLinkDown, state(a, node("b", 2, s, stale)), "one end is enough")
+	assert.Equal(t, MeshLinkDown, state(node("a", 1, s, stale), b), "one end is enough")
+	assert.Equal(t, MeshLinkDown, state(a, node("b", 2, s, nil)), "b never had a handshake")
+	assert.Equal(t, MeshLinkUp, state(a, dead), "until a misses the handshakes")
+	assert.Equal(t, MeshLinkDown, state(node("a", 1, s, stale), dead))
+	assert.Equal(t, MeshLinkUp, state(a, rolledBack), "an old report does not count")
+	assert.Equal(t, MeshLinkUnknown, state(dead, rolledBack))
+	assert.Equal(t, a.MeshHandshakes[2], *MeshLinks([]HaNode{a, node("b", 2, s, stale)}, now, time.Minute)[0].LastHandshake)
+	assert.Empty(t, MeshLinks([]HaNode{a, {NodeId: "b"}}, now, time.Minute), "b is not in the mesh yet")
+	assert.Len(t, MeshLinks([]HaNode{a, b, node("c", 3, s, fresh)}, now, time.Minute), 3)
+}
+
 func TestStatsLeader(t *testing.T) {
 	now := time.Now()
 	fresh, stale := now.Add(-5*time.Second), now.Add(-5*time.Minute)

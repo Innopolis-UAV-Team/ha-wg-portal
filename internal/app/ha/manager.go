@@ -32,7 +32,8 @@ type Repo interface {
 	GetHaNodes(ctx context.Context) ([]domain.HaNode, error)
 	GetHaNode(ctx context.Context, id string) (*domain.HaNode, error)
 	RegisterHaNode(ctx context.Context, node *domain.HaNode) error
-	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string) error
+	TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string,
+		meshHandshakes map[int]time.Time) error
 	AllocateHaNodeMeshIndex(ctx context.Context, id string) (int, error)
 	UpdateHaNodeProbe(ctx context.Context, id string, ok bool, result string, at time.Time) error
 	UpdateHaNodeSettings(ctx context.Context, id, endpoint, tlsHost string, extraIps []string, draining bool) error
@@ -76,6 +77,8 @@ type Manager struct {
 	meshIndex int    // node role: allocated on the first heartbeat that reaches the DB
 	meshKey   string // node role: private key of the wgm links, <ha.data_dir>/mesh.key
 	meshPub   string
+	// node role: reads the last handshakes of the wgm links from the kernel; nil: not reported
+	meshHandshakes func() (map[int]time.Time, error)
 
 	nodeIpsMu     sync.Mutex // coordinator role: public IPs of the nodes, see isNodeIp
 	nodeIps       map[string]bool
@@ -85,6 +88,9 @@ type Manager struct {
 func NewManager(cfg *config.Config, repo Repo, peers PeerCreator) *Manager {
 	return &Manager{cfg: cfg, repo: repo, peers: peers, probe: WireGuardProbe, now: time.Now}
 }
+
+// SetMeshReader makes a node report its mesh links with the heartbeat. Call it before StartBackgroundJobs.
+func (m *Manager) SetMeshReader(read func() (map[int]time.Time, error)) { m.meshHandshakes = read }
 
 // MeshPrivateKey returns the node's mesh private key, empty before StartBackgroundJobs and on other roles.
 func (m *Manager) MeshPrivateKey() string { return m.meshKey }
@@ -129,7 +135,15 @@ func (m *Manager) every(ctx context.Context, interval time.Duration, fn func(ctx
 // region node
 
 func (m *Manager) heartbeat(ctx context.Context) {
-	if err := m.repo.TouchHaNodeHeartbeat(ctx, m.cfg.Ha.NodeId, m.now(), internal.Version, m.meshPub); err != nil {
+	var handshakes map[int]time.Time
+	if m.meshHandshakes != nil {
+		var err error
+		if handshakes, err = m.meshHandshakes(); err != nil { // the heartbeat must go out anyway
+			slog.Warn("ha: failed to read the state of the mesh links", "error", err)
+		}
+	}
+	if err := m.repo.TouchHaNodeHeartbeat(ctx, m.cfg.Ha.NodeId, m.now(), internal.Version, m.meshPub,
+		handshakes); err != nil {
 		slog.Warn("ha: heartbeat failed", "node", m.cfg.Ha.NodeId, "error", err)
 	}
 	if m.meshIndex == 0 { // nodes that joined before mesh indexes existed get one here too
@@ -374,6 +388,7 @@ func (m *Manager) createProbePeer(ctx context.Context, id domain.InterfaceIdenti
 type Status struct {
 	State  domain.HaState
 	Nodes  []StatusNode
+	Mesh   []domain.MeshLink
 	Tokens []domain.HaJoinToken
 	// ConnectedPeers counts the fresh, connected sessions per node id, HA probe peers excluded.
 	ConnectedPeers map[string]int
@@ -385,6 +400,12 @@ type StatusNode struct {
 	// EffectiveEndpoint is Endpoint, else PublicIp:<port of the first server interface>; read-only.
 	EffectiveEndpoint string
 	EffectiveTlsHost  string // TlsHost, else the name in Endpoint; "" = no tls transport; read-only
+}
+
+// MeshLinks returns the state of the links between the nodes. Every party of the cluster knows all of them.
+func (m *Manager) MeshLinks(ctx context.Context) ([]domain.MeshLink, error) {
+	nodes, err := m.repo.GetHaNodes(ctx)
+	return domain.MeshLinks(nodes, m.now(), m.cfg.Ha.HeartbeatTimeout), err
 }
 
 func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
@@ -422,7 +443,8 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 			statusNodes[i].EffectiveEndpoint = n.EffectiveEndpoint(port)
 		}
 	}
-	return &Status{State: *state, Nodes: statusNodes, Tokens: tokens, ConnectedPeers: connected}, nil
+	return &Status{State: *state, Nodes: statusNodes, Mesh: domain.MeshLinks(nodes, m.now(), m.cfg.Ha.HeartbeatTimeout),
+		Tokens: tokens, ConnectedPeers: connected}, nil
 }
 
 // SetNode sets the endpoint ("" = PublicIp:<port>), the TLS host name ("" = the endpoint's, nil = unchanged), the
