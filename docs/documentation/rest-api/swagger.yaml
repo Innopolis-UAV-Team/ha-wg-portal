@@ -287,6 +287,34 @@ definitions:
             Id:
                 type: integer
         type: object
+    domain.MeshLink:
+        properties:
+            A:
+                type: string
+            B:
+                type: string
+            LastHandshake:
+                description: the newest one either node saw, nil = none
+                type: string
+            State:
+                $ref: '#/definitions/domain.MeshLinkState'
+        type: object
+    domain.MeshLinkState:
+        enum:
+            - up
+            - down
+            - unknown
+        type: string
+        x-enum-comments:
+            MeshLinkUnknown: 'neither node reports it: both are dead or too old'
+        x-enum-descriptions:
+            - ""
+            - ""
+            - 'neither node reports it: both are dead or too old'
+        x-enum-varnames:
+            - MeshLinkUp
+            - MeshLinkDown
+            - MeshLinkUnknown
     ha.RegisterRequest:
         properties:
             NodeId:
@@ -330,6 +358,10 @@ definitions:
                     type: integer
                 description: ConnectedPeers counts the fresh, connected sessions per node id, HA probe peers excluded.
                 type: object
+            Mesh:
+                items:
+                    $ref: '#/definitions/domain.MeshLink'
+                type: array
             Nodes:
                 items:
                     $ref: '#/definitions/ha.StatusNode'
@@ -373,11 +405,20 @@ definitions:
             LastProbeResult:
                 description: observed egress IP or the probe error
                 type: string
+            MeshHandshakes:
+                additionalProperties:
+                    type: string
+                description: |-
+                    MeshHandshakes are the last handshakes of the node's wgm links by the other node's MeshIndex, written with the
+                    heartbeat. MeshReportedAt equals LastHeartbeat if they are current, see EnforcesRealms.
+                type: object
             MeshIndex:
                 description: 1-63, allocated by the node on start; NULL until then
                 type: integer
             MeshPublicKey:
                 description: 'of <ha.data_dir>/mesh.key, written with the heartbeat: the peer key of its wgm links'
+                type: string
+            MeshReportedAt:
                 type: string
             NodeId:
                 type: string
@@ -385,6 +426,9 @@ definitions:
                 description: unused since all jumpers are active; kept for old binaries during the upgrade
                 type: integer
             PublicIp:
+                type: string
+            RealmsEnforcedAt:
+                description: equals LastHeartbeat if the node isolates realms, see EnforcesRealms
                 type: string
             RegisteredAt:
                 type: string

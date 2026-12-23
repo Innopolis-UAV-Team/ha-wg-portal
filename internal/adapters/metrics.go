@@ -18,6 +18,7 @@ import (
 
 type MetricsServer struct {
 	*http.Server
+	reg *prometheus.Registry
 
 	ifaceReceivedBytesTotal  *prometheus.GaugeVec
 	ifaceSendBytesTotal      *prometheus.GaugeVec
@@ -43,6 +44,7 @@ func NewMetricsServer(cfg *config.Config) *MetricsServer {
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg}))
 
 	return &MetricsServer{
+		reg:    reg,
 		client: newClientMetrics(reg),
 		Server: &http.Server{
 			Addr:    cfg.Statistics.ListeningAddress,
@@ -112,6 +114,32 @@ func (m *MetricsServer) Run(ctx context.Context) {
 		slog.Error("metrics service shutdown failed", "address", m.Addr, "error", err)
 	} else {
 		slog.Info("metrics service shutdown gracefully", "address", m.Addr)
+	}
+}
+
+// SetMeshLinks exports the state of the mesh links, which read returns at every scrape.
+func (m *MetricsServer) SetMeshLinks(read func(ctx context.Context) ([]domain.MeshLink, error)) {
+	m.reg.MustRegister(meshCollector(read))
+}
+
+type meshCollector func(ctx context.Context) ([]domain.MeshLink, error)
+
+var meshLinkUp = prometheus.NewDesc("wgportal_mesh_link_up",
+	"Mesh link between two nodes (boolean: 1/0), 0 also if neither node reports it.", []string{"node_a", "node_b"}, nil)
+
+func (c meshCollector) Describe(ch chan<- *prometheus.Desc) { ch <- meshLinkUp }
+
+func (c meshCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	links, err := c(ctx)
+	if err != nil { // the other metrics must still be served
+		slog.Warn("failed to read the mesh links for metrics", "error", err)
+		return
+	}
+	for _, l := range links {
+		ch <- prometheus.MustNewConstMetric(meshLinkUp, prometheus.GaugeValue,
+			internal.BoolToFloat64(l.State == domain.MeshLinkUp), l.A, l.B)
 	}
 }
 

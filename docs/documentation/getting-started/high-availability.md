@@ -62,7 +62,10 @@ users ─udp─> a.vpn.example.com ──> NODE A    b.vpn ──> NODE B    c.v
       endpoint. A link to an older node stays plain WireGuard;
     - each node's public IP must be reachable from the other nodes on its published mesh range
       (`51701-51763/udp`). There is no multi-hop: if the link between two nodes is blocked, their clients cannot
-      reach each other.
+      reach each other;
+    - the *High Availability* page shows every link as *up*, *down* or *unknown* (`MeshLinks` in `GET /ha/status`).
+      Nodes report the last handshakes of their links with the heartbeat; a link is down once one of its nodes has
+      seen none for 3 minutes, so a break shows up 1 to 3 minutes late.
 - **Client location.** Every 5 s each node records the handshakes its kernel sees (server interfaces and `wgx`)
   in the replicated `HaPeerSession` table, and locates every client on the node with the freshest handshake. A
   client located on another node j gets an overlay route `<its address>/32 dev wgm<j>` (and its networks), so the

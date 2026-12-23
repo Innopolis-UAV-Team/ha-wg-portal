@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -68,12 +69,20 @@ func (r *SqlRepo) RegisterHaNode(ctx context.Context, node *domain.HaNode) error
 }
 
 // TouchHaNodeHeartbeat only updates the heartbeat, version and mesh key columns, so it never overwrites probe
-// results written concurrently by the orchestrator on another Galera member.
+// results written concurrently by the orchestrator on another Galera member. meshHandshakes nil = not known.
 func (r *SqlRepo) TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string,
+	meshHandshakes map[int]time.Time,
 ) error {
-	res := r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).
-		Updates(map[string]any{"last_heartbeat": at, "version": version, "mesh_public_key": meshPublicKey,
-			"realms_enforced_at": at})
+	columns := map[string]any{"last_heartbeat": at, "version": version, "mesh_public_key": meshPublicKey,
+		"realms_enforced_at": at}
+	if meshHandshakes != nil {
+		handshakes, err := json.Marshal(meshHandshakes) // a map update does not go through the column's serializer
+		if err != nil {
+			return err
+		}
+		columns["mesh_handshakes"], columns["mesh_reported_at"] = string(handshakes), at
+	}
+	res := r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).Updates(columns)
 	if res.Error != nil {
 		return res.Error
 	}

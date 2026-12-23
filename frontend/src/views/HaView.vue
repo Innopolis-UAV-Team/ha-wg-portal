@@ -3,7 +3,7 @@ import {computed, onMounted, onUnmounted, ref} from "vue";
 import {notify} from "@kyvg/vue3-notification";
 import {apiWrapper} from "@/helpers/fetch-wrapper";
 
-const status = ref({Role: '', Nodes: [], JoinTokens: []})
+const status = ref({Role: '', Nodes: [], MeshLinks: [], JoinTokens: []})
 const loaded = ref(false) // a failed load must not read as "not an orchestrator"
 const newToken = ref('')
 const tokenForm = ref({ValidHours: 24, Uses: 1})
@@ -11,6 +11,7 @@ const busy = ref(false)
 let timer = null
 
 const isOrchestrator = computed(() => status.value.Role === 'orchestrator')
+const meshBadge = {up: 'bg-success', down: 'bg-danger', unknown: 'bg-secondary'}
 const orchestratorUrl = computed(() => window.location.origin + window.location.pathname.replace(/\/app\/?$/, ''))
 
 async function load() {
@@ -70,7 +71,8 @@ const joinCommand = computed(() =>
 function age(ts) {
   if (!ts) return 'never'
   const s = Math.round((Date.now() - new Date(ts).getTime()) / 1000)
-  return s < 120 ? `${s}s ago` : `${Math.round(s / 60)}m ago`
+  if (s < 120) return `${s}s ago`
+  return s < 7200 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`
 }
 
 onMounted(async () => {
@@ -169,6 +171,39 @@ onUnmounted(() => clearInterval(timer))
     <p class="text-muted small">
       Exit health per node is shown under <RouterLink :to="{ name: 'routing' }">Routing</RouterLink>.
     </p>
+
+    <template v-if="status.MeshLinks.length > 0">
+      <h3 class="mt-4">Mesh links</h3>
+      <p class="text-muted small">
+        They carry the traffic between clients on different nodes. A link is down after 3 minutes without a handshake.
+      </p>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle">
+          <thead>
+          <tr>
+            <th scope="col">Nodes</th>
+            <th scope="col">State</th>
+            <th scope="col">Last handshake</th>
+          </tr>
+          </thead>
+          <tbody>
+          <tr v-for="l in status.MeshLinks" :key="`${l.NodeA}/${l.NodeB}`">
+            <td>{{ l.NodeA }} ↔ {{ l.NodeB }}</td>
+            <td>
+              <span class="badge" :class="meshBadge[l.State]">{{ l.State }}</span>
+              <small v-if="l.State === 'down'" class="ms-1">
+                Clients on {{ l.NodeA }} and clients on {{ l.NodeB }} cannot reach each other.
+              </small>
+              <small v-if="l.State === 'unknown'" class="text-muted ms-1">
+                Neither node reports it: they are offline or run an older version.
+              </small>
+            </td>
+            <td>{{ l.State === 'unknown' ? '' : age(l.LastHandshake) }}</td>
+          </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
 
     <h3 class="mt-4">Join tokens</h3>
     <form class="row g-2 align-items-end" @submit.prevent="createToken">

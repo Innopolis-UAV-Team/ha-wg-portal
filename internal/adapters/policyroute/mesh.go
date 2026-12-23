@@ -178,6 +178,27 @@ func meshConfig(key wgtypes.Key, self int, l domain.PolicyMeshLink, translator *
 	return wgtypes.Config{PrivateKey: &key, ListenPort: &port, Peers: peers}, nil
 }
 
+// MeshHandshakes returns the last handshake of every wgm interface by the other jumper's mesh index, the zero time if
+// there was none.
+func (c *Controller) MeshHandshakes() (map[int]time.Time, error) {
+	wg, err := wgctrl.New()
+	if err != nil {
+		return nil, fmt.Errorf("wgctrl: %w", err)
+	}
+	defer wg.Close()
+	devices, err := wg.Devices()
+	if err != nil {
+		return nil, fmt.Errorf("list WireGuard devices: %w", err)
+	}
+	handshakes := map[int]time.Time{}
+	for _, d := range devices {
+		if index, ok := domain.PolicyLinkNumber(meshLinkPrefix, d.Name); ok && len(d.Peers) == 1 {
+			handshakes[index] = d.Peers[0].LastHandshakeTime
+		}
+	}
+	return handshakes, nil
+}
+
 // KernelSessions returns the peers with a handshake of the given interfaces and of every wgx interface, read with
 // wgctrl. NodeId and UpdatedAt are left to the caller.
 func (c *Controller) KernelSessions(_ context.Context, interfaces []string) ([]domain.HaPeerSession, error) {

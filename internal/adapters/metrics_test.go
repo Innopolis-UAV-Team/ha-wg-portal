@@ -1,6 +1,8 @@
 package adapters
 
 import (
+	"context"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -114,5 +116,27 @@ func TestClientMetrics(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), want+"\n") {
 			t.Errorf("missing %s", want)
 		}
+	}
+}
+
+func TestMeshLinkMetrics(t *testing.T) {
+	m := NewMetricsServer(&config.Config{})
+	links, readErr := []domain.MeshLink{{A: "a", B: "b", State: domain.MeshLinkUp},
+		{A: "a", B: "c", State: domain.MeshLinkDown}, {A: "b", B: "c", State: domain.MeshLinkUnknown}}, error(nil)
+	m.SetMeshLinks(func(context.Context) ([]domain.MeshLink, error) { return links, readErr })
+	scrape := func() (int, string) {
+		w := httptest.NewRecorder()
+		m.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		return w.Code, w.Body.String()
+	}
+	_, body := scrape()
+	for _, want := range []string{`{node_a="a",node_b="b"} 1`, `{node_a="a",node_b="c"} 0`, `{node_a="b",node_b="c"} 0`} {
+		if !strings.Contains(body, "wgportal_mesh_link_up"+want) {
+			t.Errorf("%s is missing in:\n%s", want, body)
+		}
+	}
+	links, readErr = nil, errors.New("no database")
+	if code, body := scrape(); code != 200 || strings.Contains(body, "wgportal_mesh_link_up{") {
+		t.Errorf("a failed read must not break the scrape: %d\n%s", code, body)
 	}
 }

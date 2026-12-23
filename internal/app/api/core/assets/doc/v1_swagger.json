@@ -2305,6 +2305,45 @@
                 }
             }
         },
+        "domain.MeshLink": {
+            "type": "object",
+            "properties": {
+                "A": {
+                    "type": "string"
+                },
+                "B": {
+                    "type": "string"
+                },
+                "LastHandshake": {
+                    "description": "the newest one either node saw, nil = none",
+                    "type": "string"
+                },
+                "State": {
+                    "$ref": "#/definitions/domain.MeshLinkState"
+                }
+            }
+        },
+        "domain.MeshLinkState": {
+            "type": "string",
+            "enum": [
+                "up",
+                "down",
+                "unknown"
+            ],
+            "x-enum-comments": {
+                "MeshLinkUnknown": "neither node reports it: both are dead or too old"
+            },
+            "x-enum-descriptions": [
+                "",
+                "",
+                "neither node reports it: both are dead or too old"
+            ],
+            "x-enum-varnames": [
+                "MeshLinkUp",
+                "MeshLinkDown",
+                "MeshLinkUnknown"
+            ]
+        },
         "ha.RegisterRequest": {
             "type": "object",
             "properties": {
@@ -2370,6 +2409,12 @@
                         "type": "integer"
                     }
                 },
+                "Mesh": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain.MeshLink"
+                    }
+                },
                 "Nodes": {
                     "type": "array",
                     "items": {
@@ -2429,12 +2474,22 @@
                     "description": "observed egress IP or the probe error",
                     "type": "string"
                 },
+                "MeshHandshakes": {
+                    "description": "MeshHandshakes are the last handshakes of the node's wgm links by the other node's MeshIndex, written with the\nheartbeat. MeshReportedAt equals LastHeartbeat if they are current, see EnforcesRealms.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "MeshIndex": {
                     "description": "1-63, allocated by the node on start; NULL until then",
                     "type": "integer"
                 },
                 "MeshPublicKey": {
                     "description": "of \u003cha.data_dir\u003e/mesh.key, written with the heartbeat: the peer key of its wgm links",
+                    "type": "string"
+                },
+                "MeshReportedAt": {
                     "type": "string"
                 },
                 "NodeId": {
@@ -2445,6 +2500,10 @@
                     "type": "integer"
                 },
                 "PublicIp": {
+                    "type": "string"
+                },
+                "RealmsEnforcedAt": {
+                    "description": "equals LastHeartbeat if the node isolates realms, see EnforcesRealms",
                     "type": "string"
                 },
                 "RegisteredAt": {

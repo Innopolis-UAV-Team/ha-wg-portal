@@ -126,12 +126,17 @@ func main() {
 		wireGuardManager.StartBackgroundJobs(ctx)
 	}
 
-	routingManager := routing.NewManager(cfg, eventBus, database, wireGuardManager, policyroute.NewController(cfg))
+	policyController := policyroute.NewController(cfg)
+	routingManager := routing.NewManager(cfg, eventBus, database, wireGuardManager, policyController)
 	wireGuardManager.SetPeerValidator(routingManager.ValidatePeer)
 
 	transportManager := transport.NewManager(database, cfg.Ha.NodeId, cfg.Ha.DataDir)
 
 	haManager := ha.NewManager(cfg, database, wireGuardManager)
+	haManager.SetMeshReader(policyController.MeshHandshakes)
+	if cfg.Ha.Enabled() {
+		metricsServer.SetMeshLinks(haManager.MeshLinks)
+	}
 	if cfg.Statistics.ListeningAddress != "" {
 		haManager.SetStatsSink(metricsServer)
 	}

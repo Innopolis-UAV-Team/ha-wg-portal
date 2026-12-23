@@ -76,7 +76,7 @@ func haError(w http.ResponseWriter, err error) {
 //
 // @ID ha_handleStatusGet
 // @Tags HA
-// @Summary Get the HA cluster status (nodes, join tokens).
+// @Summary Get the HA cluster status (nodes, mesh links, join tokens).
 // @Produce json
 // @Success 200 {object} model.HaStatus
 // @Router /ha/status [get]
@@ -92,7 +92,7 @@ func (e HaEndpoint) handleStatusGet() http.HandlerFunc {
 			return
 		}
 		respond.JSON(w, http.StatusOK,
-			model.NewHaStatus(string(e.cfg.Ha.Role), status.Nodes, status.Tokens, status.ConnectedPeers))
+			model.NewHaStatus(string(e.cfg.Ha.Role), status.Nodes, status.Mesh, status.Tokens, status.ConnectedPeers))
 	}
 }
 
