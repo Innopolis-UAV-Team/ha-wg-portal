@@ -39,7 +39,9 @@ users ─udp─> a.vpn.example.com ──> NODE A    b.vpn ──> NODE B    c.v
   it is shown on the *High Availability* page and sent to managed clients (`Healthy`), and never changes routing.
     - The probe connects to the port of the interface's default peer endpoint (what users connect to), or to
       the listen port when the endpoint has no port. A port forward in front of WireGuard is therefore probed
-      through, like a user would connect.
+      through, like a user would connect. If the interface has an [AmneziaWG](#networks-that-block-wireguard)
+      profile, the probe uses it and that port instead, because a network between the orchestrator and a node may
+      block plain WireGuard. `51801-51809/udp` must then be reachable from the orchestrator too.
     - Place the orchestrator in the same network region as your users, so a node that is blacklisted for them
       also shows as failing.
     - The node must NAT the tunnel traffic (for example a `PostUp` masquerade rule).

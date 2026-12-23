@@ -19,6 +19,7 @@ import (
 	"github.com/h44z/wg-portal/internal/app"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/clientapi"
 )
 
 func init() {
@@ -402,5 +403,37 @@ func TestEnsureProbePeersDeletesExitProbe(t *testing.T) {
 	if len(peers.deleted) != 1 || peers.deleted[0] != "exit-probe" || len(probes) != 1 ||
 		probes[0].PeerIdentifier != "probe" || probes[0].ExitPeerIdentifier != "" {
 		t.Fatalf("deleted %v, probes %+v", peers.deleted, probes)
+	}
+}
+
+func TestProbeTarget(t *testing.T) {
+	m, repo, _ := newTestManager(t)
+	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
+	save := func(transports ...clientapi.Transport) {
+		if err := repo.SaveInterface(ctx, "wg0", func(*domain.Interface) (*domain.Interface, error) {
+			return &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer, ListenPort: 51820,
+				Transports: transports}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	if err := repo.SavePeer(ctx, "probe", func(*domain.Peer) (*domain.Peer, error) {
+		addr, err := domain.CidrFromString("10.0.0.9/32")
+		return &domain.Peer{Identifier: "probe", InterfaceIdentifier: "wg0",
+			Interface: domain.PeerInterfaceConfig{Addresses: []domain.Cidr{addr}}}, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveHaProbePeer(ctx, &domain.HaProbePeer{InterfaceIdentifier: "wg0", PeerIdentifier: "probe"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.probeTarget(ctx); err != nil || got.Endpoint != "51820" || got.Awg != nil {
+		t.Fatalf("plain: %+v, %v", got, err)
+	}
+	save(clientapi.Transport{Kind: clientapi.TransportTls, Port: 443, Path: "/x"},
+		clientapi.Transport{Kind: clientapi.TransportAwg, Port: 51801, Awg: map[string]string{"S4": "20"}})
+	if got, err := m.probeTarget(ctx); err != nil || got.Endpoint != "51801" || got.Awg["S4"] != "20" {
+		t.Fatalf("awg: %+v, %v", got, err)
 	}
 }

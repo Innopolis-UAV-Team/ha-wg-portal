@@ -297,14 +297,19 @@ func (m *Manager) probeTarget(ctx context.Context) (ProbeTarget, error) {
 			if err != nil {
 				continue
 			}
-			return ProbeTarget{
+			target := ProbeTarget{
 				Endpoint:        strconv.Itoa(iface.ClientPort()),
 				ServerPublicKey: iface.PublicKey,
 				ClientKeys:      peer.Interface.KeyPair,
 				PresharedKey:    peer.PresharedKey,
 				ClientAddress:   addr,
 				ProbeUrl:        m.cfg.Ha.ProbeUrl,
-			}, nil
+			}
+			// a network between here and the node may block plain WireGuard, that says nothing about the node
+			if t := iface.Transport(clientapi.TransportAwg); t != nil {
+				target.Endpoint, target.Awg = strconv.Itoa(t.Port), t.Awg
+			}
+			return target, nil
 		}
 	}
 	return ProbeTarget{}, errors.New("no enabled server interface with a probe peer")
