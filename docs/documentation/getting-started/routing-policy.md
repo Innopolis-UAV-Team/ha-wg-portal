@@ -79,8 +79,9 @@ fast instead of timing out. Traffic to the server itself (for example its DNS fo
 **HA mesh.** On an HA cluster with more than one node, a peer located on another node j (see *Client location* in
 [High availability](high-availability.md)) gets overlay routes `dev wgm<j>` for its addresses and networks, which
 replace the `dev wg0` routes of its networks. The overlay, rule 5100, `wgm` and the FORWARD/NAT/MSS chains then
-apply even without candidates and lists. Write client isolation as `-s <subnet> -d <subnet> -j DROP`: clients on
-other nodes arrive through `wgm`, not `wg0`.
+apply even without candidates and lists. Client isolation needs a second
+rule for clients on other nodes, because `WGP-FWD` accepts the mesh first: see *Client isolation* in
+[High availability](high-availability.md).
 
 When there are no candidates, no enabled lists and no other HA node, wg-portal removes all chains, sets, rules,
 exit and mesh interfaces and routes.
