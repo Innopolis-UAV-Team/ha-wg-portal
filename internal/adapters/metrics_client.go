@@ -15,6 +15,7 @@ type clientMetrics struct {
 	sessionsEnded, autoMoves                                      *prometheus.CounterVec
 	reporters                                                     *prometheus.GaugeVec
 	probeConnect, probeRtt, probeDownload                         *prometheus.HistogramVec
+	speedTest                                                     *prometheus.HistogramVec
 	probeRuns                                                     *prometheus.CounterVec
 }
 
@@ -53,6 +54,8 @@ func newClientMetrics(reg prometheus.Registerer) clientMetrics {
 		autoMoves: counter("auto_moves", "The auto strategy gave up a transport.", "from", "to", "os", "asn"),
 		reporters: f.NewGaugeVec(prometheus.GaugeOpts{Name: "wgportal_client_reporters",
 			Help: "Users, and own hosts, that reported from the network in the last 24 h."}, []string{"asn"}),
+
+		speedTest: histogram("speedtest_bps", "Download of the speed tests users ran, bits per second.", 1e5, 1e10, 26),
 
 		probeConnect: histogramOf("probe_connect_seconds", "Handshake and TCP connect of a test session.",
 			0.001, 60, 28, probeLabels),
@@ -95,6 +98,11 @@ func (m *MetricsServer) ObserveClientLink(os, asn string, s clientapi.LinkStats)
 
 func (m *MetricsServer) ObserveClientAutoMove(os, asn string, move clientapi.AutoMove) {
 	m.client.autoMoves.WithLabelValues(move.From, move.To, os, asn).Inc()
+}
+
+// ObserveClientSpeedTest adds the result of a speed test a user ran.
+func (m *MetricsServer) ObserveClientSpeedTest(os, asn string, s clientapi.SpeedStats) {
+	m.client.speedTest.WithLabelValues(s.Jumper, s.Transport, os, asn).Observe(s.Bps)
 }
 
 // ObserveClientProbe adds one test session of one of our own hosts.

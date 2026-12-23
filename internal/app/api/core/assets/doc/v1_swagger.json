@@ -2194,6 +2194,22 @@
                 }
             }
         },
+        "clientapi.SpeedStats": {
+            "type": "object",
+            "properties": {
+                "Bps": {
+                    "description": "download, bits per second",
+                    "type": "number",
+                    "format": "float64"
+                },
+                "Jumper": {
+                    "type": "string"
+                },
+                "Transport": {
+                    "type": "string"
+                }
+            }
+        },
         "clientapi.Stats": {
             "type": "object",
             "properties": {
@@ -2223,6 +2239,14 @@
                     "items": {
                         "$ref": "#/definitions/clientapi.ProbeStats"
                     }
+                },
+                "SpeedTest": {
+                    "description": "set in a report of its own, everything else but Os is ignored then",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/clientapi.SpeedStats"
+                        }
+                    ]
                 }
             }
         },

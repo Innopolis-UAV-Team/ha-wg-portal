@@ -95,7 +95,12 @@ How it works:
   `_runs_total{result}` (`ok`, `connect_failed`, `download_failed`).
 
 ### Tier 3: speed test on demand
-A "Test speed" button in the client streams N MB from the jumper through the tunnel and reports the result once.
+"Test speed" in InnoAccess for Windows, `speed-test` in both command lines (`wgpclient.SpeedTest`): one download from the
+current node through the tunnel, up to 10 s or 100 MB, from the listener of Tier 2. The user sees the result. If sharing
+is on, it is also reported, once, in a signed poll of its own: `Stats.SpeedTest` (`Jumper`, `Transport`, `Bps`). Such a
+report has its own rate limit on the server, as it comes between two regular ones, and nothing else in it counts. Metric:
+`wgportal_client_speedtest_bps`, labels `jumper, transport, os, asn`. Users test when something feels slow, so read it as
+"how slow is slow", not as the average speed.
 
 ## Reading interference out of it
 Compare a treatment (a VPN transport) with a control (plain TLS to the same jumper) on the same path at the same time:
@@ -169,4 +174,4 @@ No single "interference index": it would hide which part moved. The dashboard sh
    clients, the Grafana dashboard `docs/assets/client-quality-dashboard.json`.
 2. **Done 2026-12-23:** ASN lookup, the k-anonymity threshold and the list of our own hosts.
 3. **Done 2026-12-23:** Tier 2 probes on our own hosts, with the probe peer and the download. The nodes need the update too.
-4. Tier 3 speed test.
+4. **Done 2026-12-23:** Tier 3 speed test, in both clients.

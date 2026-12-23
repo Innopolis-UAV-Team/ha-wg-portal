@@ -27,6 +27,7 @@ aggregates labelled `jumper`, `transport`, `os` and `asn`, never a peer, a user 
 | `wgportal_client_control_failed_total` | counter | Failed TCP connects to the node. |
 | `wgportal_client_sessions_ended_total` | counter | By `reason`: `ping` = died, `switch` = left while working. |
 | `wgportal_client_auto_moves_total` | counter | The automatic transport choice moved on, `from` and `to`. |
+| `wgportal_client_speedtest_bps` | histogram | Speed tests users ran: the download from the node through the tunnel, bits per second. |
 | `wgportal_client_reporters` | gauge | Users (and own hosts) per `asn` in the last 24 h. |
 | `wgportal_probe_connect_seconds`, `_rtt_seconds` | histogram | Test sessions of your [`own_hosts`](../configuration/overview.md#own_hosts): time to connect, and the round trip inside. |
 | `wgportal_probe_download_bps` | histogram | Their download, bits per second. |

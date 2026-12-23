@@ -19,6 +19,7 @@ type fakeStatsSink struct {
 	moves     []clientapi.AutoMove
 	reporters map[string]int
 	probes    []clientapi.ProbeStats
+	speeds    []clientapi.SpeedStats
 }
 
 func (f *fakeStatsSink) ObserveClientLink(os, asn string, l clientapi.LinkStats) {
@@ -27,6 +28,10 @@ func (f *fakeStatsSink) ObserveClientLink(os, asn string, l clientapi.LinkStats)
 
 func (f *fakeStatsSink) ObserveClientProbe(_ string, p clientapi.ProbeStats) {
 	f.probes = append(f.probes, p)
+}
+
+func (f *fakeStatsSink) ObserveClientSpeedTest(_, _ string, s clientapi.SpeedStats) {
+	f.speeds = append(f.speeds, s)
 }
 
 func (f *fakeStatsSink) SetClientReporters(perAsn map[string]int) { f.reporters = perAsn }
@@ -85,4 +90,14 @@ func TestClientStats(t *testing.T) {
 	assert.Equal(t, []float64{10e9, 0}, []float64{l.PeakRxBps, l.PeakTxBps})
 	assert.Equal(t, []clientapi.SessionStats{{Seconds: 7 * 24 * 3600, Reason: "ping"}}, l.Sessions)
 	assert.Equal(t, []clientapi.AutoMove{{From: "plain", To: "awg"}}, sink.moves)
+
+	for _, s := range []clientapi.SpeedStats{{Jumper: "node-a", Transport: "awg", Bps: 1e30},
+		{Jumper: "node-a", Transport: "awg", Bps: 5}, {Jumper: "evil", Transport: "awg", Bps: 5}, {Jumper: "node-a", Transport: "awg"}} {
+		m.ClientStats(ctx, "p", "203.0.113.1", &clientapi.Stats{SpeedTest: &s, Links: []clientapi.LinkStats{ok}})
+		if len(sink.speeds) == 1 && s.Bps == 5 {
+			now = now.Add(statsInterval) // the second was dropped as too early; the rest is dropped as invalid
+		}
+	}
+	assert.Equal(t, []clientapi.SpeedStats{{Jumper: "node-a", Transport: "awg", Bps: 10e9}}, sink.speeds)
+	assert.Len(t, sink.links, maxLinks, "a speed test is a report of its own")
 }

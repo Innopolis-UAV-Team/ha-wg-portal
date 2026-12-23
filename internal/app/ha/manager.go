@@ -71,6 +71,7 @@ const probePeerName = "ha-probe (used by the HA orchestrator, do not delete)"
 // StatsSink takes the checked quality figures of the clients. It gets no peer, user or IP.
 type StatsSink interface {
 	ObserveClientLink(os, asn string, l clientapi.LinkStats)
+	ObserveClientSpeedTest(os, asn string, s clientapi.SpeedStats)
 	ObserveClientProbe(asn string, p clientapi.ProbeStats)
 	ObserveClientAutoMove(os, asn string, move clientapi.AutoMove)
 	SetClientReporters(perAsn map[string]int)

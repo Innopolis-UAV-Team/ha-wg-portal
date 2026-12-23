@@ -213,6 +213,17 @@ definitions:
                 description: '"" = any, or a node id'
                 type: string
         type: object
+    clientapi.SpeedStats:
+        properties:
+            Bps:
+                description: download, bits per second
+                format: float64
+                type: number
+            Jumper:
+                type: string
+            Transport:
+                type: string
+        type: object
     clientapi.Stats:
         properties:
             AutoMoves:
@@ -234,6 +245,10 @@ definitions:
                 items:
                     $ref: '#/definitions/clientapi.ProbeStats'
                 type: array
+            SpeedTest:
+                allOf:
+                    - $ref: '#/definitions/clientapi.SpeedStats'
+                description: set in a report of its own, everything else but Os is ignored then
         type: object
     clientapi.Transport:
         properties:

@@ -25,7 +25,11 @@ var statsTransports = []string{clientapi.TransportPlain, clientapi.TransportAwg,
 // report is dropped and never fails the poll. One of our own hosts that can run transport probes gets the peer for them.
 func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, clientIp string,
 	s *clientapi.Stats) *clientapi.Probe {
-	if m.stats == nil || !m.statsAllowed(id) {
+	limitKey := id
+	if s.SpeedTest != nil { // comes between two regular reports
+		limitKey += "/speed"
+	}
+	if m.stats == nil || !m.statsAllowed(limitKey) {
 		return nil
 	}
 	jumpers := []string{m.cfg.Ha.NodeId}
@@ -39,6 +43,11 @@ func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, cli
 		for _, n := range nodes {
 			jumpers = append(jumpers, n.NodeId)
 		}
+	}
+	if t := s.SpeedTest; t != nil && (!slices.Contains(jumpers, t.Jumper) ||
+		!slices.Contains(statsTransports, t.Transport) || t.Bps <= 0) {
+		slog.Debug("client stats: dropped an invalid speed test")
+		return nil
 	}
 	for _, l := range s.Links {
 		if !slices.Contains(jumpers, l.Jumper) || !slices.Contains(statsTransports, l.Transport) {
@@ -55,6 +64,12 @@ func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, cli
 	os := s.Os
 	if os != "windows" && os != "linux" {
 		os = "other"
+	}
+	if s.SpeedTest != nil {
+		t := *s.SpeedTest
+		t.Bps = clamp(t.Bps, maxBps)
+		m.stats.ObserveClientSpeedTest(os, asn, t)
+		return nil
 	}
 	for _, l := range s.Links[:min(len(s.Links), maxLinks)] {
 		m.stats.ObserveClientLink(os, asn, clampLink(l))

@@ -90,6 +90,7 @@ func TestClientMetrics(t *testing.T) {
 
 	m.ObserveClientProbe("AS1", clientapi.ProbeStats{Jumper: "alfa", Transport: "tls", Failed: true})
 	m.ObserveClientProbe("AS1", clientapi.ProbeStats{Jumper: "alfa", Transport: "awg", ConnectMs: 50, DownloadBps: 5e7})
+	m.ObserveClientSpeedTest("linux", "AS1", clientapi.SpeedStats{Jumper: "alfa", Transport: "awg", Bps: 5e7})
 	m.SetClientReporters(map[string]int{"gone": 1})
 	m.SetClientReporters(map[string]int{"other": 2})
 
@@ -103,6 +104,7 @@ func TestClientMetrics(t *testing.T) {
 		"wgportal_client_control_failed_total" + labels + " 1",
 		"wgportal_client_peak_rx_bps_count" + labels + " 1",
 		`wgportal_client_sessions_ended_total{asn="unknown",jumper="alfa",os="linux",reason="ping",transport="awg"} 1`,
+		`wgportal_client_speedtest_bps_sum{asn="AS1",jumper="alfa",os="linux",transport="awg"} 5e+07`,
 		`wgportal_probe_runs_total{asn="AS1",jumper="alfa",result="connect_failed",transport="tls"} 1`,
 		`wgportal_probe_runs_total{asn="AS1",jumper="alfa",result="connect_failed",transport="awg"} 0`,
 		`wgportal_probe_download_bps_sum{asn="AS1",jumper="alfa",transport="awg"} 5e+07`,

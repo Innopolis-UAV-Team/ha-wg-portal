@@ -61,6 +61,8 @@ const ExitLinkPrefix = "wgpj"
 type Live struct {
 	Exit         bool   // the coordinator made this host an exit: no tunnel, the ExitLinkPrefix links carry the traffic
 	Jumper       string // the jumper in use, or the config's endpoint before any coordinator answer
+	NodeId       string // its node id, "" before any coordinator answer
+	JumperIp     string // its address inside the tunnel, "" likewise
 	Transport    string // how it is reached now (clientapi.Transport*)
 	Jumpers      []clientapi.Jumper
 	Exits        []clientapi.Exit
@@ -98,6 +100,7 @@ func (h Hooks) report(c *client, exit bool) {
 	if c.resp != nil {
 		l.Jumpers, l.Exits, l.AssignedExit = c.resp.Jumpers, c.resp.Exits, c.resp.AssignedExit
 		l.PreferredJumper = c.resp.PreferredJumper
+		l.NodeId, l.JumperIp = c.jumper.NodeId, c.resp.JumperIp
 	}
 	h.Report(l)
 }

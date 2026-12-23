@@ -112,6 +112,15 @@ type Stats struct {
 
 	CanProbe bool         `json:",omitempty"` // this client can run transport probes: the coordinator may answer with Probe
 	Probes   []ProbeStats `json:",omitempty"`
+
+	SpeedTest *SpeedStats `json:",omitempty"` // set in a report of its own, everything else but Os is ignored then
+}
+
+// SpeedStats is the result of a speed test the user ran.
+type SpeedStats struct {
+	Jumper    string
+	Transport string
+	Bps       float64 // download, bits per second
 }
 
 // ProbeStats is one test session of one of our own hosts.

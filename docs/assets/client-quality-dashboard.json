@@ -877,6 +877,58 @@
           "range": true
         }
       ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Speed tests, median",
+      "description": "Run by users, mostly when something feels slow.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, transport) (rate(wgportal_client_speedtest_bps_bucket{jumper=~\"$jumper\",os=~\"$os\",asn=~\"$asn\"}[$window])))",
+          "legendFormat": "{{transport}}",
+          "range": true
+        }
+      ]
     }
   ]
 }
