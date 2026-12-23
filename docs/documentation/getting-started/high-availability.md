@@ -177,10 +177,12 @@ upgrades of both services. What this means:
   container, for example `docker compose -f docker-compose.ha-node.yml exec wg-portal wg show`.
 - **rp_filter.** `net` sets `net.ipv4.conf.all.rp_filter=2` (loose): replies from exits arrive on `wgx` with
   internet source addresses. `/proc/sys` is read-only inside the container, so it is set there.
-- **Client isolation.** To keep clients apart, write the rule as `-s <subnet> -d <subnet> -j DROP` (for example
-  `iptables -I FORWARD -s 10.11.12.0/24 -d 10.11.12.0/24 -j DROP` in `PostUp`), not as `-i wg0 -o wg0`: clients on
-  other nodes arrive through the mesh interfaces. wg-portal itself only accepts `wg0 <-> wgx+` and
-  `wg0 <-> wgm+`, never `wg0 -> wg0` or `wgm -> wgm`.
+- **Client isolation.** Keeping clients apart takes two rules in `PostUp`. A DROP in the filter table only covers
+  clients on the same node: wg-portal's own chain comes first and accepts the mesh (`wg0 <-> wgm+`). Clients on
+  other nodes need the DROP in the mangle table, which is evaluated before it:
+  `iptables -I FORWARD -s 10.11.12.0/24 -d 10.11.12.0/24 -j DROP; iptables -t mangle -A FORWARD -i wg0 -o wgm+
+  -s 10.11.12.0/24 -d 10.11.12.0/24 -j DROP`. To separate two subnets, add both rules for each direction. `PostUp`
+  only runs when the interface is created, so also run new rules once on every running node.
 - **Egress.** Tunnel traffic leaves with the host's address, like before. Peers are not reachable from the
   host's other networks, because these networks have no route into the container. IPv6 egress needs
   `enable_ipv6` on the compose network.
