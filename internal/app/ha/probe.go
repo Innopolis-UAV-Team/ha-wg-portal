@@ -16,6 +16,7 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 
+	"github.com/h44z/wg-portal/internal/awg"
 	"github.com/h44z/wg-portal/internal/domain"
 )
 
@@ -26,7 +27,8 @@ type ProbeTarget struct {
 	ClientKeys      domain.KeyPair
 	PresharedKey    domain.PreSharedKey
 	ClientAddress   netip.Addr
-	ProbeUrl        string // returns the caller IP as plain text
+	ProbeUrl        string            // returns the caller IP as plain text
+	Awg             map[string]string // the interface's AmneziaWG profile, Endpoint is its port then; nil: plain WireGuard
 }
 
 // Prober returns the egress IP that ProbeUrl observed when requested through the node.
@@ -35,7 +37,25 @@ type Prober func(ctx context.Context, t ProbeTarget) (string, error)
 // WireGuardProbe connects to the node with an in-process (userspace) WireGuard client, so the
 // orchestrator needs neither root nor a kernel interface, and requests ProbeUrl through the tunnel.
 func WireGuardProbe(ctx context.Context, t ProbeTarget) (string, error) {
-	tunDev, tnet, err := netstack.CreateNetTUN([]netip.Addr{t.ClientAddress}, nil, 1420)
+	mtu := awg.MaxMtu
+	if t.Awg != nil {
+		profile, err := awg.Parse(t.Awg)
+		if err != nil {
+			return "", fmt.Errorf("awg profile: %w", err)
+		}
+		node, err := netip.ParseAddrPort(t.Endpoint)
+		if err != nil {
+			return "", fmt.Errorf("node endpoint: %w", err)
+		}
+		translator, err := awg.Dial(profile, node)
+		if err != nil {
+			return "", fmt.Errorf("awg translator: %w", err)
+		}
+		defer translator.Close()
+		t.Endpoint = translator.Addr().String()
+		mtu = 1280 // room for the padding
+	}
+	tunDev, tnet, err := netstack.CreateNetTUN([]netip.Addr{t.ClientAddress}, nil, mtu)
 	if err != nil {
 		return "", fmt.Errorf("create netstack: %w", err)
 	}
