@@ -20,6 +20,7 @@ type HaNode struct {
 	LastHeartbeat     *time.Time `json:"LastHeartbeat"`
 	LastProbeAt       *time.Time `json:"LastProbeAt"`
 	LastProbeOk       bool       `json:"LastProbeOk"`
+	EnforcesRealms    bool       `json:"EnforcesRealms"` // false: too old, it does not isolate realms
 	LastProbeResult   string     `json:"LastProbeResult"`
 	ConsecutiveFails  int        `json:"ConsecutiveFails"`
 	ConnectedPeers    int        `json:"ConnectedPeers"` // fresh sessions seen by this node, HA probe peers excluded
@@ -84,6 +85,7 @@ func NewHaStatus(
 			LastHeartbeat:     n.LastHeartbeat,
 			LastProbeAt:       n.LastProbeAt,
 			LastProbeOk:       n.LastProbeOk,
+			EnforcesRealms:    n.EnforcesRealms(),
 			LastProbeResult:   n.LastProbeResult,
 			ConsecutiveFails:  n.ConsecutiveFails,
 			ConnectedPeers:    connectedPeers[n.NodeId],

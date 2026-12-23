@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,4 +189,36 @@ func TestOverlayGateAndMeshRoutes(t *testing.T) {
 		"192.168.60.0/24 dev 5 src 10.11.12.1",
 		"192.168.70.0/24 dev 5 src 10.11.12.1",
 	}, overlay(nil))
+}
+
+func TestRealmChains(t *testing.T) {
+	spec := domain.PolicySpec{Mesh: true, Interfaces: []domain.PolicyInterface{{
+		Name: "wg0", Addresses: []netip.Prefix{netip.MustParsePrefix("10.69.0.1/23")},
+		Exits: []domain.PolicyExit{{Slot: 1, TunnelIps: []netip.Addr{netip.MustParseAddr("10.69.0.9")}}},
+	}}}
+	fwd, acl, _ := chainRules(spec, families[0])
+	assert.Empty(t, acl)
+	assert.NotContains(t, fwd, []string{"-j", chainAcl})
+
+	spec.Realms = []domain.PolicyRealm{{Id: "ab"}}
+	spec.Masquerade = []netip.Prefix{netip.MustParsePrefix("10.69.2.0/24")}
+	fwd, acl, _ = chainRules(spec, families[0])
+	assert.Equal(t, []string{"-j", chainAcl}, fwd[0], "before the ACCEPTs for the mesh and the exits")
+	var lines []string
+	for _, r := range acl {
+		lines = append(lines, strings.Join(r, " "))
+	}
+	in, vpn := "-m set --match-set wgp-r-ab4 ", "-m set --match-set wgp-vpn4 "
+	assert.Equal(t, []string{
+		"-m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
+		"-d 10.69.0.9/32 -j RETURN",
+		in + "src " + in + "dst -j RETURN",
+		in + "src " + vpn + "dst -p tcp -j REJECT --reject-with tcp-reset",
+		in + "src " + vpn + "dst -j REJECT --reject-with icmp-admin-prohibited",
+		vpn + "src " + in + "dst -p tcp -j REJECT --reject-with tcp-reset",
+		vpn + "src " + in + "dst -j REJECT --reject-with icmp-admin-prohibited",
+	}, lines)
+	nat := natRules(spec, families[0])
+	assert.Equal(t, [][]string{{"-o", "wg0", "-j", "RETURN"}, {"-s", "10.69.2.0/24", "-j", "MASQUERADE"}}, nat[3:])
+	assert.Empty(t, aclRules(spec, families[1]), "IPv4 only")
 }

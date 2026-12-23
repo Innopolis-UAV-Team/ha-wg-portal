@@ -191,8 +191,18 @@ func (m Manager) ApplyPeerDefaults(ctx context.Context, in *domain.Interface) er
 		return fmt.Errorf("failed to find peers for interface %s: %w", in.Identifier, err)
 	}
 
+	realms, err := m.db.GetRealms(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to load realms: %w", err)
+	}
+
 	for i := range peers {
 		(&peers[i]).ApplyInterfaceDefaults(in)
+		for _, r := range interfaceRealms(realms, in.Identifier) {
+			if slices.ContainsFunc(peers[i].Interface.Addresses, r.Contains) { // a split tunnel still needs its realm
+				peers[i].AllowedIPsStr.TrySetValue(withSubnets(in.PeerDefAllowedIPsStr, r.Subnets()))
+			}
+		}
 
 		_, err := m.UpdatePeer(ctx, &peers[i])
 		if err != nil {

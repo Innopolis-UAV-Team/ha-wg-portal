@@ -99,6 +99,53 @@ func (r *SqlRepo) DeleteRoutingList(ctx context.Context, id string) error {
 	return nil
 }
 
+// GetRealms returns the realms of all interfaces with their users, ordered by name.
+func (r *SqlRepo) GetRealms(ctx context.Context) ([]domain.Realm, error) {
+	var realms []domain.Realm
+	if err := r.db.WithContext(ctx).Order("name, id").Find(&realms).Error; err != nil {
+		return nil, err
+	}
+	var users []domain.RealmUser
+	if err := r.db.WithContext(ctx).Order("user_identifier").Find(&users).Error; err != nil {
+		return nil, err
+	}
+	for i := range realms {
+		for _, u := range users {
+			if u.RealmId == realms[i].Id {
+				realms[i].Users = append(realms[i].Users, u.UserIdentifier)
+			}
+		}
+	}
+	return realms, nil
+}
+
+// SaveRealm creates or updates a realm and replaces its users.
+func (r *SqlRepo) SaveRealm(ctx context.Context, realm *domain.Realm) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(realm).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&domain.RealmUser{}, "realm_id = ?", realm.Id).Error; err != nil {
+			return err
+		}
+		for _, u := range realm.Users {
+			if err := tx.Create(&domain.RealmUser{RealmId: realm.Id, UserIdentifier: u}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (r *SqlRepo) DeleteRealm(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&domain.RealmUser{}, "realm_id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&domain.Realm{}, "id = ?", id).Error
+	})
+}
+
 func (r *SqlRepo) GetRoutingSettings(ctx context.Context) (*domain.RoutingSettings, error) {
 	var s domain.RoutingSettings
 	err := r.db.WithContext(ctx).Where("id = ?", domain.RoutingSettingsId).

@@ -177,7 +177,8 @@ upgrades of both services. What this means:
   container, for example `docker compose -f docker-compose.ha-node.yml exec wg-portal wg show`.
 - **rp_filter.** `net` sets `net.ipv4.conf.all.rp_filter=2` (loose): replies from exits arrive on `wgx` with
   internet source addresses. `/proc/sys` is read-only inside the container, so it is set there.
-- **Client isolation.** Keeping clients apart takes two rules in `PostUp`. A DROP in the filter table only covers
+- **Client isolation.** Use realms to separate groups of clients: see *Realms* in
+  [Exit nodes and routing policy](routing-policy.md). Without realms, keeping clients apart takes two rules in `PostUp`. A DROP in the filter table only covers
   clients on the same node: wg-portal's own chain comes first and accepts the mesh (`wg0 <-> wgm+`). Clients on
   other nodes need the DROP in the mangle table, which is evaluated before it:
   `iptables -I FORWARD -s 10.11.12.0/24 -d 10.11.12.0/24 -j DROP; iptables -t mangle -A FORWARD -i wg0 -o wgm+

@@ -72,7 +72,8 @@ func (r *SqlRepo) RegisterHaNode(ctx context.Context, node *domain.HaNode) error
 func (r *SqlRepo) TouchHaNodeHeartbeat(ctx context.Context, id string, at time.Time, version, meshPublicKey string,
 ) error {
 	res := r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).
-		Updates(map[string]any{"last_heartbeat": at, "version": version, "mesh_public_key": meshPublicKey})
+		Updates(map[string]any{"last_heartbeat": at, "version": version, "mesh_public_key": meshPublicKey,
+			"realms_enforced_at": at})
 	if res.Error != nil {
 		return res.Error
 	}

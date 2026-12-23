@@ -201,6 +201,7 @@ func main() {
 	apiV0EndpointWebsocket.StartBackgroundJobs(ctx)
 	apiV0EndpointHa := handlersV0.NewHaEndpoint(cfg, apiV0Auth, haManager)
 	apiV0EndpointRouting := handlersV0.NewRoutingEndpoint(apiV0Auth, routingManager)
+	apiV0EndpointRealms := handlersV0.NewRealmEndpoint(apiV0Auth, wireGuardManager)
 
 	apiFrontend := handlersV0.NewRestApi(apiV0Session,
 		apiV0EndpointAuth,
@@ -213,6 +214,7 @@ func main() {
 		apiV0EndpointWebsocket,
 		apiV0EndpointHa,
 		apiV0EndpointRouting,
+		apiV0EndpointRealms,
 	)
 
 	// endregion API v0 (SPA frontend)

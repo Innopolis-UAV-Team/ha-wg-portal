@@ -160,6 +160,17 @@ type PolicySpec struct {
 	MeshIndex int    // of this jumper, 0: none yet (no wgm links)
 	MeshKey   string // private key of this jumper's wgm links (<ha.data_dir>/mesh.key)
 	MeshLinks []PolicyMeshLink
+	// Realms are the isolated parts of the interfaces. VpnNetworks are all networks in the VPN, including those of the
+	// realms: what is in no realm is the main one. Both are IPv4 only.
+	Realms      []PolicyRealm
+	VpnNetworks []netip.Prefix
+	// Masquerade are the subnets wg-portal added itself (realms, overflow): no PostUp hook knows them.
+	Masquerade []netip.Prefix
+}
+
+type PolicyRealm struct {
+	Id       string         // of the domain.Realm, part of the ipset name
+	Networks []netip.Prefix // its subnets and the networks behind its peers
 }
 
 func (s PolicySpec) Enabled() bool { return len(s.Interfaces) > 0 }

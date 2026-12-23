@@ -122,7 +122,38 @@ func (m Manager) GetUserPeers(ctx context.Context, id domain.UserIdentifier) ([]
 }
 
 // PreparePeer prepares a new peer for the given interface with fresh keys and ip addresses.
+// The address is one of the current user's realm.
 func (m Manager) PreparePeer(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Peer, error) {
+	realm, err := m.userRealm(ctx, id, domain.GetUserInfo(ctx).Id)
+	if err != nil {
+		return nil, err
+	}
+	return m.preparePeer(ctx, id, realm)
+}
+
+// PrepareRealmPeer prepares a new peer like PreparePeer, with an address of the given realm ("": the main one).
+func (m Manager) PrepareRealmPeer(ctx context.Context, id domain.InterfaceIdentifier, realmId string) (
+	*domain.Peer, error) {
+	if err := domain.ValidateAdminAccessRights(ctx); err != nil {
+		return nil, err
+	}
+	if realmId == "" {
+		return m.preparePeer(ctx, id, nil)
+	}
+	realms, err := m.db.GetRealms(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load realms: %w", err)
+	}
+	for _, r := range interfaceRealms(realms, id) {
+		if r.Id == realmId {
+			return m.preparePeer(ctx, id, &r)
+		}
+	}
+	return nil, fmt.Errorf("unable to find realm %s: %w", realmId, domain.ErrNotFound)
+}
+
+func (m Manager) preparePeer(ctx context.Context, id domain.InterfaceIdentifier, realm *domain.Realm) (
+	*domain.Peer, error) {
 	if !m.cfg.Core.SelfProvisioningAllowed {
 		if err := domain.ValidateAdminAccessRights(ctx); err != nil {
 			return nil, err
@@ -144,9 +175,13 @@ func (m Manager) PreparePeer(ctx context.Context, id domain.InterfaceIdentifier)
 		return nil, fmt.Errorf("self provisioning is only allowed for server interfaces: %w", domain.ErrNoPermission)
 	}
 
-	ips, err := m.getFreshPeerIpConfig(ctx, iface)
+	ips, err := m.freshAddresses(ctx, iface, realm)
 	if err != nil {
 		return nil, fmt.Errorf("unable to get fresh ip addresses: %w", err)
+	}
+	allowedIPs := iface.PeerDefAllowedIPsStr
+	if realm != nil {
+		allowedIPs = withSubnets(allowedIPs, realm.Subnets())
 	}
 
 	kp, err := domain.NewFreshKeypair()
@@ -172,7 +207,7 @@ func (m Manager) PreparePeer(ctx context.Context, id domain.InterfaceIdentifier)
 		UpdatedAt:           time.Now(),
 		Endpoint:            domain.NewConfigOption(iface.PeerDefEndpoint, true),
 		EndpointPublicKey:   domain.NewConfigOption(iface.PublicKey, true),
-		AllowedIPsStr:       domain.NewConfigOption(iface.PeerDefAllowedIPsStr, true),
+		AllowedIPsStr:       domain.NewConfigOption(allowedIPs, true),
 		ExtraAllowedIPsStr:  "",
 		PresharedKey:        pk,
 		PersistentKeepalive: domain.NewConfigOption(iface.PeerDefPersistentKeepalive, true),
@@ -309,7 +344,11 @@ func (m Manager) CreateMultiplePeers(
 	createdPeers := make([]domain.Peer, 0, len(r.UserIdentifiers))
 
 	for _, id := range r.UserIdentifiers {
-		freshPeer, err := m.PreparePeer(ctx, interfaceId)
+		realm, err := m.userRealm(ctx, interfaceId, domain.UserIdentifier(id))
+		if err != nil {
+			return nil, err
+		}
+		freshPeer, err := m.preparePeer(ctx, interfaceId, realm)
 		if err != nil {
 			return nil, fmt.Errorf("failed to prepare peer for interface %s: %w", interfaceId, err)
 		}
@@ -631,46 +670,6 @@ func (m Manager) savePeers(ctx context.Context, peers ...*domain.Peer) error {
 	return nil
 }
 
-func (m Manager) getFreshPeerIpConfig(ctx context.Context, iface *domain.Interface) (ips []domain.Cidr, err error) {
-	if iface.PeerDefNetworkStr == "" {
-		return []domain.Cidr{}, nil // cannot suggest new ip addresses if there is no subnet
-	}
-
-	networks, err := domain.CidrsFromString(iface.PeerDefNetworkStr)
-	if err != nil {
-		err = fmt.Errorf("failed to parse default network address: %w", err)
-		return
-	}
-
-	existingIps, err := m.db.GetUsedIpsPerSubnet(ctx, networks)
-	if err != nil {
-		err = fmt.Errorf("failed to get existing IP addresses: %w", err)
-		return
-	}
-
-	for _, network := range networks {
-		used := make(map[string]bool, len(existingIps[network])+1)
-		for _, usedIp := range existingIps[network] {
-			used[usedIp.Addr] = true
-		}
-		if network.IsV4() && network.NetLength < 31 {
-			used[network.BroadcastAddr().Addr] = true
-		}
-
-		ip := network.NextAddr()
-		for network.Contains(ip) && used[ip.Addr] {
-			ip = ip.NextAddr()
-		}
-		if !network.Contains(ip) { // never run on into the next subnet, it may belong to others
-			return nil, fmt.Errorf("ip space on subnet %s is exhausted", network.String())
-		}
-
-		ips = append(ips, ip.HostAddr())
-	}
-
-	return
-}
-
 // validatePeerAddresses rejects new addresses that the interface or another of its peers already has: WireGuard would
 // silently move the address to the peer that is saved last. Addresses the peer already had are not checked, so a
 // duplicate from before this check can still be edited, transferred and disabled.
@@ -821,7 +820,11 @@ func (m Manager) prepareDefaultPeer(ctx context.Context, iface *domain.Interface
 		return nil, nil // skip creation if a peer already exists for this interface
 	}
 
-	peer, err := m.PreparePeer(ctx, iface.Identifier)
+	realm, err := m.userRealm(ctx, iface.Identifier, user.Identifier)
+	if err != nil {
+		return nil, err
+	}
+	peer, err := m.preparePeer(ctx, iface.Identifier, realm)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create default peer for interface %s: %w", iface.Identifier, err)
 	}

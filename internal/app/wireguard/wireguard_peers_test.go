@@ -2,6 +2,7 @@ package wireguard
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,6 +63,7 @@ type mockDB struct {
 	savedPeers map[domain.PeerIdentifier]*domain.Peer
 	iface      *domain.Interface
 	interfaces []domain.Interface
+	realms     []domain.Realm
 	users      []domain.User
 }
 
@@ -134,6 +136,16 @@ func (f *mockDB) SavePeer(
 		return err
 	}
 	f.savedPeers[updated.Identifier] = updated
+	return nil
+}
+func (f *mockDB) GetRealms(context.Context) ([]domain.Realm, error) { return f.realms, nil }
+func (f *mockDB) SaveRealm(_ context.Context, realm *domain.Realm) error {
+	f.realms = slices.DeleteFunc(f.realms, func(r domain.Realm) bool { return r.Id == realm.Id })
+	f.realms = append(f.realms, *realm)
+	return nil
+}
+func (f *mockDB) DeleteRealm(_ context.Context, id string) error {
+	f.realms = slices.DeleteFunc(f.realms, func(r domain.Realm) bool { return r.Id == id })
 	return nil
 }
 func (f *mockDB) DeletePeer(ctx context.Context, id domain.PeerIdentifier) error { return nil }

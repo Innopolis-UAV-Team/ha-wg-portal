@@ -136,7 +136,7 @@ const userDisplayName = computed(() => {
       </button>
 
       <div id="navbarTop" class="collapse navbar-collapse">
-        <ul class="navbar-nav me-auto">
+        <ul class="navbar-nav me-auto flex-wrap">
           <li class="nav-item">
             <RouterLink :to="{ name: 'home' }" class="nav-link">{{ $t('menu.home') }}</RouterLink>
           </li>
@@ -157,6 +157,9 @@ const userDisplayName = computed(() => {
           </li>
           <li v-if="auth.IsAuthenticated && auth.IsAdmin" class="nav-item">
             <RouterLink :to="{ name: 'routing' }" class="nav-link">Routing</RouterLink>
+          </li>
+          <li v-if="auth.IsAuthenticated && auth.IsAdmin" class="nav-item">
+            <RouterLink :to="{ name: 'realms' }" class="nav-link">Realms</RouterLink>
           </li>
         </ul>
 

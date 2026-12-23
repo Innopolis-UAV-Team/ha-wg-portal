@@ -330,6 +330,34 @@ func TestPeerNetworks(t *testing.T) {
 	assert.Equal(t, []string{"10.99.0.2/32", "192.168.60.0/24", "fd01::/64"}, s)
 }
 
+func TestAddRealms(t *testing.T) {
+	iface := &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer,
+		Addresses: cidrs("10.69.0.1/23"), PeerDefNetworkStr: "10.69.0.1/24"}
+	peers := []domain.Peer{
+		{Identifier: "main", ExtraAllowedIPsStr: "10.42.0.0/24", Interface: domain.PeerInterfaceConfig{Addresses: cidrs("10.69.0.2/32")}},
+		{Identifier: "guest", ExtraAllowedIPsStr: "10.43.0.0/24", Interface: domain.PeerInterfaceConfig{Addresses: cidrs("10.69.1.2/32")}},
+		{Identifier: "exit", ExtraAllowedIPsStr: "0.0.0.0/0", Interface: domain.PeerInterfaceConfig{Addresses: cidrs("10.69.0.3/32")}},
+	}
+	nets := func(s string) (res []netip.Prefix) {
+		for _, c := range cidrs(s) {
+			res = append(res, c.Prefix())
+		}
+		return res
+	}
+
+	spec := domain.PolicySpec{}
+	addRealms(&spec, iface, peers, []domain.Realm{{Id: "x", InterfaceIdentifier: "wg1", SubnetsStr: "10.70.0.0/24"}})
+	assert.Empty(t, spec.Realms, "a realm of another interface")
+	assert.Empty(t, spec.Masquerade, "without realms PostUp masquerades, as before")
+
+	spec = domain.PolicySpec{}
+	addRealms(&spec, iface, peers, []domain.Realm{{Id: "g", InterfaceIdentifier: "wg0", SubnetsStr: "10.69.1.0/24"}})
+	assert.Equal(t, []domain.PolicyRealm{{Id: "g", Networks: nets("10.43.0.0/24,10.69.1.0/24,10.69.1.2/32")}}, spec.Realms)
+	assert.Equal(t, nets("10.69.0.0/24,10.69.1.0/24"), spec.Masquerade)
+	assert.Contains(t, spec.VpnNetworks, nets("10.42.0.0/24")[0], "guests must not reach the networks behind main peers")
+	assert.NotContains(t, spec.VpnNetworks, nets("0.0.0.0/0")[0], "that would block the internet")
+}
+
 func TestAllocateSlots(t *testing.T) {
 	used := reservedSlots([]domain.Interface{{ListenPort: 51820}, {ListenPort: 51902}})
 	assert.Equal(t, map[int]bool{2: true}, used)

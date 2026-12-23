@@ -25,6 +25,7 @@ const TopicUserEnabled = "user:enabled"
 
 const TopicInterfaceCreated = "interface:created"
 const TopicInterfaceUpdated = "interface:updated"
+const TopicRealmsChanged = "realms:changed"
 const TopicInterfaceDeleted = "interface:deleted"
 const TopicInterfaceStatsUpdated = "interface:stats:updated"
 

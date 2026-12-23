@@ -1,6 +1,6 @@
 # Realms, config requests, transfer and ACLs
 
-Status: designed 2026-12-23. Step 1 (address checks, transfer) is implemented; steps 2 to 4 are not. It builds on
+Status: designed 2026-12-23. Steps 1 (address checks, transfer) and 2 (realms) are implemented; steps 3 and 4 are not. It builds on
 `docs/design/jumpers.md` (overlay, mesh, `WGP-FWD`). Keep this file updated when the implementation diverges.
 
 ## Why
@@ -29,21 +29,21 @@ Status: designed 2026-12-23. Step 1 (address checks, transfer) is implemented; s
   exist and be enabled. Every change of owner, also through the edit dialog, writes an audit entry with both owners.
 - A previous owner who still has the config can keep using it. To prevent that, change the keys in the edit dialog.
 
-## Step 2: realms
+## Step 2: realms (implemented)
 ```go
 type Realm struct {
 	Id                  string              // random hex, no auto increment (Galera)
 	Name                string
 	InterfaceIdentifier InterfaceIdentifier
-	Subnets             string              // comma separated, in allocation order; grows by itself
-	IsMain              bool                // one per interface: users without a realm belong to it
+	SubnetsStr          string              // comma separated, in allocation order; grows by itself
 }
 type RealmUser struct{ RealmId string; UserIdentifier UserIdentifier } // both primary key
 ```
 - **Membership follows the address.** A peer is in the realm whose subnet contains its address; nothing is stored on
   the peer, so the UI and the firewall cannot disagree. Creating `guests` on `10.69.1.0/24` adopts today's guests with
   their configs unchanged. Subnets of realms never overlap. A peer outside every realm counts as `main`.
-- **Migration:** `main` is created per server interface from its default peer networks.
+- **`main` has no row.** It is the interface's default peer networks, minus the subnets of the other realms. Nothing has to
+  be migrated, and the default networks in the interface dialog stay the one place to change it.
 - **Realm subnets become interface addresses** (`10.69.2.1/24`). The overlay, exit masquerading, anti-spoofing, the DNS
   forwarder and the poll's `Subnets` all derive from the interface addresses, so they follow without changes. If the
   first address is taken by a peer (possible in `10.69.1.0/24`), the lowest free one is used. `JumperIp` is the first
@@ -55,28 +55,36 @@ type RealmUser struct{ RealmId string; UserIdentifier UserIdentifier } // both p
 - **Limit of overflow:** plain clients whose config says `AllowedIPs = 10.69.0.0/24` do not reach peers in the new
   segment, and drop packets from them, until they download the config again. Internet access is not affected. The realm
   page shows how full each realm is, so the admin sees it coming.
-- **Users:** the realms assigned to them, or `main` if there are none. Transfer ignores this: the admin decides.
+- **Users:** at most one realm per interface, or `main` if there is none. Transfer ignores this: the admin decides. The
+  assignment survives deleting the user, so that someone who is synced again does not end up in `main`.
+- **Deleting a realm** puts its peers into `main`, so creating one on an existing subnet can be undone. It is refused while
+  peers live in a subnet that was added for the realm, as that is removed with it.
+- **Several default networks:** a new peer gets one IPv4 address, from the first network with space, no longer one of each.
 - **Moving a peer** to another realm gives it a new address, so its device needs the new config. Keys stay.
 - IPv4 only. An interface with IPv6 addresses is refused, as its IPv6 traffic would not be isolated.
 
 ### Enforcement
-Every jumper enforces, in a new chain `WGP-ACL` jumped from `WGP-FWD` after the anti-spoofing DROPs. The anti-spoofing
-ACCEPT for exit tunnel IPs moves below it, otherwise exits would skip realms. One ipset per realm holds its subnets and
-the networks behind its peers.
+Every jumper enforces, in a new chain `WGP-ACL` that is the first jump in `WGP-FWD`, before every ACCEPT there. It only
+returns or rejects, so the anti-spoofing rules still apply after it. One ipset per realm holds its subnets and
+the networks behind its peers, and `wgp-vpn4` holds all VPN networks.
 
 1. `ESTABLISHED,RELATED`: return
-2. ACL rules in order (step 4)
-3. same realm: return
-4. from one realm to another: REJECT
+2. to the tunnel address of an exit: return
+3. ACL rules in order (step 4)
+4. same realm: return
+5. between a realm and any VPN network: REJECT
 
 Internet traffic matches no rule, and neither does traffic to the jumper itself (DNS, portal). WireGuard only accepts a
 peer's own addresses as source, so matching on addresses is safe.
 
-- **Chains must be replaced atomically** with `iptables-restore`. Today `applyChains` flushes and refills, and each time
-  the realms would be open for a moment.
-- `PolicySpec.Enabled` must be true with realms alone.
-- **Nodes first:** an older node ignores realms and lets everything through. The realm page warns while a node runs a
-  version without realms.
+- **Chains are replaced atomically** with `iptables-restore`. Flushing and refilling them would open the realms for a
+  moment on every change.
+- **Masquerading:** `PostUp` only knows the original network, so `WGP-NAT` masquerades every subnet once there are realms.
+- **A node that starts from nothing** (host reboot) had `wg0` 0.16 s before the realm rules in the lab, and the first
+  handshake after them. Updating the container keeps the interface and the rules.
+- **Nodes first:** an older node ignores realms and lets everything through. Nodes that enforce them write
+  `RealmsEnforcedAt` with their heartbeat, and the realm page warns about those where it is behind (also after a rollback).
+- **Networks behind main peers** (`ExtraAllowedIPs`) are closed to the other realms too. The `PostUp` DROPs did not do that.
 
 ## Step 3: requests
 `PeerRequest`: id, user, realm, name, purpose, status (`pending`, `approved`, `rejected`), decided by and at, reason, peer.
@@ -116,8 +124,7 @@ Ports and protocols in rules, users as rule subjects, IPv6 realms.
   InnoAccess pings them and falls back to split tunnel when no exit answers. So `WGP-ACL` lets every realm reach exit
   tunnel addresses.
 - Remove the `PostUp` DROPs (filter and mangle) once every node enforces realms, not before: they would also block what an ACL allows.
-- The default peer network is `10.69.0.1/23`, so allocation runs into the guests after `10.69.0.254`, even with step 1.
-  The user changed it to a
-  `/24` on 2026-12-23 (peer defaults only, the interface address stays `/23`).
+- The default peer network was still `10.69.0.1/23` in the afternoon of 2026-12-23, so allocation runs into the guests
+  after `10.69.0.254` until it is a `/24` or the `guests` realm exists.
 - The default allowed IPs are `0.0.0.0/0`: configs created with them reach overflow segments and other realms as they
   are. Only configs with a narrower list need a new download.
