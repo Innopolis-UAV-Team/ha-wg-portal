@@ -37,6 +37,9 @@ func (n HaNode) EnforcesRealms() bool {
 	return n.RealmsEnforcedAt != nil && n.LastHeartbeat != nil && n.RealmsEnforcedAt.Equal(*n.LastHeartbeat)
 }
 
+// DisguisesMesh is false if the node only speaks plain WireGuard on its mesh links.
+func (n HaNode) DisguisesMesh() bool { return n.EnforcesRealms() } // both came with the same version
+
 // EffectiveEndpoint returns Endpoint, or PublicIp:port when the admin set none.
 func (n HaNode) EffectiveEndpoint(port int) string {
 	if n.Endpoint != "" {

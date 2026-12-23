@@ -3,7 +3,9 @@ package policyroute
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/h44z/wg-portal/internal/awg"
 	"github.com/h44z/wg-portal/internal/domain"
 )
 
@@ -21,6 +24,13 @@ const (
 	meshKeepalive  = 25 * time.Second
 )
 
+// meshAwgLink is everything a mesh link's translator depends on.
+type meshAwgLink struct {
+	key  wgtypes.Key
+	self int
+	link domain.PolicyMeshLink
+}
+
 func meshLinkName(index int) string { return meshLinkPrefix + strconv.Itoa(index) }
 
 // applyMeshLinks creates and configures wgm<j> for every other jumper j in spec.MeshLinks and deletes the other wgm
@@ -28,11 +38,16 @@ func meshLinkName(index int) string { return meshLinkPrefix + strconv.Itoa(index
 func (c *Controller) applyMeshLinks(spec domain.PolicySpec, links map[string]netlink.Link) (map[int]netlink.Link,
 	error) {
 	meshLinks := map[int]netlink.Link{}
+	translators := map[meshAwgLink]bool{} // wanted
 	if spec.HasOverlay() && spec.MeshIndex > 0 && spec.MeshKey != "" && len(spec.MeshLinks) > 0 {
 		key, err := wgtypes.ParseKey(spec.MeshKey)
 		if err != nil {
 			return nil, fmt.Errorf("mesh key: %w", err)
 		}
+		for _, l := range spec.MeshLinks {
+			translators[meshAwgLink{key, spec.MeshIndex, l}] = l.Awg
+		}
+		c.closeMeshAwg(translators) // first, their ports may be needed
 		wg, err := wgctrl.New()
 		if err != nil {
 			return nil, fmt.Errorf("wgctrl: %w", err)
@@ -49,7 +64,19 @@ func (c *Controller) applyMeshLinks(spec domain.PolicySpec, links map[string]net
 			if err != nil {
 				return nil, fmt.Errorf("mesh interface %s: %w", name, err)
 			}
-			cfg, err := meshConfig(key, spec.MeshIndex, l, dev.Peers)
+			var translator *net.UDPAddr
+			if l.Awg {
+				if dev.ListenPort == domain.MeshPortBase+l.Index { // the translator takes the port over
+					port := domain.MeshLocalPortBase + l.Index
+					if err := wg.ConfigureDevice(name, wgtypes.Config{ListenPort: &port}); err != nil {
+						return nil, fmt.Errorf("mesh interface %s: %w", name, err)
+					}
+				}
+				if translator, err = c.dialMeshAwg(meshAwgLink{key, spec.MeshIndex, l}); err != nil {
+					return nil, fmt.Errorf("mesh interface %s: %w", name, err)
+				}
+			}
+			cfg, err := meshConfig(key, spec.MeshIndex, l, translator, dev.Peers)
 			if err != nil {
 				return nil, fmt.Errorf("mesh interface %s: %w", name, err)
 			}
@@ -66,7 +93,44 @@ func (c *Controller) applyMeshLinks(spec domain.PolicySpec, links map[string]net
 			meshLinks[l.Index] = link
 		}
 	}
-	return meshLinks, deleteLinks(meshLinkPrefix, domain.MeshPortBase, meshLinks)
+	c.closeMeshAwg(translators)
+	return meshLinks, deleteLinks(meshLinkPrefix, meshLinks, domain.MeshPortBase, domain.MeshLocalPortBase)
+}
+
+func (c *Controller) closeMeshAwg(keep map[meshAwgLink]bool) {
+	for l, t := range c.meshAwg {
+		if !keep[l] {
+			_ = t.Close()
+			delete(c.meshAwg, l)
+		}
+	}
+}
+
+// dialMeshAwg returns the endpoint of the link's translator and starts it if it is not running.
+func (c *Controller) dialMeshAwg(l meshAwgLink) (*net.UDPAddr, error) {
+	t, ok := c.meshAwg[l]
+	if !ok {
+		pub, err := wgtypes.ParseKey(l.link.PublicKey)
+		if err != nil {
+			return nil, fmt.Errorf("mesh public key of jumper %d: %w", l.link.Index, err)
+		}
+		ip, err := netip.ParseAddr(l.link.Ip)
+		if err != nil {
+			return nil, fmt.Errorf("public IP of jumper %d: %w", l.link.Index, err)
+		}
+		profile, err := awg.MeshProfile(l.key[:], pub[:])
+		if err != nil {
+			return nil, err
+		}
+		jumper := netip.AddrPortFrom(ip.Unmap(), uint16(domain.MeshPortBase+l.self))
+		wgm := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(domain.MeshLocalPortBase+l.link.Index))
+		if t, err = awg.DialMesh(profile, jumper, domain.MeshPortBase+l.link.Index, wgm); err != nil {
+			return nil, fmt.Errorf("awg translator: %w", err)
+		}
+		c.meshAwg[l] = t
+		slog.Info("policyroute: mesh link is disguised (awg)", "interface", meshLinkName(l.link.Index), "jumper", jumper)
+	}
+	return net.UDPAddrFromAddrPort(t.Addr()), nil
 }
 
 // meshMtu is the smallest MTU of the server interfaces, 1420 if none is present.
@@ -84,10 +148,10 @@ func meshMtu(links map[string]netlink.Link) int {
 }
 
 // meshConfig configures wgm<l.Index> on jumper self: it listens on MeshPortBase + l.Index and has one peer, the
-// other jumper at its PublicIp:MeshPortBase + self. Other peers are removed; the peer is updated in place, never
-// replaced, so its session survives.
-func meshConfig(key wgtypes.Key, self int, l domain.PolicyMeshLink, existing []wgtypes.Peer) (wgtypes.Config,
-	error) {
+// other jumper at its PublicIp:MeshPortBase + self. With a translator, that one has the port and is the endpoint. Other
+// peers are removed; the peer is updated in place, never replaced, so its session survives.
+func meshConfig(key wgtypes.Key, self int, l domain.PolicyMeshLink, translator *net.UDPAddr, existing []wgtypes.Peer,
+) (wgtypes.Config, error) {
 	pub, err := wgtypes.ParseKey(l.PublicKey)
 	if err != nil {
 		return wgtypes.Config{}, fmt.Errorf("mesh public key of jumper %d: %w", l.Index, err)
@@ -95,6 +159,10 @@ func meshConfig(key wgtypes.Key, self int, l domain.PolicyMeshLink, existing []w
 	ip := net.ParseIP(l.Ip)
 	if ip == nil {
 		return wgtypes.Config{}, fmt.Errorf("public IP %q of jumper %d is invalid", l.Ip, l.Index)
+	}
+	port, endpoint := domain.MeshPortBase+l.Index, &net.UDPAddr{IP: ip, Port: domain.MeshPortBase + self}
+	if translator != nil {
+		port, endpoint = domain.MeshLocalPortBase+l.Index, translator
 	}
 	var peers []wgtypes.PeerConfig
 	for _, p := range existing {
@@ -104,10 +172,9 @@ func meshConfig(key wgtypes.Key, self int, l domain.PolicyMeshLink, existing []w
 	}
 	keepalive := meshKeepalive
 	peers = append(peers, wgtypes.PeerConfig{PublicKey: pub,
-		Endpoint:                    &net.UDPAddr{IP: ip, Port: domain.MeshPortBase + self},
+		Endpoint:                    endpoint,
 		PersistentKeepaliveInterval: &keepalive, ReplaceAllowedIPs: true,
 		AllowedIPs: []net.IPNet{*defaultDst(families[0]), *defaultDst(families[1])}})
-	port := domain.MeshPortBase + l.Index
 	return wgtypes.Config{PrivateKey: &key, ListenPort: &port, Peers: peers}, nil
 }
 

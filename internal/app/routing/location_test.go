@@ -48,6 +48,10 @@ func TestMeshGateAndLocation(t *testing.T) {
 	assert.Equal(t, "mesh-key-a", spec.MeshKey)
 	assert.Equal(t, []domain.PolicyMeshLink{{Index: 2, PublicKey: "pub-b", Ip: "192.168.77.12"}}, spec.MeshLinks)
 	assert.Empty(t, spec.Interfaces[0].MeshRoutes)
+	// b's heartbeat says that its version disguises the mesh
+	require.NoError(t, repo.TouchHaNodeHeartbeat(ctx, "b", time.Now(), "v", "pub-b"))
+	require.NoError(t, m.Apply(ctx))
+	assert.True(t, policy.specs[len(policy.specs)-1].MeshLinks[0].Awg)
 	require.NoError(t, repo.ReplaceExitCandidates(ctx, "wg0", []domain.ExitCandidate{{InterfaceIdentifier: "wg0",
 		PeerIdentifier: "exit-a", Slot: 1}}))
 

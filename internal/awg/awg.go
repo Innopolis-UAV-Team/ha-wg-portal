@@ -4,6 +4,7 @@
 package awg
 
 import (
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -93,6 +94,31 @@ func Parse(opts map[string]string) (*Profile, error) {
 			sizes[TypeInitiation]-sizes[TypeCookie])
 	}
 	return p, nil
+}
+
+// MeshProfile returns the profile of the link between two jumpers. Both derive the same one from their own private and
+// the other's public WireGuard key, so there is nothing to configure, and each link looks different.
+func MeshProfile(private, public []byte) (*Profile, error) {
+	priv, err := ecdh.X25519().NewPrivateKey(private)
+	if err != nil {
+		return nil, fmt.Errorf("private key: %w", err)
+	}
+	pub, err := ecdh.X25519().NewPublicKey(public)
+	if err != nil {
+		return nil, fmt.Errorf("public key: %w", err)
+	}
+	shared, err := priv.ECDH(pub)
+	if err != nil {
+		return nil, fmt.Errorf("public key: %w", err)
+	}
+	r := blake2s.Sum256(append([]byte("wg-portal mesh sizes"), shared...))
+	n := func(i, from, count int) int { return from + int(r[i])%count }
+	return &Profile{
+		key: blake2s.Sum256(append([]byte("wg-portal mesh key"), shared...)),
+		jc:  n(0, 3, 5), jmin: n(1, 40, 40), jmax: n(2, 200, 256),
+		// S4 is at most 20: MTU 1420 still fits a 1500 path over IPv4
+		s: [5]int{TypeInitiation: n(3, 16, 64), TypeResponse: n(4, 16, 64), TypeCookie: n(5, 16, 64), TypeData: n(6, 12, 9)},
+	}, nil
 }
 
 // CheckMtu reports whether data messages of a tunnel with this MTU still fit the path with their padding.

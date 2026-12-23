@@ -29,7 +29,8 @@ func (c ExitCandidate) Healthy(now time.Time) bool {
 const (
 	MaxExitSlot        = 63    // also the highest HaNode.MeshIndex
 	ExitPortBase       = 51900 // wgx<slot> listens on ExitPortBase + slot
-	MeshPortBase       = 51700 // on node i, wgm<j> listens on MeshPortBase + j and sends to MeshPortBase + i
+	MeshPortBase       = 51700 // node i gets node j's mesh packets on MeshPortBase + j and sends to MeshPortBase + i
+	MeshLocalPortBase  = 51600 // wgm<j> of a disguised link listens here + j, only for its translator
 	ExitPollFresh      = 90 * time.Second
 	ExitHandshakeFresh = 180 * time.Second // a wgx handshake younger than this makes the exit usable on a jumper
 )
@@ -210,6 +211,7 @@ type PolicyMeshLink struct {
 	Index     int    // the other jumper's MeshIndex
 	PublicKey string // its MeshPublicKey
 	Ip        string // its PublicIp
+	Awg       bool   // disguised as AmneziaWG; false: the other jumper is too old for it
 }
 
 type PolicyMeshRoute struct {

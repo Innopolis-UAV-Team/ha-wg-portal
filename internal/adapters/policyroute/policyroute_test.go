@@ -118,7 +118,7 @@ func TestMeshConfig(t *testing.T) {
 	link := domain.PolicyMeshLink{Index: 2, PublicKey: other.PublicKey().String(), Ip: "192.168.77.12"}
 
 	// node 1: wgm2 listens on 51702 and sends to node 2's wgm1 on 51701
-	cfg, err := meshConfig(key, 1, link, []wgtypes.Peer{{PublicKey: stale.PublicKey()}, {PublicKey: other.PublicKey()}})
+	cfg, err := meshConfig(key, 1, link, nil, []wgtypes.Peer{{PublicKey: stale.PublicKey()}, {PublicKey: other.PublicKey()}})
 	require.NoError(t, err)
 	assert.Equal(t, 51702, *cfg.ListenPort)
 	assert.False(t, cfg.ReplacePeers, "the peer is updated in place, so its session survives")
@@ -132,7 +132,12 @@ func TestMeshConfig(t *testing.T) {
 	require.Len(t, p.AllowedIPs, 2)
 	assert.Equal(t, []string{"0.0.0.0/0", "::/0"}, []string{p.AllowedIPs[0].String(), p.AllowedIPs[1].String()})
 
-	_, err = meshConfig(key, 1, domain.PolicyMeshLink{Index: 2, PublicKey: link.PublicKey, Ip: "nope"}, nil)
+	cfg, err = meshConfig(key, 1, link, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 51602, *cfg.ListenPort, "the translator has the public port")
+	assert.Equal(t, "127.0.0.1:40000", cfg.Peers[0].Endpoint.String())
+
+	_, err = meshConfig(key, 1, domain.PolicyMeshLink{Index: 2, PublicKey: link.PublicKey, Ip: "nope"}, nil, nil)
 	assert.Error(t, err)
 }
 

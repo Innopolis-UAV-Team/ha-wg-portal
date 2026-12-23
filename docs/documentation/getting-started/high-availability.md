@@ -53,6 +53,11 @@ users ─udp─> a.vpn.example.com ──> NODE A    b.vpn ──> NODE B    c.v
     - on node i, `wgm<j>` listens on `51700 + j` and its one peer, node j, is at `<j's public IP>:51700 + i`,
       with allowed IPs `0.0.0.0/0` and `::/0` and a keepalive of 25 s; the MTU is the smallest of the server
       interfaces;
+    - between two nodes that both support it, the link is disguised as AmneziaWG, because some networks and
+      providers block WireGuard between servers too. There is nothing to configure: both ends derive the
+      disguise from their mesh keys, and the ports between the nodes stay the same. `wgm<j>` then listens on
+      `51600 + j` and sends to a translator on `127.0.0.1` inside wg-portal, so `wg show` shows a loopback
+      endpoint. A link to an older node stays plain WireGuard;
     - each node's public IP must be reachable from the other nodes on its published mesh range
       (`51701-51763/udp`). There is no multi-hop: if the link between two nodes is blocked, their clients cannot
       reach each other.
@@ -520,6 +525,12 @@ With more than one node the overlay table, rule 5100 and the `WGP-FWD`/`WGP-NAT`
 [routing policy](routing-policy.md) are applied even without exits and lists, so clients on different nodes reach
 each other through `wgm<j>`. Nodes that joined before the mesh create their `mesh.key` on the next start. Until a
 node has published its key, the others have no `wgm` link to it and route its clients by the subnet route.
+
+A link changes to the [AmneziaWG disguise](#how-it-works) by itself within seconds of the second of its nodes being
+updated, and back if one of them is rolled back. Traffic between clients on these two nodes pauses for about 10 s
+then, and for the moment wg-portal restarts, because the translator runs inside it. The disguise costs CPU time and
+throughput (in our lab about 300 instead of 1500 Mbit/s). This concerns only traffic between clients on different
+nodes; internet traffic does not use the mesh.
 
 ### Replacing the orchestrator
 
