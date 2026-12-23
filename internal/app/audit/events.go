@@ -13,6 +13,7 @@ type InterfaceEvent struct {
 }
 
 type PeerEvent struct {
-	Peer   domain.Peer
-	Action string
+	Peer          domain.Peer
+	Action        string
+	PreviousOwner domain.UserIdentifier // only for the action "transfer"
 }

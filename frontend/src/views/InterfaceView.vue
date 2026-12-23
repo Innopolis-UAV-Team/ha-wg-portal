@@ -2,6 +2,7 @@
 import PeerViewModal from "@/components/PeerViewModal.vue";
 import PeerEditModal from "@/components/PeerEditModal.vue";
 import PeerMultiCreateModal from "@/components/PeerMultiCreateModal.vue";
+import PeerTransferModal from "@/components/PeerTransferModal.vue";
 import InterfaceEditModal from "@/components/InterfaceEditModal.vue";
 import InterfaceViewModal from "@/components/InterfaceViewModal.vue";
 import Pagination from "@/components/Pagination.vue";
@@ -24,6 +25,7 @@ const { t } = useI18n()
 const viewedPeerId = ref("")
 const editPeerId = ref("")
 const multiCreatePeerId = ref("")
+const transferVisible = ref(false)
 const editInterfaceId = ref("")
 const viewedInterfaceId = ref("")
 const haNodes = ref([])
@@ -172,6 +174,7 @@ onMounted(async () => {
   <PeerViewModal :peerId="viewedPeerId" :visible="viewedPeerId!==''" @close="viewedPeerId=''"></PeerViewModal>
   <PeerEditModal :peerId="editPeerId" :visible="editPeerId!==''" @close="editPeerId=''"></PeerEditModal>
   <PeerMultiCreateModal :visible="multiCreatePeerId!==''" @close="multiCreatePeerId=''"></PeerMultiCreateModal>
+  <PeerTransferModal :peerIds="selectedPeers" :visible="transferVisible" @close="transferVisible=false" @transferred="selectAll=false"></PeerTransferModal>
   <InterfaceEditModal :interfaceId="editInterfaceId" :visible="editInterfaceId!==''" @close="editInterfaceId=''"></InterfaceEditModal>
   <InterfaceViewModal :interfaceId="viewedInterfaceId" :visible="viewedInterfaceId!==''" @close="viewedInterfaceId=''"></InterfaceViewModal>
 
@@ -413,6 +416,7 @@ onMounted(async () => {
     <div class="col-12 text-lg-end">
       <a class="btn btn-outline-primary btn-sm ms-2" href="#" :title="$t('interfaces.button-bulk-enable')" @click.prevent="bulkEnable"><i class="fa-regular fa-circle-check"></i></a>
       <a class="btn btn-outline-primary btn-sm ms-2" href="#" :title="$t('interfaces.button-bulk-disable')" @click.prevent="bulkDisable"><i class="fa fa-ban"></i></a>
+      <a class="btn btn-outline-primary btn-sm ms-2" href="#" :title="$t('interfaces.button-bulk-transfer')" @click.prevent="transferVisible=true"><i class="fa fa-user-pen"></i></a>
       <a class="btn btn-outline-danger btn-sm ms-2" href="#" :title="$t('interfaces.button-bulk-delete')" @click.prevent="bulkDelete"><i class="fa fa-trash-can"></i></a>
     </div>
   </div>

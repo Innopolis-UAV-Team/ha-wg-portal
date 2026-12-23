@@ -1085,6 +1085,46 @@
                 }
             }
         },
+        "/peer/bulk-transfer": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Peer"
+                ],
+                "summary": "Transfer selected peers to another user.",
+                "operationId": "peers_handleBulkTransfer",
+                "parameters": [
+                    {
+                        "description": "A list of peer identifiers and their new owner",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.BulkPeerTransferRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No content if action was successful"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/peer/config-mail": {
             "post": {
                 "produces": [
@@ -2606,6 +2646,24 @@
                     }
                 },
                 "Reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.BulkPeerTransferRequest": {
+            "type": "object",
+            "required": [
+                "Identifiers",
+                "UserIdentifier"
+            ],
+            "properties": {
+                "Identifiers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "UserIdentifier": {
                     "type": "string"
                 }
             }

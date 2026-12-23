@@ -42,6 +42,18 @@ definitions:
     required:
     - Identifiers
     type: object
+  model.BulkPeerTransferRequest:
+    properties:
+      Identifiers:
+        items:
+          type: string
+        type: array
+      UserIdentifier:
+        type: string
+    required:
+    - Identifiers
+    - UserIdentifier
+    type: object
   model.ConfigOption-array_string:
     properties:
       Overridable:
@@ -1530,6 +1542,32 @@ paths:
           schema:
             $ref: '#/definitions/model.Error'
       summary: Bulk enable selected peers.
+      tags:
+      - Peer
+  /peer/bulk-transfer:
+    post:
+      operationId: peers_handleBulkTransfer
+      parameters:
+      - description: A list of peer identifiers and their new owner
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/model.BulkPeerTransferRequest'
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No content if action was successful
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/model.Error'
+      summary: Transfer selected peers to another user.
       tags:
       - Peer
   /peer/config-mail:

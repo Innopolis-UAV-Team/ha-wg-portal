@@ -292,6 +292,22 @@ export const peerStore = defineStore('peers', {
           throw new Error(error)
         })
     },
+    async BulkTransfer(ids, userId) {
+      this.fetching = true
+      return apiWrapper.post(`${baseUrl}/bulk-transfer`, { Identifiers: ids, UserIdentifier: userId })
+        .then(() => {
+          notify({
+            title: "Peers transferred",
+            text: `Selected peers now belong to ${userId}!`,
+            type: 'success',
+          })
+        })
+        .catch(error => {
+          console.log("Failed to transfer peers: ", error)
+          throw new Error(error)
+        })
+        .finally(() => this.LoadPeers()) // also after an error: some peers may have been transferred
+    },
     async UpdatePeer(id, formData) {
       this.fetching = true
       return apiWrapper.put(`${baseUrl}/${base64_url_encode(id)}`, formData)
