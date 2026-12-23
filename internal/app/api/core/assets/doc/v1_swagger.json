@@ -2087,6 +2087,14 @@
                     "description": "\"\" = any",
                     "type": "string"
                 },
+                "Probe": {
+                    "description": "only for our own hosts (statistics.own_hosts) that can probe",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/clientapi.Probe"
+                        }
+                    ]
+                },
                 "Subnets": {
                     "description": "the server interface's networks",
                     "type": "array",
@@ -2103,6 +2111,50 @@
                 },
                 "TunnelIp": {
                     "description": "exit mode: the exit's own tunnel address",
+                    "type": "string"
+                }
+            }
+        },
+        "clientapi.Probe": {
+            "type": "object",
+            "properties": {
+                "Address": {
+                    "type": "string"
+                },
+                "PresharedKey": {
+                    "type": "string"
+                },
+                "PrivateKey": {
+                    "type": "string"
+                }
+            }
+        },
+        "clientapi.ProbeStats": {
+            "type": "object",
+            "properties": {
+                "ConnectMs": {
+                    "description": "the WireGuard handshake and a TCP connect",
+                    "type": "number"
+                },
+                "DownloadBps": {
+                    "description": "bits per second; 0 = the download broke off",
+                    "type": "number"
+                },
+                "Failed": {
+                    "description": "no connection within 15 s; nothing else is set",
+                    "type": "boolean"
+                },
+                "Jumper": {
+                    "type": "string"
+                },
+                "RttMs": {
+                    "description": "TCP connects through the tunnel",
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "Transport": {
                     "type": "string"
                 }
             }
@@ -2151,6 +2203,10 @@
                         "$ref": "#/definitions/clientapi.AutoMove"
                     }
                 },
+                "CanProbe": {
+                    "description": "this client can run transport probes: the coordinator may answer with Probe",
+                    "type": "boolean"
+                },
                 "Links": {
                     "description": "what was used in this window: a failover makes it more than one",
                     "type": "array",
@@ -2161,6 +2217,12 @@
                 "Os": {
                     "description": "runtime.GOOS",
                     "type": "string"
+                },
+                "Probes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/clientapi.ProbeStats"
+                    }
                 }
             }
         },

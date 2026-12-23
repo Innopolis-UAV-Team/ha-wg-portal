@@ -69,12 +69,30 @@ server feeds every sample into a Prometheus histogram, and Grafana computes the 
 `plain`. Compare within one ASN at least; the clean comparison is Tier 2.
 
 ### Tier 2: transport probes (our own hosts inside users' networks)
-A Linux host we own behind an ISP of our users, not an exit: an exit only sees the exit-to-jumper leg. Every 10 min it
-brings up a short test session to each jumper over every offered transport (`plain`, `awg`, `tls`) and records the
-handshake, a 10 s transfer and the RTT. Same path, same moment, only the wrapping differs. Still to design:
-- **a probe peer of its own:** all jumpers share one key, and a second session with the host's own peer would take over
-  its live one;
-- **something to download** on the jumper, which has no HTTP listener on `JumperIp` today. Tier 3 uses it too.
+A Linux host we own behind an ISP of our users, not an exit: an exit only sees the exit-to-jumper leg. It runs InnoAccess
+for Linux with sharing on, and its peer is in `statistics.own_hosts`. Once an hour (first 1-2 min after the start) it runs
+a short test session to every jumper over every offered transport (`plain`, `awg`, `tls`), one after the other in random
+order. Same path, same moment, only the wrapping differs. Each session (`pkg/wgpclient/probes.go`, `tunprobe`) measures:
+- `ConnectMs`: the WireGuard handshake and a TCP connect through the tunnel; none within 15 s = `Failed`;
+- `RttMs`: five more TCP connects;
+- `DownloadBps`: a download of up to 25 MB or 10 s.
+
+How it works:
+- **WireGuard and TCP run inside the process** (netstack), so the host's tunnel and routes stay as they are. gVisor is only
+  in InnoAccess for Linux: the core gets the prober through `Hooks.Probe`.
+- **A probe peer per host:** all jumpers share one key, and a second session with the host's own peer would take over its
+  live one. A host that can probe says so in its report (`Stats.CanProbe`), the coordinator creates the peer on the host's
+  interface, remembers it in `ClientState.ProbePeer` and sends its keys in the poll answer; the client keeps them in memory
+  only. Probe peers are not located on a jumper nor counted as connected. An hourly job deletes those of hosts off the list.
+- **The download** is `GET /download?bytes=<n>` on TCP 51999 of the server interfaces' addresses
+  (`internal/app/routing/download.go`): zeros, at most 100 MB, 8 at a time, 30 s. It listens only inside the VPN. If a
+  node refuses the connection, it is older than this: the session is skipped, it says nothing about the network.
+- **Hourly, not every 10 min:** 3 nodes with 3 transports move up to 225 MB per run, 5.4 GB a day.
+- The download is one TCP stream of the in-process stack, so on fast long paths its window is the limit, alike for all
+  transports. On links of several Gbit/s 25 MB are too short to be exact. Both are far above any throttle.
+- Results are dropped if their poll fails, like Tier 1. Only listed hosts may report them.
+- Metrics, labels `jumper, transport, asn`: `wgportal_probe_connect_seconds`, `_rtt_seconds`, `_download_bps`,
+  `_runs_total{result}` (`ok`, `connect_failed`, `download_failed`).
 
 ### Tier 3: speed test on demand
 A "Test speed" button in the client streams N MB from the jumper through the tunnel and reports the result once.
@@ -150,5 +168,5 @@ No single "interference index": it would hide which part moved. The dashboard sh
 1. **Done 2026-12-23:** Tier 1 in `pkg/wgpclient`, `clientapi.Stats`, the server's checks and metrics, the setting in both
    clients, the Grafana dashboard `docs/assets/client-quality-dashboard.json`.
 2. **Done 2026-12-23:** ASN lookup, the k-anonymity threshold and the list of our own hosts.
-3. Tier 2 probes on our own hosts, with the probe peer and the download.
+3. **Done 2026-12-23:** Tier 2 probes on our own hosts, with the probe peer and the download. The nodes need the update too.
 4. Tier 3 speed test.

@@ -28,9 +28,17 @@ aggregates labelled `jumper`, `transport`, `os` and `asn`, never a peer, a user 
 | `wgportal_client_sessions_ended_total` | counter | By `reason`: `ping` = died, `switch` = left while working. |
 | `wgportal_client_auto_moves_total` | counter | The automatic transport choice moved on, `from` and `to`. |
 | `wgportal_client_reporters` | gauge | Users (and own hosts) per `asn` in the last 24 h. |
+| `wgportal_probe_connect_seconds`, `_rtt_seconds` | histogram | Test sessions of your [`own_hosts`](../configuration/overview.md#own_hosts): time to connect, and the round trip inside. |
+| `wgportal_probe_download_bps` | histogram | Their download, bits per second. |
+| `wgportal_probe_runs_total` | counter | By `result`: `ok`, `connect_failed` or `download_failed`. |
 
 `asn` is `unknown` until you set [`asn_database`](../configuration/overview.md#asn_database), and `other` for networks with
 fewer than 5 users.
+
+Users' figures do not compare the transports fairly, as clients move to another one only where plain WireGuard is blocked.
+For that, run InnoAccess for Linux on a machine of yours in the network in question, turn sharing on there and list its peer
+in `own_hosts`: once an hour it tests every node over every transport, one after the other. The `wgportal_probe_*` metrics
+have the labels `jumper`, `transport` and `asn`.
 
 Import [`client-quality-dashboard.json`](../../assets/client-quality-dashboard.json) into Grafana to see them.
 

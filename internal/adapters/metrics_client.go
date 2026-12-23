@@ -14,6 +14,8 @@ type clientMetrics struct {
 	pingsSent, pingsLost, controlFailed, connects, connectsFailed *prometheus.CounterVec
 	sessionsEnded, autoMoves                                      *prometheus.CounterVec
 	reporters                                                     *prometheus.GaugeVec
+	probeConnect, probeRtt, probeDownload                         *prometheus.HistogramVec
+	probeRuns                                                     *prometheus.CounterVec
 }
 
 var clientLabels = []string{"jumper", "transport", "os", "asn"}
@@ -21,10 +23,14 @@ var clientLabels = []string{"jumper", "transport", "os", "asn"}
 func newClientMetrics(reg prometheus.Registerer) clientMetrics {
 	f := promauto.With(reg)
 	// the buckets are fixed: changing them breaks the graphs across the change
-	histogram := func(name, help string, lowest, highest float64, count int) *prometheus.HistogramVec {
-		return f.NewHistogramVec(prometheus.HistogramOpts{Name: "wgportal_client_" + name, Help: help,
-			Buckets: prometheus.ExponentialBucketsRange(lowest, highest, count)}, clientLabels)
+	histogramOf := func(name, help string, lowest, highest float64, count int, labels []string) *prometheus.HistogramVec {
+		return f.NewHistogramVec(prometheus.HistogramOpts{Name: "wgportal_" + name, Help: help,
+			Buckets: prometheus.ExponentialBucketsRange(lowest, highest, count)}, labels)
 	}
+	histogram := func(name, help string, lowest, highest float64, count int) *prometheus.HistogramVec {
+		return histogramOf("client_"+name, help, lowest, highest, count, clientLabels)
+	}
+	probeLabels := []string{"jumper", "transport", "asn"}
 	counter := func(name, help string, labels ...string) *prometheus.CounterVec {
 		return f.NewCounterVec(prometheus.CounterOpts{Name: "wgportal_client_" + name + "_total", Help: help}, labels)
 	}
@@ -47,6 +53,13 @@ func newClientMetrics(reg prometheus.Registerer) clientMetrics {
 		autoMoves: counter("auto_moves", "The auto strategy gave up a transport.", "from", "to", "os", "asn"),
 		reporters: f.NewGaugeVec(prometheus.GaugeOpts{Name: "wgportal_client_reporters",
 			Help: "Users, and own hosts, that reported from the network in the last 24 h."}, []string{"asn"}),
+
+		probeConnect: histogramOf("probe_connect_seconds", "Handshake and TCP connect of a test session.",
+			0.001, 60, 28, probeLabels),
+		probeRtt:      histogramOf("probe_rtt_seconds", "Round trip inside a test session.", 0.001, 10, 24, probeLabels),
+		probeDownload: histogramOf("probe_download_bps", "Download of a test session, bits per second.", 1e5, 1e10, 26, probeLabels),
+		probeRuns: f.NewCounterVec(prometheus.CounterOpts{Name: "wgportal_probe_runs_total",
+			Help: "Test sessions of our own hosts: ok, connect_failed or download_failed."}, append(probeLabels, "result")),
 	}
 }
 
@@ -82,6 +95,34 @@ func (m *MetricsServer) ObserveClientLink(os, asn string, s clientapi.LinkStats)
 
 func (m *MetricsServer) ObserveClientAutoMove(os, asn string, move clientapi.AutoMove) {
 	m.client.autoMoves.WithLabelValues(move.From, move.To, os, asn).Inc()
+}
+
+// ObserveClientProbe adds one test session of one of our own hosts.
+func (m *MetricsServer) ObserveClientProbe(asn string, p clientapi.ProbeStats) {
+	c, l := m.client, []string{p.Jumper, p.Transport, asn}
+	result := "ok"
+	switch {
+	case p.Failed:
+		result = "connect_failed"
+	case p.DownloadBps == 0:
+		result = "download_failed"
+	}
+	for _, r := range []string{"ok", "connect_failed", "download_failed"} { // all exist from the start, for rate()
+		runs := c.probeRuns.WithLabelValues(append(l, r)...)
+		if r == result {
+			runs.Inc()
+		}
+	}
+	if p.Failed {
+		return
+	}
+	c.probeConnect.WithLabelValues(l...).Observe(p.ConnectMs / 1000)
+	for _, ms := range p.RttMs {
+		c.probeRtt.WithLabelValues(l...).Observe(ms / 1000)
+	}
+	if p.DownloadBps > 0 {
+		c.probeDownload.WithLabelValues(l...).Observe(p.DownloadBps)
+	}
 }
 
 // SetClientReporters replaces the number of reporters of every network.

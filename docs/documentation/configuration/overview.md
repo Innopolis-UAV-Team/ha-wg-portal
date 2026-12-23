@@ -523,7 +523,7 @@ Controls how WireGuard Portal collects and reports usage statistics, including p
 ### `own_hosts`
 - **Default:** *(empty)*
 - **Environment Variable:** `WG_PORTAL_STATISTICS_OWN_HOSTS` (comma-separated)
-- **Description:** Peer identifiers (public keys) of your own machines. Their network is named without waiting for 5 users. Do not list users' devices: it would name their network against what the client told them.
+- **Description:** Peer identifiers (public keys) of your own machines. Their network is named without waiting for 5 users. If such a machine runs InnoAccess for Linux with sharing on, it also [tests every node over every transport](../monitoring/prometheus.md) once an hour, up to 25 MB each, with a peer of its own that the server creates (and deletes within an hour after the machine is off the list). Do not list users' devices: it would name their network against what the client told them.
 
 ---
 

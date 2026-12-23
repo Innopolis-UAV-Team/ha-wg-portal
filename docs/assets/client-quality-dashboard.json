@@ -772,6 +772,111 @@
           "range": true
         }
       ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Test sessions: download, median",
+      "description": "Our own hosts, every hour, over every transport on the same path: the clean comparison. Use a window of 6h or more.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, transport) (rate(wgportal_probe_download_bps_bucket{jumper=~\"$jumper\",asn=~\"$asn\"}[$window])))",
+          "legendFormat": "{{transport}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Test sessions: failed",
+      "description": "No connection, or a download that broke off.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum by (transport, result) (increase(wgportal_probe_runs_total{result!=\"ok\",jumper=~\"$jumper\",asn=~\"$asn\"}[$window])) / ignoring(result) group_left sum by (transport) (increase(wgportal_probe_runs_total{jumper=~\"$jumper\",asn=~\"$asn\"}[$window]))",
+          "legendFormat": "{{transport}} {{result}}",
+          "range": true
+        }
+      ]
     }
   ]
 }

@@ -52,6 +52,7 @@ type Repo interface {
 	GetPeer(ctx context.Context, id domain.PeerIdentifier) (*domain.Peer, error)
 	GetExitCandidates(ctx context.Context, id domain.InterfaceIdentifier) ([]domain.ExitCandidate, error)
 	UpdateExitCandidatePoll(ctx context.Context, id domain.PeerIdentifier, egressIp string, at time.Time) error
+	GetClientStates(ctx context.Context) ([]domain.ClientState, error)
 	GetClientState(ctx context.Context, id domain.PeerIdentifier) (*domain.ClientState, error)
 	UpsertClientState(ctx context.Context, s *domain.ClientState, columns ...string) error
 	SaveAuditEntry(ctx context.Context, entry *domain.AuditEntry) error
@@ -70,6 +71,7 @@ const probePeerName = "ha-probe (used by the HA orchestrator, do not delete)"
 // StatsSink takes the checked quality figures of the clients. It gets no peer, user or IP.
 type StatsSink interface {
 	ObserveClientLink(os, asn string, l clientapi.LinkStats)
+	ObserveClientProbe(asn string, p clientapi.ProbeStats)
 	ObserveClientAutoMove(os, asn string, move clientapi.AutoMove)
 	SetClientReporters(perAsn map[string]int)
 }
@@ -93,6 +95,8 @@ type Manager struct {
 	statsMu     sync.Mutex
 	lastStatsAt map[domain.PeerIdentifier]time.Time
 	reporters   map[uint32]map[reporter]time.Time // AS number -> who reported from it, and when last
+
+	probePeerMu sync.Mutex // creating and deleting the probe peers of our own hosts
 
 	asnTable   atomic.Pointer[asnTable]
 	asnModTime time.Time // of the loaded statistics.asn_database, refreshAsnTable only
@@ -118,6 +122,7 @@ func (m *Manager) StartBackgroundJobs(ctx context.Context) {
 		if m.stats != nil && m.cfg.Statistics.AsnDatabase != "" {
 			go m.every(ctx, time.Hour, m.refreshAsnTable)
 		}
+		go m.every(ctx, time.Hour, m.removeStaleClientProbes)
 	}
 	switch m.cfg.Ha.Role {
 	case config.HaRoleNode:

@@ -18,10 +18,15 @@ type fakeStatsSink struct {
 	links     []clientapi.LinkStats
 	moves     []clientapi.AutoMove
 	reporters map[string]int
+	probes    []clientapi.ProbeStats
 }
 
 func (f *fakeStatsSink) ObserveClientLink(os, asn string, l clientapi.LinkStats) {
 	f.os, f.asn, f.links = append(f.os, os), append(f.asn, asn), append(f.links, l)
+}
+
+func (f *fakeStatsSink) ObserveClientProbe(_ string, p clientapi.ProbeStats) {
+	f.probes = append(f.probes, p)
 }
 
 func (f *fakeStatsSink) SetClientReporters(perAsn map[string]int) { f.reporters = perAsn }

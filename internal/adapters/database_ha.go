@@ -172,9 +172,19 @@ func (r *SqlRepo) ConsumeHaJoinToken(ctx context.Context, tokenHash string, now 
 	return nil
 }
 
+// GetHaProbePeers returns the coordinator's probe peers and, without an interface, those of our own hosts: neither is a
+// client that is located on a jumper.
 func (r *SqlRepo) GetHaProbePeers(ctx context.Context) ([]domain.HaProbePeer, error) {
 	var probes []domain.HaProbePeer
-	err := r.db.WithContext(ctx).Find(&probes).Error
+	if err := r.db.WithContext(ctx).Find(&probes).Error; err != nil {
+		return nil, err
+	}
+	states, err := r.GetClientStates(ctx) // filtered here: a node may be newer than the coordinator's schema
+	for _, s := range states {
+		if s.ProbePeer != "" {
+			probes = append(probes, domain.HaProbePeer{PeerIdentifier: s.ProbePeer})
+		}
+	}
 	return probes, err
 }
 

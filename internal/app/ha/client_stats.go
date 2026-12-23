@@ -14,24 +14,26 @@ const (
 	statsInterval = 10 * time.Second // a client polls every 30 s, but redials and "poll now" bring polls closer together
 	maxLinks      = 10
 	maxSamples    = 20
+	maxProbes     = 200 // a run of all jumpers and transports
+	maxMs, maxBps = 10_000, 10e9
 )
 
 var statsTransports = []string{clientapi.TransportPlain, clientapi.TransportAwg, clientapi.TransportTls}
 
 // ClientStats passes the quality figures of a poll on to the metrics, without the peer and its address. Any admitted peer can send
 // anything, so names must be known ones, and lists and values are cut to what a real client sends in one window. A bad
-// report is dropped and never fails the poll.
+// report is dropped and never fails the poll. One of our own hosts that can run transport probes gets the peer for them.
 func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, clientIp string,
-	s *clientapi.Stats) {
+	s *clientapi.Stats) *clientapi.Probe {
 	if m.stats == nil || !m.statsAllowed(id) {
-		return
+		return nil
 	}
 	jumpers := []string{m.cfg.Ha.NodeId}
 	if m.cfg.Ha.IsOrchestrator() {
 		nodes, err := m.repo.GetHaNodes(ctx)
 		if err != nil {
 			slog.Warn("client stats: cannot load the nodes", "error", err)
-			return
+			return nil
 		}
 		jumpers = nil
 		for _, n := range nodes {
@@ -41,13 +43,13 @@ func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, cli
 	for _, l := range s.Links {
 		if !slices.Contains(jumpers, l.Jumper) || !slices.Contains(statsTransports, l.Transport) {
 			slog.Debug("client stats: dropped a report with an unknown jumper or transport")
-			return
+			return nil
 		}
 	}
 	peer, err := m.repo.GetPeer(ctx, id)
 	if err != nil {
 		slog.Warn("client stats: cannot load the peer", "error", err)
-		return
+		return nil
 	}
 	asn := m.clientNetwork(peer, clientIp)
 	os := s.Os
@@ -62,6 +64,22 @@ func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, cli
 			m.stats.ObserveClientAutoMove(os, asn, move)
 		}
 	}
+	if !m.isOwnHost(id) {
+		return nil
+	}
+	for _, p := range s.Probes[:min(len(s.Probes), maxProbes)] {
+		if slices.Contains(jumpers, p.Jumper) && slices.Contains(statsTransports, p.Transport) {
+			m.stats.ObserveClientProbe(asn, clampProbe(p))
+		}
+	}
+	if !s.CanProbe {
+		return nil
+	}
+	probe, err := m.clientProbe(ctx, peer)
+	if err != nil {
+		slog.Warn("client stats: no probe peer", "host", id, "error", err)
+	}
+	return probe
 }
 
 // statsAllowed limits a peer to one report per statsInterval, so it cannot outweigh the others.
@@ -79,15 +97,26 @@ func (m *Manager) statsAllowed(id domain.PeerIdentifier) bool {
 	return true
 }
 
+func clamp(v, highest float64) float64 { return min(max(v, 0), highest) }
+
+func clampRtt(ms []float64) []float64 {
+	ms = slices.Clone(ms[:min(len(ms), maxSamples)])
+	for i := range ms {
+		ms[i] = clamp(ms[i], maxMs)
+	}
+	return ms
+}
+
+func clampProbe(p clientapi.ProbeStats) clientapi.ProbeStats {
+	p.ConnectMs, p.RttMs, p.DownloadBps = clamp(p.ConnectMs, 60_000), clampRtt(p.RttMs), clamp(p.DownloadBps, maxBps)
+	return p
+}
+
 func clampLink(l clientapi.LinkStats) clientapi.LinkStats {
-	const maxMs, maxBps, maxSeconds = 10_000, 10e9, 7 * 24 * 3600
-	clamp := func(v, highest float64) float64 { return min(max(v, 0), highest) }
+	const maxSeconds = 7 * 24 * 3600
 	count := func(v int) int { return min(max(v, 0), maxSamples) }
 
-	l.RttMs = slices.Clone(l.RttMs[:min(len(l.RttMs), maxSamples)])
-	for i, ms := range l.RttMs {
-		l.RttMs[i] = clamp(ms, maxMs)
-	}
+	l.RttMs = clampRtt(l.RttMs)
 	l.ControlMs = clamp(l.ControlMs, maxMs)
 	l.PeakRxBps, l.PeakTxBps = clamp(l.PeakRxBps, maxBps), clamp(l.PeakTxBps, maxBps)
 	l.PingsSent = count(l.PingsSent)

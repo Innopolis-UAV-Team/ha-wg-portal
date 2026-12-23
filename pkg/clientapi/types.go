@@ -20,6 +20,11 @@ const (
 	TransportTls   = "tls"   // WebSocket over TLS
 	TransportAuto  = "auto"  // a strategy, no transport: plain, awg, tls in turn, the next after every jumper failed
 
+	// every jumper serves GET DownloadPath?bytes=<n> on JumperIp:DownloadPort, inside the VPN, to measure throughput
+	DownloadPort = 51999
+	DownloadPath = "/download"
+	MaxDownload  = 100_000_000
+
 	TlsPort = 443 // of the tls transport: the certificates need it, and a web site is nowhere else
 )
 
@@ -104,6 +109,26 @@ type Stats struct {
 	Os        string      // runtime.GOOS
 	Links     []LinkStats // what was used in this window: a failover makes it more than one
 	AutoMoves []AutoMove  `json:",omitempty"`
+
+	CanProbe bool         `json:",omitempty"` // this client can run transport probes: the coordinator may answer with Probe
+	Probes   []ProbeStats `json:",omitempty"`
+}
+
+// ProbeStats is one test session of one of our own hosts.
+type ProbeStats struct {
+	Jumper      string
+	Transport   string
+	Failed      bool      `json:",omitempty"` // no connection within 15 s; nothing else is set
+	ConnectMs   float64   `json:",omitempty"` // the WireGuard handshake and a TCP connect
+	RttMs       []float64 `json:",omitempty"` // TCP connects through the tunnel
+	DownloadBps float64   `json:",omitempty"` // bits per second; 0 = the download broke off
+}
+
+// Probe is the peer for the test sessions of one of our own hosts.
+type Probe struct {
+	PrivateKey   string
+	PresharedKey string
+	Address      string
 }
 
 // LinkStats is the quality of one jumper over one transport. Samples are raw: the server feeds them into histograms,
@@ -163,4 +188,5 @@ type PollResponse struct {
 	Subnets         []string // the server interface's networks
 	ExitPort        int      // exit mode: the jumpers' wgx port (51900 + slot), 0 until a slot is allocated
 	TunnelIp        string   // exit mode: the exit's own tunnel address
+	Probe           *Probe   `json:",omitempty"` // only for our own hosts (statistics.own_hosts) that can probe
 }

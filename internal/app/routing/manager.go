@@ -83,6 +83,7 @@ type Manager struct {
 	matcher     atomic.Pointer[domainMatcher]
 	nextMatcher *domainMatcher // loaded lists, swapped in once their DNS sets exist
 	dns         *dnsForwarder
+	download    *downloadServer
 
 	// apply loop state
 	listsKey        string
@@ -111,6 +112,7 @@ func NewManager(cfg *config.Config, bus EventBus, repo Repo, peers PeerUpdater, 
 		warnedDetected: map[domain.PeerIdentifier]bool{}, writerClock: domain.WriterClock{},
 		resolve: func(endpoint string) (string, string) { return endpoint, "" }}
 	m.dns = newDnsForwarder(policy, &m.matcher)
+	m.download = newDownloadServer()
 	_ = bus.Subscribe(app.TopicPeerIdentifierUpdated, m.handlePeerIdentifierUpdated)
 	return m
 }
@@ -209,6 +211,7 @@ func (m *Manager) Apply(ctx context.Context) error {
 		m.matcher.Store(m.nextMatcher)
 		m.nextMatcher = nil
 	}
+	m.download.Sync(dnsAddrs)
 	var upstreams []string
 	if settings.DnsForwarderEnabled {
 		upstreams = splitUpstreams(settings.DnsUpstreams)

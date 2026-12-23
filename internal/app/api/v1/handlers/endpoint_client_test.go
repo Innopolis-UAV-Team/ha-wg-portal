@@ -44,8 +44,9 @@ func (s *stubClientService) ClientPoll(_ context.Context, _ domain.PeerIdentifie
 }
 
 func (s *stubClientService) ClientStats(_ context.Context, _ domain.PeerIdentifier, _ string,
-	stats *clientapi.Stats) {
+	stats *clientapi.Stats) *clientapi.Probe {
 	s.stats = stats
+	return nil
 }
 
 func (s *stubClientService) ClientSetExit(_ context.Context, _ domain.PeerIdentifier, exit string) (

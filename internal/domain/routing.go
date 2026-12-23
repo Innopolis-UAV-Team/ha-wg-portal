@@ -80,7 +80,8 @@ type ClientState struct {
 	PreferredJumper string         // "" = any
 	Managed         bool           // set at the first poll, never cleared by silence
 	LastPollAt      *time.Time
-	Version         string // wgp-client version of the last poll
+	Version         string         // wgp-client version of the last poll
+	ProbePeer       PeerIdentifier // the peer for the transport probes of one of our own hosts, "" = none
 }
 
 const ClientExitNone = clientapi.ExitNone

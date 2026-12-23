@@ -147,6 +147,10 @@ definitions:
       PreferredJumper:
         description: '"" = any'
         type: string
+      Probe:
+        allOf:
+        - $ref: '#/definitions/clientapi.Probe'
+        description: only for our own hosts (statistics.own_hosts) that can probe
       Subnets:
         description: the server interface's networks
         items:
@@ -159,6 +163,36 @@ definitions:
         type: array
       TunnelIp:
         description: 'exit mode: the exit''s own tunnel address'
+        type: string
+    type: object
+  clientapi.Probe:
+    properties:
+      Address:
+        type: string
+      PresharedKey:
+        type: string
+      PrivateKey:
+        type: string
+    type: object
+  clientapi.ProbeStats:
+    properties:
+      ConnectMs:
+        description: the WireGuard handshake and a TCP connect
+        type: number
+      DownloadBps:
+        description: bits per second; 0 = the download broke off
+        type: number
+      Failed:
+        description: no connection within 15 s; nothing else is set
+        type: boolean
+      Jumper:
+        type: string
+      RttMs:
+        description: TCP connects through the tunnel
+        items:
+          type: number
+        type: array
+      Transport:
         type: string
     type: object
   clientapi.SessionStats:
@@ -191,6 +225,10 @@ definitions:
         items:
           $ref: '#/definitions/clientapi.AutoMove'
         type: array
+      CanProbe:
+        description: 'this client can run transport probes: the coordinator may answer
+          with Probe'
+        type: boolean
       Links:
         description: 'what was used in this window: a failover makes it more than
           one'
@@ -200,6 +238,10 @@ definitions:
       Os:
         description: runtime.GOOS
         type: string
+      Probes:
+        items:
+          $ref: '#/definitions/clientapi.ProbeStats'
+        type: array
     type: object
   clientapi.Transport:
     properties:

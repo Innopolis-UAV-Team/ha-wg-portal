@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"math/rand/v2"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -47,6 +48,7 @@ type Hooks struct {
 	// ShareStats: the user lets the coordinator have the connection quality (StatsDisclaimer), asked every round;
 	// nil = as the config says
 	ShareStats func() bool
+	Probe      Prober // runs the transport probes if this is one of our own hosts (tunprobe.Measure); nil = cannot
 	Tunnel     Tunnel // the tunnel to drive; nil = a WireGuard interface of this host (Linux)
 	Interface  string // its name; "" = wgp0
 	Userspace  bool   // WireGuard in this process (wireguard-go) even if the kernel has it
@@ -159,7 +161,8 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 	if shareStats == nil {
 		shareStats = func() bool { return cfg.ShareStats }
 	}
-	ask := func(setExit *string) { // shortcut: a request while another runs is dropped; both are retried later
+	var probes []clientapi.ProbeStats // for the next poll
+	ask := func(setExit *string) {    // shortcut: a request while another runs is dropped; both are retried later
 		if busy {
 			return
 		}
@@ -171,7 +174,9 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 			// a window lost with its poll is not sent later, nor is the one after it: the host was offline in it
 			if s := c.quality.take(); shareStats() && !pollFailed && mode != clientapi.ModeExit {
 				stats, control = s, c.controlAddr()
+				stats.CanProbe, stats.Probes = h.Probe != nil, probes
 			}
+			probes = nil
 		}
 		go func() {
 			callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -222,6 +227,7 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 	}
 
 	current := cached
+	var probePeer *clientapi.Probe
 	if current != nil {
 		apply(current)
 	}
@@ -231,6 +237,10 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 	defer pollTicker.Stop()
 	healthTicker := time.NewTicker(healthInterval)
 	defer healthTicker.Stop()
+	// a random start: the hosts must not probe all at once, they would measure each other
+	probeTimer := time.NewTimer(time.Minute + rand.N(time.Minute))
+	defer probeTimer.Stop()
+	probed := make(chan []clientapi.ProbeStats, 1)
 	for {
 		h.report(c, mode == clientapi.ModeExit)
 		select {
@@ -242,6 +252,14 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 			ask(nil)
 		case <-healthTicker.C:
 			health()
+		case <-probeTimer.C:
+			probeTimer.Reset(probeInterval)
+			if h.Probe != nil && shareStats() && !pollFailed && mode == clientapi.ModeClient && probePeer != nil {
+				resp, mtu := *current, c.mtu()
+				resp.Probe = probePeer
+				go func() { probed <- probeLinks(ctx, cfg, &resp, mtu, h.Probe) }()
+			}
+		case probes = <-probed:
 		case a := <-answers:
 			busy, waiting = false, false
 			if a.setExit == nil {
@@ -262,6 +280,9 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 				continue
 			}
 			current = a.resp
+			if a.resp.Probe != nil { // not in every answer; the cache of the answer must not hold its key
+				probePeer, a.resp.Probe = a.resp.Probe, nil
+			}
 			if err := saveState(statePath, a.resp); err != nil {
 				slog.Warn("cannot cache the coordinator answer", "file", statePath, "error", err)
 			}
