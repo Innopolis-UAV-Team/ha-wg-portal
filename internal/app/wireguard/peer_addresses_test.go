@@ -2,6 +2,8 @@ package wireguard
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"testing"
 	"time"
@@ -72,12 +74,18 @@ func (b *recordingBus) Publish(topic string, args ...any) {
 	}
 }
 
+// testKey returns a well-formed public key for the name.
+func testKey(name string) domain.PeerIdentifier {
+	sum := sha256.Sum256([]byte(name))
+	return domain.PeerIdentifier(base64.StdEncoding.EncodeToString(sum[:]))
+}
+
 func addressPeer(id, addr string) domain.Peer {
 	cidr, _ := domain.CidrFromString(addr)
 	return domain.Peer{
-		Identifier: domain.PeerIdentifier(id), DisplayName: "name-" + id, InterfaceIdentifier: "wg0",
+		Identifier: testKey(id), DisplayName: "name-" + id, InterfaceIdentifier: "wg0",
 		Interface: domain.PeerInterfaceConfig{
-			KeyPair: domain.KeyPair{PublicKey: id}, Type: domain.InterfaceTypeClient, Addresses: []domain.Cidr{cidr},
+			KeyPair: domain.KeyPair{PublicKey: string(testKey(id))}, Type: domain.InterfaceTypeClient, Addresses: []domain.Cidr{cidr},
 		},
 	}
 }
@@ -156,7 +164,7 @@ func TestPeerAddresses_ExistingDuplicateStaysEditable(t *testing.T) {
 	assert.NoError(t, err)
 
 	rekeyed := addressPeer("b", "10.69.1.6/32") // new key and address in one edit
-	rekeyed.Interface.PublicKey = "b2"
+	rekeyed.Interface.PublicKey = string(testKey("b2"))
 	_, err = m.UpdatePeer(ctx, &rekeyed)
 	assert.NoError(t, err)
 }
@@ -164,24 +172,25 @@ func TestPeerAddresses_ExistingDuplicateStaysEditable(t *testing.T) {
 func TestTransferPeers(t *testing.T) {
 	a := addressPeer("a", "10.69.0.5/32")
 	a.UserIdentifier = "alice"
-	a.Interface.PrivateKey = "secret"
+	a.Interface.KeyPair, _ = domain.NewFreshKeypair()
+	a.Identifier = domain.PeerIdentifier(a.Interface.PublicKey)
 	m, db, bus, ctx := addressManager(a, addressPeer("b", "10.69.0.6/32"))
 
 	userCtx := domain.SetUserInfo(context.Background(), &domain.ContextUserInfo{Id: "alice"})
-	assert.ErrorIs(t, m.TransferPeers(userCtx, "bob", "a"), domain.ErrNoPermission)
+	assert.ErrorIs(t, m.TransferPeers(userCtx, "bob", a.Identifier), domain.ErrNoPermission)
 
 	now := time.Now()
 	db.user.Disabled = &now
-	assert.ErrorIs(t, m.TransferPeers(ctx, "bob", "a"), domain.ErrInvalidData)
+	assert.ErrorIs(t, m.TransferPeers(ctx, "bob", a.Identifier), domain.ErrInvalidData)
 	assert.Empty(t, db.savedPeers)
 
 	db.user.Disabled = nil
-	require.NoError(t, m.TransferPeers(ctx, "bob", "a", "b"))
-	saved := db.savedPeers["a"]
+	require.NoError(t, m.TransferPeers(ctx, "bob", a.Identifier, testKey("b")))
+	saved := db.savedPeers[a.Identifier]
 	assert.Equal(t, domain.UserIdentifier("bob"), saved.UserIdentifier)
-	assert.Equal(t, "secret", saved.Interface.PrivateKey)
+	assert.Equal(t, a.Interface.KeyPair, saved.Interface.KeyPair)
 	assert.Equal(t, "10.69.0.5/32", saved.Interface.AddressStr())
-	assert.Equal(t, domain.UserIdentifier("bob"), db.savedPeers["b"].UserIdentifier)
+	assert.Equal(t, domain.UserIdentifier("bob"), db.savedPeers[testKey("b")].UserIdentifier)
 
 	var transfers []domain.UserIdentifier
 	for _, e := range bus.audits {
@@ -248,7 +257,7 @@ func TestRealms(t *testing.T) {
 	require.NoError(t, m.ApplyPeerDefaults(ctx, &domain.Interface{Identifier: "wg0", Type: domain.InterfaceTypeServer,
 		PeerDefAllowedIPsStr: "10.0.0.0/16"}))
 	for _, p := range db.peers {
-		assert.Equal(t, map[domain.PeerIdentifier]string{"main": "10.0.0.0/16", "guest": "10.0.0.0/16,10.69.1.0/24"}[p.Identifier],
+		assert.Equal(t, map[string]string{"name-main": "10.0.0.0/16", "name-guest": "10.0.0.0/16,10.69.1.0/24"}[p.DisplayName],
 			p.AllowedIPsStr.GetValue())
 	}
 

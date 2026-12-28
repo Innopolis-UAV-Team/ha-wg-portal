@@ -37,11 +37,13 @@ func TestExitConfigAdminOnly(t *testing.T) {
 	}
 }
 
+var transportKeys, _ = domain.NewFreshKeypair()
+
 type transportRepo struct{ exitRepo }
 
 func (transportRepo) GetPeer(context.Context, domain.PeerIdentifier) (*domain.Peer, error) {
 	p := &domain.Peer{Identifier: "p", InterfaceIdentifier: "wg0", Endpoint: domain.NewConfigOption("a.example.com:41489", true)}
-	p.Interface.KeyPair.PrivateKey = "cHJpdg=="
+	p.Interface.KeyPair = transportKeys
 	return p, nil
 }
 
@@ -85,7 +87,7 @@ func TestTransportConfigs(t *testing.T) {
 		}
 	}
 	app := render(domain.ConfigStyleAwg)
-	for _, want := range []string{"PrivateKey = cHJpdg==\nJc = 4\nS1 = 12\nAddress", "Endpoint = a.example.com:51801\n"} {
+	for _, want := range []string{"PrivateKey = " + transportKeys.PrivateKey + "\nJc = 4\nS1 = 12\nAddress", "Endpoint = a.example.com:51801\n"} {
 		if !strings.Contains(app, want) {
 			t.Errorf("missing %q in:\n%s", want, app)
 		}
