@@ -312,7 +312,7 @@ The Windows client is **InnoAccess**, an app of its own (repository `Innopolis-U
 for Windows). It runs the same core as InnoAccess for Linux in its tunnel service: node failover, exits and the transports, as
 described above. There is no exit mode on Windows. Administrators only.
 
-Install the MSI (`innoaccess-<arch>-<version>.msi`); it works next to WireGuard for Windows and updates itself. Then
+Install the [latest MSI](https://api.minio.innospector.ru/wgp-client/innoaccess/windows/innoaccess-amd64-latest.msi); it works next to WireGuard for Windows and updates itself. Then
 *Import tunnel(s) from file*, pick the downloaded config and *Activate*. The status pane shows the node, the health of
 nodes and exits, and two drop-downs, usable before connecting too: *Connect over* (*Automatic*, the default, WireGuard, AmneziaWG or HTTPS) and *Exit*.
 

@@ -93,7 +93,7 @@ AmneziaWG to TLS.
 
 ### Windows users
 
-1. Install `innoaccess-<arch>-<version>.msi` as an administrator. It updates itself.
+1. Install the [latest MSI](https://api.minio.innospector.ru/wgp-client/innoaccess/windows/innoaccess-amd64-latest.msi) as an administrator. It updates itself.
 2. Download your config in the portal (your peer → download), then in InnoAccess choose *Import tunnel(s) from file*
    and *Activate*.
 3. Choose the exit under *Exit*. Leave *Connect over* on *Automatic*: it moves to AmneziaWG or HTTPS by itself when
