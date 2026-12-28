@@ -1,19 +1,17 @@
-package routing
+package routelist
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/dns/dnsmessage"
-
-	"github.com/h44z/wg-portal/internal/domain"
 )
 
 type testRR struct {
@@ -47,53 +45,71 @@ func buildResponse(t *testing.T, question string, rcode dnsmessage.RCode, answer
 }
 
 func TestDomainMatcher(t *testing.T) {
-	m := newDomainMatcher([]string{"blocked.test", "both.test"}, []string{"example.com", "both.test"})
-	for name, want := range map[string]domain.RoutingListKind{
-		"example.com.":         domain.RoutingListBypass,
-		"WWW.Example.com.":     domain.RoutingListBypass, // subdomain, case insensitive
-		"a.b.blocked.test":     domain.RoutingListBlackhole,
-		"both.test.":           domain.RoutingListBlackhole, // blackhole wins
+	m := Matcher{"blocked.test": Blackhole, "example.com": Bypass}
+	for name, want := range map[string]Kind{
+		"example.com.":         Bypass,
+		"WWW.Example.com.":     Bypass, // subdomain, case insensitive
+		"a.b.blocked.test":     Blackhole,
 		"notexample.com.":      "",                          // suffix match is label based
 		"example.com.evil.net": "",
 	} {
-		got, _ := m.match(name)
+		got, _ := m.Match(name)
 		assert.Equal(t, want, got, name)
 	}
 }
 
-func TestExtractHits(t *testing.T) {
-	m := newDomainMatcher([]string{"blocked.test"}, []string{"video.example", "cdn.example"})
+func TestAnswer(t *testing.T) {
+	m := Matcher{"blocked.test": Blackhole, "video.example": Bypass, "cdn.example": Bypass}
 
 	// direct match, TTL clamped to the 10 min minimum
-	hits := extractHits(buildResponse(t, "www.video.example.", dnsmessage.RCodeSuccess,
+	kind, hits := Answer(buildResponse(t, "www.video.example.", dnsmessage.RCodeSuccess,
 		testRR{name: "www.video.example.", ttl: 5, addr: "192.0.2.1"},
 		testRR{name: "www.video.example.", ttl: 900, addr: "2001:db8::1"}), m)
-	assert.Equal(t, []dnsHit{
-		{Kind: domain.RoutingListBypass, Addr: netip.MustParseAddr("192.0.2.1"), Timeout: 600},
-		{Kind: domain.RoutingListBypass, Addr: netip.MustParseAddr("2001:db8::1"), Timeout: 900},
+	assert.Equal(t, []Hit{
+		{Addr: netip.MustParseAddr("192.0.2.1"), Timeout: 600},
+		{Addr: netip.MustParseAddr("2001:db8::1"), Timeout: 900},
 	}, hits)
 
 	// the question does not match, but a CNAME owner in the chain does; TTL clamped to 1 day
-	hits = extractHits(buildResponse(t, "unlisted.test.", dnsmessage.RCodeSuccess,
+	kind, hits = Answer(buildResponse(t, "unlisted.test.", dnsmessage.RCodeSuccess,
 		testRR{name: "unlisted.test.", ttl: 60, cname: "edge.cdn.example."},
 		testRR{name: "edge.cdn.example.", ttl: 60, cname: "host.provider.net."},
 		testRR{name: "host.provider.net.", ttl: 999999, addr: "198.51.100.7"}), m)
-	assert.Equal(t, []dnsHit{
-		{Kind: domain.RoutingListBypass, Addr: netip.MustParseAddr("198.51.100.7"), Timeout: 24 * 60 * 60},
+	assert.Equal(t, []Hit{
+		{Addr: netip.MustParseAddr("198.51.100.7"), Timeout: 24 * 60 * 60},
 	}, hits)
 
 	// a chain through a bypassed and a blackholed name is blackholed
-	hits = extractHits(buildResponse(t, "www.video.example.", dnsmessage.RCodeSuccess,
+	kind, hits = Answer(buildResponse(t, "www.video.example.", dnsmessage.RCodeSuccess,
 		testRR{name: "www.video.example.", ttl: 60, cname: "x.blocked.test."},
 		testRR{name: "x.blocked.test.", ttl: 120, addr: "203.0.113.5"}), m)
 	require.Len(t, hits, 1)
-	assert.Equal(t, domain.RoutingListBlackhole, hits[0].Kind)
+	assert.Equal(t, Blackhole, kind)
 
 	// no match, NXDOMAIN and garbage yield nothing
-	assert.Empty(t, extractHits(buildResponse(t, "other.test.", dnsmessage.RCodeSuccess,
-		testRR{name: "other.test.", ttl: 60, addr: "192.0.2.2"}), m))
-	assert.Empty(t, extractHits(buildResponse(t, "www.video.example.", dnsmessage.RCodeNameError), m))
-	assert.Empty(t, extractHits([]byte{1, 2, 3}, m))
+	for _, msg := range [][]byte{
+		buildResponse(t, "other.test.", dnsmessage.RCodeSuccess, testRR{name: "other.test.", ttl: 60, addr: "192.0.2.2"}),
+		buildResponse(t, "www.video.example.", dnsmessage.RCodeNameError),
+		{1, 2, 3},
+	} {
+		kind, hits = Answer(msg, m)
+		assert.Empty(t, kind)
+		assert.Empty(t, hits)
+	}
+
+	// a blackholed name is known as such without any address (an HTTPS record carries some of its own)
+	kind, _ = Answer(buildResponse(t, "blocked.test.", dnsmessage.RCodeSuccess), m)
+	assert.Equal(t, Blackhole, kind)
+	kind, _ = Answer(buildResponse(t, "unlisted.test.", dnsmessage.RCodeSuccess,
+		testRR{name: "unlisted.test.", ttl: 60, cname: "x.blocked.test."}), m)
+	assert.Equal(t, Blackhole, kind)
+	var refused dnsmessage.Message
+	require.NoError(t, refused.Unpack(Empty(buildResponse(t, "blocked.test.", dnsmessage.RCodeSuccess,
+		testRR{name: "blocked.test.", ttl: 60, addr: "192.0.2.2"}), dnsmessage.RCodeNameError)))
+	assert.Equal(t, dnsmessage.RCodeNameError, refused.RCode)
+	assert.Equal(t, uint16(7), refused.ID)
+	assert.Len(t, refused.Questions, 1)
+	assert.Empty(t, refused.Answers)
 }
 
 func TestNormalizeUpstream(t *testing.T) {
@@ -109,7 +125,7 @@ func TestNormalizeUpstream(t *testing.T) {
 		"https:///dns-query":                             "",
 		"https://a.example/q,b":                          "",
 	} {
-		got, _ := normalizeUpstream(in)
+		got, _ := NormalizeUpstream(in)
 		assert.Equal(t, want, got, in)
 	}
 }
@@ -132,6 +148,16 @@ func TestExchangeDoh(t *testing.T) {
 	srv.Config.Handler = http.NotFoundHandler() // a non-200 status is a failed upstream
 	_, err = Exchange([]byte("q"), "udp", srv.URL+"/dns-query")
 	assert.Error(t, err)
+}
+
+func TestForwarderOnlyThisHost(t *testing.T) {
+	own, other := &net.UDPAddr{IP: net.ParseIP("10.11.12.3"), Port: 53}, &net.UDPAddr{IP: net.ParseIP("10.11.12.4"), Port: 4000}
+	self := &net.UDPAddr{IP: net.ParseIP("10.11.12.3"), Port: 4000}
+	f := NewForwarder(nil)
+	assert.True(t, f.allowed(own, other)) // a jumper serves its clients
+	f.OnlyThisHost = true
+	assert.True(t, f.allowed(own, self))
+	assert.False(t, f.allowed(own, other))
 }
 
 func TestFitUdp(t *testing.T) {
@@ -177,7 +203,7 @@ func TestForwardTriesFailedUpstreamLast(t *testing.T) {
 	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("a")) }))
 	defer good.Close()
 
-	f := newDnsForwarder(nil, &atomic.Pointer[domainMatcher]{})
+	f := NewForwarder(func(resp []byte) []byte { return resp })
 	f.upstreams.Store(&[]string{dead.URL, good.URL})
 	assert.Equal(t, "a", string(f.forward([]byte("q"), "udp")))
 	assert.Equal(t, "a", string(f.forward([]byte("q"), "udp")))
@@ -204,7 +230,7 @@ func TestForwardKeepsUpstreamThatFailedOneQuery(t *testing.T) {
 	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("public")) }))
 	defer public.Close()
 
-	f := newDnsForwarder(nil, &atomic.Pointer[domainMatcher]{})
+	f := NewForwarder(func(resp []byte) []byte { return resp })
 	f.upstreams.Store(&[]string{pihole.URL, public.URL})
 	assert.Equal(t, "internal", string(f.forward([]byte("name"), "udp")))
 	assert.Equal(t, "public", string(f.forward([]byte("slow external"), "udp")))
@@ -213,29 +239,4 @@ func TestForwardKeepsUpstreamThatFailedOneQuery(t *testing.T) {
 	f.answered.Store(pihole.URL, time.Now().Add(-upstreamRetry)) // silent for long enough: now it counts as down
 	assert.Equal(t, "public", string(f.forward([]byte("slow external"), "udp")))
 	assert.Equal(t, "public", string(f.forward([]byte("name"), "udp")))
-}
-
-type fakeSets struct{ timeouts []uint32 }
-
-func (f *fakeSets) AddDnsEntry(_ domain.RoutingListKind, _ netip.Addr, timeout uint32) error {
-	f.timeouts = append(f.timeouts, timeout)
-	return nil
-}
-
-// Names share addresses: a short answer for one must not end the bypass for clients that cached a longer one.
-func TestLearnNeverShortens(t *testing.T) {
-	sets := &fakeSets{}
-	f := newDnsForwarder(sets, nil)
-	now := time.Now()
-	learn := func(timeout uint32) {
-		f.add([]dnsHit{{Kind: domain.RoutingListBypass, Addr: netip.MustParseAddr("192.0.2.1"), Timeout: timeout}}, now)
-	}
-	learn(1000)
-	now = now.Add(100 * time.Second)
-	learn(600) // 900 s are left
-	learn(950)
-	now = now.Add(2000 * time.Second)
-	learn(600) // the old one expired
-	assert.Equal(t, []uint32{1000, 900, 950, 600}, sets.timeouts)
-	assert.Len(t, f.learned, 1)
 }

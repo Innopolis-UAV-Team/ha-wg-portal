@@ -2,6 +2,9 @@ package ha
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +14,7 @@ import (
 	"github.com/h44z/wg-portal/internal/app/routing"
 	"github.com/h44z/wg-portal/internal/domain"
 	"github.com/h44z/wg-portal/pkg/clientapi"
+	"github.com/h44z/wg-portal/pkg/routelist"
 )
 
 // Coordinator client API, see docs/design/jumpers.md. A standalone server serves it as a cluster of one jumper.
@@ -143,6 +147,10 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 	if err != nil {
 		return nil, err
 	}
+	_, directHash, err := m.directRules(ctx)
+	if err != nil {
+		return nil, err
+	}
 	resp := &clientapi.PollResponse{
 		Mode:            clientapi.ModeClient,
 		Jumpers:         []clientapi.Jumper{},
@@ -153,6 +161,7 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 		Mtu:             peer.Interface.Mtu.GetValue(),
 		CoordinatorIps:  m.cfg.Ha.CoordinatorIps,
 		Subnets:         []string{},
+		DirectRules:     directHash,
 	}
 	if resp.Mtu == 0 {
 		resp.Mtu = iface.PeerDefMtu
@@ -206,6 +215,77 @@ func (m *Manager) clientPollResponse(ctx context.Context, peer *domain.Peer) (*c
 	return resp, nil
 }
 
+// ClientDirectRules returns what the clients may send beside the tunnel.
+func (m *Manager) ClientDirectRules(ctx context.Context) (*clientapi.DirectRules, error) {
+	rules, _, err := m.directRules(ctx)
+	return rules, err
+}
+
+// directRules builds the clients' rules from the enabled lists, and their hash. Every poll asks for it, so the result
+// is kept until a list changes.
+func (m *Manager) directRules(ctx context.Context) (*clientapi.DirectRules, string, error) {
+	lists, err := m.repo.GetRoutingLists(ctx, false)
+	if err != nil {
+		return nil, "", err
+	}
+	key := "lists:"
+	for _, l := range lists {
+		if l.Enabled && l.Kind != domain.RoutingListBypass {
+			key += fmt.Sprintf("%s|%s|%d;", l.Id, l.Kind, l.UpdatedAt.UnixNano())
+		}
+	}
+	m.directMu.Lock()
+	defer m.directMu.Unlock()
+	if key == m.directKey {
+		return m.direct, m.directHash, nil
+	}
+
+	var domains, prefixes, blackhole []string
+	blocked := routelist.Matcher{}
+	for _, meta := range lists {
+		if !meta.Enabled || meta.Kind == domain.RoutingListBypass {
+			continue
+		}
+		l, err := m.repo.GetRoutingList(ctx, meta.Id)
+		if err != nil {
+			return nil, "", err
+		}
+		parsed, err := routing.ParseList(l.Content)
+		if err != nil { // only possible for rows written around the API
+			slog.Error("ha: skipping invalid list", "list", l.Name, "error", err)
+			continue
+		}
+		to := &blackhole
+		if l.Kind == domain.RoutingListDirect {
+			to = &prefixes
+			domains = append(domains, parsed.Domains...)
+		} else {
+			for _, d := range parsed.Domains {
+				blocked[d] = domain.RoutingListBlackhole
+			}
+		}
+		for _, p := range parsed.Prefixes {
+			*to = append(*to, p.String())
+		}
+	}
+	domains = slices.DeleteFunc(domains, func(d string) bool { _, ok := blocked.Match(d); return ok })
+	rules := &clientapi.DirectRules{}
+	for _, f := range []struct {
+		to   *[]string
+		from []string
+	}{{&rules.Domains, domains}, {&rules.Prefixes, prefixes}, {&rules.Blackhole, blackhole}} {
+		slices.Sort(f.from)
+		*f.to = slices.Compact(f.from)
+	}
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(raw)
+	m.direct, m.directHash, m.directKey = rules, hex.EncodeToString(sum[:8]), key
+	return m.direct, m.directHash, nil
+}
+
 // ClientDnsQuery relays the DNS query of a registered node, identified by its public IP, to ha.doh_upstream over
 // TCP (no truncation). Other callers get ErrNoPermission: the endpoint is no open resolver.
 func (m *Manager) ClientDnsQuery(ctx context.Context, clientIp string, query []byte) ([]byte, error) {
@@ -216,7 +296,7 @@ func (m *Manager) ClientDnsQuery(ctx context.Context, clientIp string, query []b
 	if !ok {
 		return nil, domain.ErrNoPermission
 	}
-	return routing.Exchange(query, "tcp", m.cfg.Ha.DohUpstream)
+	return routelist.Exchange(query, "tcp", m.cfg.Ha.DohUpstream)
 }
 
 // isNodeIp reports whether ip is a registered node's public IP. Every DNS query of every user asks, so the IPs are

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"net/netip"
@@ -28,8 +29,8 @@ func loadState(path string) (*clientapi.PollResponse, error) {
 	return &resp, json.Unmarshal(raw, &resp)
 }
 
-func saveState(path string, resp *clientapi.PollResponse) error {
-	raw, err := json.Marshal(resp)
+func saveJson(path string, v any) error {
+	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
@@ -48,10 +49,12 @@ type Hooks struct {
 	// ShareStats: the user lets the coordinator have the connection quality (StatsDisclaimer), asked every round;
 	// nil = as the config says
 	ShareStats func() bool
-	Probe      Prober // runs the transport probes if this is one of our own hosts (tunprobe.Measure); nil = cannot
-	Tunnel     Tunnel // the tunnel to drive; nil = a WireGuard interface of this host (Linux)
-	Interface  string // its name; "" = wgp0
-	Userspace  bool   // WireGuard in this process (wireguard-go) even if the kernel has it
+	// Direct: the user's own direct rules, asked every round; nil = as the config says
+	Direct    func() UserDirect
+	Probe     Prober // runs the transport probes if this is one of our own hosts (tunprobe.Measure); nil = cannot
+	Tunnel    Tunnel // the tunnel to drive; nil = a WireGuard interface of this host (Linux)
+	Interface string // its name; "" = wgp0
+	Userspace bool   // WireGuard in this process (wireguard-go) even if the kernel has it
 }
 
 // ExitLinkPrefix names an exit host's links to the jumpers: wgpj<MeshIndex>.
@@ -71,6 +74,7 @@ type Live struct {
 	PreferredJumper string
 	SplitTunnel     bool // no usable exit
 	FullTunnel      bool // internet traffic goes to an exit (client.fullTunnel)
+	Direct          DirectState
 }
 
 func (h Hooks) client(cfg *Config, pickExit bool) *client {
@@ -81,6 +85,9 @@ func (h Hooks) client(cfg *Config, pickExit bool) *client {
 	c := newClient(cfg, tun, pickExit)
 	if h.Strategy != nil {
 		c.strategy = h.Strategy
+	}
+	if h.Direct != nil {
+		c.direct.user = h.Direct
 	}
 	return c
 }
@@ -93,7 +100,7 @@ func (h Hooks) report(c *client, exit bool) {
 		h.Report(Live{Exit: true})
 		return
 	}
-	l := Live{SplitTunnel: c.noExit, FullTunnel: c.fullTunnel()}
+	l := Live{SplitTunnel: c.noExit, FullTunnel: c.fullTunnel(), Direct: c.direct.report()}
 	if c.addr.IsValid() {
 		l.Jumper, l.Transport = jumperName(c.jumper, c.addr), c.via.Kind
 	}
@@ -144,6 +151,9 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 			slog.Warn("cannot remember the working transport", "file", autoPath, "error", err)
 		}
 	}
+	if c.direct.saved, err = loadSavedRules(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("cannot read the cached direct rules", "error", err)
+	}
 	mode := ""               // before any answer: client mode with the config's endpoint
 	waiting := cached == nil // a first start waits for the first poll: an exit host must not come up as a client
 	defer func() {
@@ -157,6 +167,7 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 		resp    *clientapi.PollResponse
 		err     error
 		setExit *string
+		rules   *clientapi.DirectRules // set if they changed
 	}
 	answers := make(chan answer, 1)
 	busy, pollFailed := false, false
@@ -172,7 +183,7 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 		busy = true
 		var stats *clientapi.Stats
 		var control netip.AddrPort
-		path := c.path()
+		path, haveRules := c.path(), c.direct.saved.Hash
 		if setExit == nil {
 			// a window lost with its poll is not sent later, nor is the one after it: the host was offline in it
 			if s := c.quality.take(); shareStats() && !pollFailed && mode != clientapi.ModeExit {
@@ -190,6 +201,14 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 				a.resp, a.err = coordinator.poll(callCtx, version, stats)
 			} else {
 				a.resp, a.err = coordinator.SetExit(callCtx, *setExit)
+			}
+			if a.err == nil && a.resp.DirectRules != "" && a.resp.DirectRules != haveRules {
+				rules, err := coordinator.directRules(callCtx)
+				if err != nil { // the next poll tries again
+					slog.Warn("cannot fetch the direct rules, keeping the last known ones", "error", err)
+				} else {
+					a.rules = rules
+				}
 			}
 			answers <- a
 		}()
@@ -283,10 +302,16 @@ func Run(ctx context.Context, cfg *Config, version string, h Hooks) error {
 				continue
 			}
 			current = a.resp
+			if a.rules != nil || a.resp.DirectRules == "" {
+				c.direct.saved = savedRules{Hash: a.resp.DirectRules, Rules: a.rules}
+				if err := saveJson(directRulesPath(statePath), c.direct.saved); err != nil {
+					slog.Warn("cannot cache the direct rules", "error", err)
+				}
+			}
 			if a.resp.Probe != nil { // not in every answer; the cache of the answer must not hold its key
 				probePeer, a.resp.Probe = a.resp.Probe, nil
 			}
-			if err := saveState(statePath, a.resp); err != nil {
+			if err := saveJson(statePath, a.resp); err != nil {
 				slog.Warn("cannot cache the coordinator answer", "file", statePath, "error", err)
 			}
 			var ips []netip.Addr

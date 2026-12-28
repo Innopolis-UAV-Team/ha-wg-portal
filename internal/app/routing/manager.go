@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -15,9 +16,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/h44z/wg-portal/internal/app"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/routelist"
 )
 
 // region dependencies
@@ -59,7 +63,8 @@ type EventBus interface {
 
 // PolicyController applies the routing policy to the kernel (ipsets, iptables, ip rules, exit tables).
 type PolicyController interface {
-	DnsEntryAdder
+	// AddDnsEntry stores a learned address in the DNS set of the given kind.
+	AddDnsEntry(kind domain.RoutingListKind, addr netip.Addr, timeout uint32) error
 	// Apply makes the kernel match spec. It is idempotent; a disabled spec removes everything it ever added.
 	Apply(ctx context.Context, spec domain.PolicySpec) error
 	// Verify cheaply checks that an applied spec is still in place (our jumps first, exit routes present).
@@ -72,6 +77,11 @@ type PolicyController interface {
 
 // endregion dependencies
 
+type learnedKey struct {
+	kind domain.RoutingListKind
+	addr netip.Addr
+}
+
 type Manager struct {
 	cfg    *config.Config
 	bus    EventBus
@@ -81,10 +91,13 @@ type Manager struct {
 	now    func() time.Time
 	kick   chan struct{}
 
-	matcher     atomic.Pointer[domainMatcher]
-	nextMatcher *domainMatcher // loaded lists, swapped in once their DNS sets exist
-	dns         *dnsForwarder
+	matcher     atomic.Pointer[routelist.Matcher]
+	nextMatcher *routelist.Matcher // loaded lists, swapped in once their DNS sets exist
+	dns         *routelist.Forwarder
 	download    *downloadServer
+
+	learnedMu sync.Mutex
+	learned   map[learnedKey]time.Time // until when each address stays in its DNS set
 
 	// apply loop state
 	listsKey        string
@@ -109,10 +122,10 @@ type Manager struct {
 
 func NewManager(cfg *config.Config, bus EventBus, repo Repo, peers PeerUpdater, policy PolicyController) *Manager {
 	m := &Manager{cfg: cfg, bus: bus, repo: repo, peers: peers, policy: policy, now: time.Now,
-		kick: make(chan struct{}, 1), exitModes: map[domain.InterfaceIdentifier]bool{},
+		kick: make(chan struct{}, 1), learned: map[learnedKey]time.Time{}, exitModes: map[domain.InterfaceIdentifier]bool{},
 		warnedDetected: map[domain.PeerIdentifier]bool{}, writerClock: domain.WriterClock{},
 		resolve: func(endpoint string) (string, string) { return endpoint, "" }}
-	m.dns = newDnsForwarder(policy, &m.matcher)
+	m.dns = routelist.NewForwarder(m.answer)
 	m.download = newDownloadServer()
 	_ = bus.Subscribe(app.TopicPeerIdentifierUpdated, m.handlePeerIdentifierUpdated)
 	_ = bus.Subscribe(app.TopicRealmsChanged, m.Kick)
@@ -235,7 +248,7 @@ func (m *Manager) loadLists(ctx context.Context) error {
 	}
 	key := "lists:" // never empty, so the first call always loads
 	for _, l := range lists {
-		if l.Enabled {
+		if l.Enabled && l.Kind != domain.RoutingListDirect {
 			key += fmt.Sprintf("%s|%s|%d;", l.Id, l.Kind, l.UpdatedAt.UnixNano())
 		}
 	}
@@ -246,7 +259,7 @@ func (m *Manager) loadLists(ctx context.Context) error {
 	prefixes := [2]map[netip.Prefix]bool{{}, {}}
 	domains := [2]map[string]bool{{}, {}}
 	for _, meta := range lists {
-		if !meta.Enabled {
+		if !meta.Enabled || meta.Kind == domain.RoutingListDirect {
 			continue
 		}
 		l, err := m.repo.GetRoutingList(ctx, meta.Id)
@@ -455,6 +468,66 @@ func addRealms(spec *domain.PolicySpec, iface *domain.Interface, peers []domain.
 	spec.VpnNetworks = append(spec.VpnNetworks, v4(slices.Concat(iface.Addresses, own, iface.GetAllowedIPs(peers)))...)
 }
 
+// ParseList is routelist.Parse with domain.ErrInvalidData for a list with invalid lines.
+func ParseList(content string) (routelist.List, error) {
+	list, err := routelist.Parse(content)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", domain.ErrInvalidData, err)
+	}
+	return list, err
+}
+
+// newDomainMatcher maps the domains to their kind; a domain in both lists is blackholed.
+func newDomainMatcher(block, bypass []string) routelist.Matcher {
+	m := make(routelist.Matcher, len(block)+len(bypass))
+	for _, d := range bypass {
+		m[d] = domain.RoutingListBypass
+	}
+	for _, d := range block {
+		m[d] = domain.RoutingListBlackhole
+	}
+	return m
+}
+
+// answer learns the addresses of a DNS answer for a listed domain. A blackholed name does not resolve: a client with
+// direct rules must not get an address it could reach beside the tunnel. Its addresses are learned nevertheless, for
+// the clients that resolve it elsewhere.
+func (m *Manager) answer(resp []byte) []byte {
+	matcher := m.matcher.Load()
+	if matcher == nil {
+		return resp
+	}
+	kind, hits := routelist.Answer(resp, *matcher)
+	if len(hits) > 0 {
+		m.learn(kind, hits)
+	}
+	if kind == domain.RoutingListBlackhole {
+		return routelist.Empty(resp, dnsmessage.RCodeNameError)
+	}
+	return resp
+}
+
+// learn adds the addresses to the DNS set of kind. Names share addresses (ozon.ru, m.ozon.ru), so an answer never
+// shortens what an earlier one with a longer TTL set: its clients still use the address.
+func (m *Manager) learn(kind domain.RoutingListKind, hits []routelist.Hit) {
+	m.learnedMu.Lock() // also over AddDnsEntry: the longest timeout must be the last one written
+	defer m.learnedMu.Unlock()
+	now := m.now()
+	maps.DeleteFunc(m.learned, func(_ learnedKey, until time.Time) bool { return !until.After(now) })
+	for _, hit := range hits {
+		key := learnedKey{kind, hit.Addr}
+		until := now.Add(time.Duration(hit.Timeout) * time.Second)
+		if old := m.learned[key]; old.After(until) {
+			until = old
+		}
+		if err := m.policy.AddDnsEntry(kind, hit.Addr, uint32(until.Sub(now)/time.Second)); err != nil {
+			slog.Warn("routing: failed to add dns entry", "kind", kind, "addr", hit.Addr, "error", err)
+			continue
+		}
+		m.learned[key] = until
+	}
+}
+
 // region lists and settings api
 
 func kindIndex(k domain.RoutingListKind) int {
@@ -511,9 +584,9 @@ func (m *Manager) SaveList(ctx context.Context, id string, req ListRequest) (*do
 	if list.Name == "" {
 		return nil, fmt.Errorf("%w: Name is required", domain.ErrInvalidData)
 	}
-	if req.Kind != domain.RoutingListBlackhole && req.Kind != domain.RoutingListBypass {
-		return nil, fmt.Errorf("%w: Kind must be %q or %q", domain.ErrInvalidData, domain.RoutingListBlackhole,
-			domain.RoutingListBypass)
+	kinds := []domain.RoutingListKind{domain.RoutingListBlackhole, domain.RoutingListBypass, domain.RoutingListDirect}
+	if !slices.Contains(kinds, req.Kind) {
+		return nil, fmt.Errorf("%w: Kind must be one of %q", domain.ErrInvalidData, kinds)
 	}
 	list.Kind, list.Enabled = req.Kind, req.Enabled
 	if req.Content != nil {
@@ -564,7 +637,7 @@ func (m *Manager) SaveSettings(ctx context.Context, enabled bool, upstreams []st
 		if strings.TrimSpace(u) == "" {
 			continue
 		}
-		n, ok := normalizeUpstream(u)
+		n, ok := routelist.NormalizeUpstream(u)
 		if !ok {
 			return nil, fmt.Errorf("%w: invalid upstream %q, expected host[:port]", domain.ErrInvalidData, u)
 		}

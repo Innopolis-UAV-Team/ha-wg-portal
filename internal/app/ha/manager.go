@@ -56,6 +56,8 @@ type Repo interface {
 	GetClientStates(ctx context.Context) ([]domain.ClientState, error)
 	GetClientState(ctx context.Context, id domain.PeerIdentifier) (*domain.ClientState, error)
 	UpsertClientState(ctx context.Context, s *domain.ClientState, columns ...string) error
+	GetRoutingLists(ctx context.Context, withContent bool) ([]domain.RoutingList, error)
+	GetRoutingList(ctx context.Context, id string) (*domain.RoutingList, error)
 	SaveAuditEntry(ctx context.Context, entry *domain.AuditEntry) error
 }
 
@@ -94,6 +96,11 @@ type Manager struct {
 	nodeIpsMu     sync.Mutex // coordinator role: public IPs of the nodes, see isNodeIp
 	nodeIps       map[string]bool
 	nodeIpsLoaded time.Time
+
+	directMu   sync.Mutex // coordinator role: the clients' direct rules, see directRules
+	direct     *clientapi.DirectRules
+	directHash string
+	directKey  string
 
 	stats       StatsSink // nil: the clients' figures are ignored
 	statsMu     sync.Mutex

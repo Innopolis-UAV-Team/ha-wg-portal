@@ -362,7 +362,9 @@ onUnmounted(() => clearInterval(timer))
   <h3 class="mt-4">Lists</h3>
   <p class="text-muted small">
     One IP, CIDR or domain per line (<code>#</code> comments, hosts-file lines accepted). <strong>Blackhole</strong> drops
-    matching traffic, <strong>bypass</strong> sends it directly instead of through the exit node.
+    matching traffic and its names do not resolve, <strong>bypass</strong> sends it from the server instead of through the
+    exit node, <strong>direct</strong> from the user's own device beside the VPN (InnoAccess only). Update all nodes before
+    you add the first direct list: older ones treat it as bypass.
   </p>
   <button class="btn btn-primary btn-sm mb-2" :disabled="busy" @click="openAdd"><i class="fa-solid fa-plus"></i> Add lists</button>
   <div class="table-responsive">
@@ -428,6 +430,7 @@ onUnmounted(() => clearInterval(timer))
           <select id="addKind" v-model="add.Kind" class="form-select">
             <option value="blackhole">blackhole</option>
             <option value="bypass">bypass</option>
+            <option value="direct">direct</option>
           </select>
         </div>
         <div class="col-6 d-flex align-items-end">
@@ -465,6 +468,7 @@ onUnmounted(() => clearInterval(timer))
           <select id="editKind" v-model="edit.Kind" class="form-select">
             <option value="blackhole">blackhole</option>
             <option value="bypass">bypass</option>
+            <option value="direct">direct</option>
           </select>
         </div>
         <div class="col-6 col-md-3 d-flex align-items-end">

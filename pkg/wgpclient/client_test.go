@@ -357,7 +357,7 @@ func TestCachedStateWithoutCoordinator(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	resp := pollResp()
 	resp.PreferredJumper = "node-b"
-	require.NoError(t, saveState(path, resp))
+	require.NoError(t, saveJson(path, resp))
 	cached, err := loadState(path)
 	require.NoError(t, err)
 

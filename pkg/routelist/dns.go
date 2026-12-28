@@ -1,4 +1,4 @@
-package routing
+package routelist
 
 import (
 	"bytes"
@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -18,8 +17,6 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
-
-	"github.com/h44z/wg-portal/internal/domain"
 )
 
 const (
@@ -29,22 +26,11 @@ const (
 	maxDnsTimeout   = 24 * 60 * 60
 )
 
-// domainMatcher maps list domains to their kind; a domain in both kinds is blackholed.
-type domainMatcher map[string]domain.RoutingListKind
+// Matcher maps list domains to their kind.
+type Matcher map[string]Kind
 
-func newDomainMatcher(block, bypass []string) domainMatcher {
-	m := make(domainMatcher, len(block)+len(bypass))
-	for _, d := range bypass {
-		m[d] = domain.RoutingListBypass
-	}
-	for _, d := range block {
-		m[d] = domain.RoutingListBlackhole
-	}
-	return m
-}
-
-// match returns the kind of name, or of its closest listed parent domain.
-func (m domainMatcher) match(name string) (domain.RoutingListKind, bool) {
+// Match returns the kind of name, or of its closest listed parent domain.
+func (m Matcher) Match(name string) (Kind, bool) {
 	name = strings.TrimSuffix(strings.ToLower(name), ".")
 	for {
 		if kind, ok := m[name]; ok {
@@ -58,101 +44,114 @@ func (m domainMatcher) match(name string) (domain.RoutingListKind, bool) {
 	}
 }
 
-type dnsHit struct {
-	Kind    domain.RoutingListKind
+// Hit is a learned address and for how many seconds it is valid.
+type Hit struct {
 	Addr    netip.Addr
-	Timeout uint32 // seconds
+	Timeout uint32
 }
 
-// extractHits returns the A/AAAA records of a DNS response whose question name or any owner name in the
-// answer (CNAME chain) matches a list domain. Blackhole wins over bypass.
-func extractHits(msg []byte, m domainMatcher) []dnsHit {
+// Answer returns the kind of a DNS response and its A/AAAA addresses: that of the question name or any owner name in
+// the answer (CNAME chain) which matches a list domain. Blackhole wins. "" if none matches.
+func Answer(msg []byte, m Matcher) (Kind, []Hit) {
 	if len(m) == 0 {
-		return nil
+		return "", nil
 	}
 	var p dnsmessage.Parser
 	header, err := p.Start(msg)
 	if err != nil || !header.Response || header.RCode != dnsmessage.RCodeSuccess {
-		return nil
+		return "", nil
+	}
+	var kind Kind
+	see := func(name dnsmessage.Name) {
+		if k, ok := m.Match(name.String()); ok && (kind == "" || k == Blackhole) {
+			kind = k
+		}
 	}
 	questions, err := p.AllQuestions()
 	if err != nil {
-		return nil
+		return "", nil
 	}
-	var names []string
 	for _, q := range questions {
-		names = append(names, q.Name.String())
+		see(q.Name)
 	}
-	var hits []dnsHit
+	var hits []Hit
 	for {
 		h, err := p.AnswerHeader()
 		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
 		}
 		if err != nil {
-			return nil
+			return kind, nil // a broken answer keeps the kind of its names: a blackholed one stays refused
 		}
-		names = append(names, h.Name.String())
+		see(h.Name)
 		timeout := min(max(h.TTL, minDnsTimeout), maxDnsTimeout)
 		switch h.Type {
 		case dnsmessage.TypeA:
 			r, err := p.AResource()
 			if err != nil {
-				return nil
+				return kind, nil
 			}
-			hits = append(hits, dnsHit{Addr: netip.AddrFrom4(r.A), Timeout: timeout})
+			hits = append(hits, Hit{Addr: netip.AddrFrom4(r.A), Timeout: timeout})
 		case dnsmessage.TypeAAAA:
 			r, err := p.AAAAResource()
 			if err != nil {
-				return nil
+				return kind, nil
 			}
-			hits = append(hits, dnsHit{Addr: netip.AddrFrom16(r.AAAA), Timeout: timeout})
+			hits = append(hits, Hit{Addr: netip.AddrFrom16(r.AAAA), Timeout: timeout})
+		case dnsmessage.TypeCNAME: // the target may have no record of its own in the answer
+			r, err := p.CNAMEResource()
+			if err != nil {
+				return kind, nil
+			}
+			see(r.CNAME)
 		default:
 			if err := p.SkipAnswer(); err != nil {
-				return nil
+				return kind, nil
 			}
-		}
-	}
-
-	var kind domain.RoutingListKind
-	for _, n := range names {
-		if k, ok := m.match(n); ok && (kind == "" || k == domain.RoutingListBlackhole) {
-			kind = k
 		}
 	}
 	if kind == "" {
+		return "", nil
+	}
+	return kind, hits
+}
+
+// Empty returns resp without its records and with the given code; nil (no answer) if it cannot be read.
+func Empty(resp []byte, code dnsmessage.RCode) []byte {
+	return questionOnly(resp, func(h *dnsmessage.Header) { h.RCode = code })
+}
+
+// questionOnly returns the header, changed by mod, and the question of resp, or nil.
+func questionOnly(resp []byte, mod func(h *dnsmessage.Header)) []byte {
+	var p dnsmessage.Parser
+	h, err := p.Start(resp)
+	if err != nil {
 		return nil
 	}
-	for i := range hits {
-		hits[i].Kind = kind
+	questions, err := p.AllQuestions()
+	if err != nil {
+		return nil
 	}
-	return hits
+	mod(&h)
+	out, err := (&dnsmessage.Message{Header: h, Questions: questions}).Pack()
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
-// DnsEntryAdder stores a learned address in the DNS set of the given kind.
-type DnsEntryAdder interface {
-	AddDnsEntry(kind domain.RoutingListKind, addr netip.Addr, timeout uint32) error
-}
+// Forwarder answers queries on the tunnel addresses (UDP and TCP port 53) from the upstreams, tried in order. Each
+// answer goes through a function first, which may replace it.
+type Forwarder struct {
+	OnlyThisHost bool // refuse everybody else: a client's tunnel address is open to the whole VPN
 
-// dnsForwarder answers peers on the server interface addresses (UDP and TCP port 53), forwards queries to
-// the upstreams in order and feeds matching answers into the DNS sets.
-type dnsForwarder struct {
-	sets      DnsEntryAdder
-	matcher   *atomic.Pointer[domainMatcher]
+	answer    func(resp []byte) []byte
 	upstreams atomic.Pointer[[]string]
 	failed    sync.Map // upstream -> time.Time until which it is tried last
 	answered  sync.Map // upstream -> time.Time of its last answer
 
 	mu        sync.Mutex
 	listeners map[netip.Addr]*dnsListener
-
-	learnedMu sync.Mutex
-	learned   map[learnedKey]time.Time // until when each address stays in its DNS set
-}
-
-type learnedKey struct {
-	kind domain.RoutingListKind
-	addr netip.Addr
 }
 
 type dnsListener struct {
@@ -165,14 +164,13 @@ func (l *dnsListener) close() {
 	_ = l.tcp.Close()
 }
 
-func newDnsForwarder(sets DnsEntryAdder, matcher *atomic.Pointer[domainMatcher]) *dnsForwarder {
-	return &dnsForwarder{sets: sets, matcher: matcher, listeners: map[netip.Addr]*dnsListener{},
-		learned: map[learnedKey]time.Time{}}
+func NewForwarder(answer func(resp []byte) []byte) *Forwarder {
+	return &Forwarder{answer: answer, listeners: map[netip.Addr]*dnsListener{}}
 }
 
 // Sync listens on addrs and stops listening elsewhere. Addresses that cannot be bound yet (the interface
 // does not exist yet) are retried on the next call.
-func (f *dnsForwarder) Sync(addrs []netip.Addr, upstreams []string) {
+func (f *Forwarder) Sync(addrs []netip.Addr, upstreams []string) {
 	f.upstreams.Store(&upstreams)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -202,6 +200,13 @@ func (f *dnsForwarder) Sync(addrs []netip.Addr, upstreams []string) {
 	}
 }
 
+// Listening reports whether the forwarder answers on a.
+func (f *Forwarder) Listening(a netip.Addr) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listeners[a] != nil
+}
+
 func listenDns(a netip.Addr) (*dnsListener, error) {
 	addr := netip.AddrPortFrom(a, 53).String()
 	udp, err := net.ListenPacket("udp", addr)
@@ -216,12 +221,15 @@ func listenDns(a netip.Addr) (*dnsListener, error) {
 	return &dnsListener{udp: udp, tcp: tcp}, nil
 }
 
-func (f *dnsForwarder) serveUdp(conn net.PacketConn) {
+func (f *Forwarder) serveUdp(conn net.PacketConn) {
 	buf := make([]byte, 65535)
 	for {
 		n, client, err := conn.ReadFrom(buf)
 		if err != nil {
 			return // closed
+		}
+		if !f.allowed(conn.LocalAddr(), client) {
+			continue
 		}
 		query := append([]byte(nil), buf[:n]...)
 		// shortcut: one goroutine per query and no rate limit, peers are trusted; add a worker pool if abused
@@ -233,7 +241,14 @@ func (f *dnsForwarder) serveUdp(conn net.PacketConn) {
 	}
 }
 
-func (f *dnsForwarder) serveTcp(l net.Listener) {
+// allowed: this host asks its own address from that same address.
+func (f *Forwarder) allowed(own, client net.Addr) bool {
+	a, err := netip.ParseAddrPort(own.String())
+	b, err2 := netip.ParseAddrPort(client.String())
+	return !f.OnlyThisHost || err == nil && err2 == nil && a.Addr() == b.Addr()
+}
+
+func (f *Forwarder) serveTcp(l net.Listener) {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -241,6 +256,9 @@ func (f *dnsForwarder) serveTcp(l net.Listener) {
 		}
 		go func() {
 			defer conn.Close()
+			if !f.allowed(conn.LocalAddr(), conn.RemoteAddr()) {
+				return
+			}
 			for {
 				_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 				query, err := readTcpMsg(conn)
@@ -260,7 +278,7 @@ func (f *dnsForwarder) serveTcp(l net.Listener) {
 // in the last upstreamRetry goes last, so an unreachable one does not cost every query the timeout. One that answered
 // something else in that time is not unreachable, the Pi-hole only waited for one slow external name: it stays first,
 // as only the Pi-hole knows the internal names.
-func (f *dnsForwarder) forward(query []byte, network string) []byte {
+func (f *Forwarder) forward(query []byte, network string) []byte {
 	upstreams := *f.upstreams.Load()
 	now := time.Now()
 	for _, failedPass := range []bool{false, true} {
@@ -284,8 +302,7 @@ func (f *dnsForwarder) forward(query []byte, network string) []byte {
 			if _, was := f.failed.LoadAndDelete(upstream); was {
 				slog.Info("routing: dns upstream answers again", "upstream", upstream)
 			}
-			f.learn(resp)
-			return resp
+			return f.answer(resp)
 		}
 	}
 	return nil
@@ -307,51 +324,10 @@ func fitUdp(query, resp []byte) []byte {
 	if len(resp) <= limit {
 		return resp
 	}
-	var p dnsmessage.Parser
-	h, err := p.Start(resp)
-	if err != nil {
-		return resp
+	if short := questionOnly(resp, func(h *dnsmessage.Header) { h.Truncated = true }); short != nil {
+		return short
 	}
-	questions, err := p.AllQuestions()
-	if err != nil {
-		return resp
-	}
-	h.Truncated = true
-	short, err := (&dnsmessage.Message{Header: h, Questions: questions}).Pack()
-	if err != nil {
-		return resp
-	}
-	return short
-}
-
-func (f *dnsForwarder) learn(resp []byte) {
-	m := f.matcher.Load()
-	if m == nil {
-		return
-	}
-	if hits := extractHits(resp, *m); len(hits) > 0 {
-		f.add(hits, time.Now())
-	}
-}
-
-// add stores the addresses in their DNS sets. Names share addresses (ozon.ru, m.ozon.ru), so an answer never shortens
-// what an earlier one with a longer TTL set: its clients still use the address.
-func (f *dnsForwarder) add(hits []dnsHit, now time.Time) {
-	f.learnedMu.Lock() // also over AddDnsEntry: the longest timeout must be the last one written
-	defer f.learnedMu.Unlock()
-	maps.DeleteFunc(f.learned, func(_ learnedKey, until time.Time) bool { return !until.After(now) })
-	for _, hit := range hits {
-		key := learnedKey{hit.Kind, hit.Addr}
-		until := now.Add(time.Duration(hit.Timeout) * time.Second)
-		if old := f.learned[key]; old.After(until) {
-			until = old
-		}
-		if err := f.sets.AddDnsEntry(hit.Kind, hit.Addr, uint32(until.Sub(now)/time.Second)); err != nil {
-			slog.Warn("routing: failed to add dns entry", "kind", hit.Kind, "addr", hit.Addr, "error", err)
-			continue
-		}
-		f.learned[key] = until
-	}
+	return resp
 }
 
 var dohClient = &http.Client{Timeout: upstreamTimeout} // shared: keeps the TLS connection to the upstream open
@@ -408,8 +384,8 @@ func writeTcpMsg(w io.Writer, msg []byte) error {
 	return err
 }
 
-// normalizeUpstream validates host[:port], adding the default port 53, or a DNS over HTTPS URL.
-func normalizeUpstream(s string) (string, bool) {
+// NormalizeUpstream validates host[:port], adding the default port 53, or a DNS over HTTPS URL.
+func NormalizeUpstream(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return "", false

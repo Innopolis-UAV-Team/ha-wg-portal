@@ -221,7 +221,7 @@ func (e RoutingEndpoint) handleListsGet() http.HandlerFunc {
 //
 // @ID routing_handleListGet
 // @Tags Routing
-// @Summary Get a bypass or blackhole list with its content.
+// @Summary Get a bypass, blackhole or direct list with its content.
 // @Param id path string true "The list id"
 // @Produce json
 // @Success 200 {object} model.RoutingList
@@ -242,7 +242,7 @@ func (e RoutingEndpoint) handleListGet() http.HandlerFunc {
 //
 // @ID routing_handleListSave
 // @Tags Routing
-// @Summary Create or update a bypass or blackhole list.
+// @Summary Create or update a bypass, blackhole or direct list.
 // @Param id path string false "The list id (PUT only)"
 // @Param request body model.RoutingListRequest true "The list"
 // @Produce json
@@ -274,7 +274,7 @@ func (e RoutingEndpoint) handleListSave(update bool) http.HandlerFunc {
 //
 // @ID routing_handleListDelete
 // @Tags Routing
-// @Summary Delete a bypass or blackhole list.
+// @Summary Delete a bypass, blackhole or direct list.
 // @Param id path string true "The list id"
 // @Success 204 "No content"
 // @Router /routing/lists/{id} [delete]

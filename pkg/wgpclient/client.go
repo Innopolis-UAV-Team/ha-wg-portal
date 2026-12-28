@@ -88,12 +88,14 @@ type client struct {
 	healBackoff time.Duration
 	nextHeal    time.Time
 	quality     quality // the figures for clientapi.Stats
+	direct      *director
 }
 
 func newClient(cfg *Config, tun Tunnel, pickExit bool) *client {
 	c := &client{cfg: cfg, tun: tun, ping: pingICMP, now: time.Now, rng: rand.New(rand.NewPCG(rand.Uint64(), 0)),
 		pickExit: pickExit, failed: map[string]time.Time{}, exitFails: map[string]int{}, healBackoff: healMin,
 		strategy: func() string { return cfg.Strategy }}
+	c.direct = newDirector(cfg, tun, func() time.Time { return c.now() })
 	if len(cfg.Jumpers) > 0 { // what the config knows stands in for the first answer
 		c.resp = &clientapi.PollResponse{Jumpers: cfg.Jumpers, JumperIp: cfg.JumperIp, Transports: cfg.Transports}
 	}
@@ -429,11 +431,26 @@ func (c *client) applyTunnel(newSession bool) {
 	if c.fullTunnel() && !hasDefault(prefixes) {
 		prefixes = append(slices.Clone(prefixes), defaultRoutes(c.cfg.Addresses)...)
 	}
-	s := TunnelSpec{Endpoint: c.endpoint, Mtu: c.mtu(),
-		AllowedIps: allowedIps(prefixes, split, c.excluded(), c.tun.LocalPrefixes(), vpn)}
+	excluded, local := c.excluded(), c.tun.LocalPrefixes()
+	s := TunnelSpec{Endpoint: c.endpoint, Mtu: c.mtu(), AllowedIps: allowedIps(prefixes, split, excluded, local, vpn)}
 	if err := c.tun.Apply(s, newSession); err != nil {
 		slog.Error("cannot configure the tunnel", "error", err)
+		return // the next round tries again, and follows with the direct rules
 	}
+
+	for _, a := range c.cfg.Addresses {
+		vpn = append(vpn, netip.PrefixFrom(a.Addr(), a.Addr().BitLen()))
+	}
+	for _, p := range prefixes {
+		if p.Bits() > 0 {
+			vpn = append(vpn, p.Masked())
+		}
+	}
+	for _, a := range excluded {
+		a = a.Unmap()
+		local = append(local, netip.PrefixFrom(a, a.BitLen()))
+	}
+	c.direct.sync(directNets{full: c.fullTunnel() && !split, vpn: vpn, local: local})
 }
 
 // fullTunnel: internet traffic goes to an exit. A config with a default route sends it unless the exit is none; a
@@ -460,6 +477,7 @@ func defaultRoutes(addrs []netip.Prefix) []netip.Prefix {
 
 func (c *client) stop() {
 	c.quality = quality{}
+	c.direct.stop()
 	if err := c.tun.Remove(); err != nil {
 		slog.Warn("cannot remove the tunnel", "error", err)
 	}

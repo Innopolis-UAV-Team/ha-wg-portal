@@ -1,33 +1,42 @@
-package routing
+// Package routelist holds the routing lists (blackhole, bypass, direct) and the DNS forwarder that learns the addresses
+// of their domains. The jumpers use it, and the clients for their direct rules (docs/design/client-routing.md).
+package routelist
 
 import (
 	"bufio"
 	"fmt"
 	"net/netip"
 	"strings"
-
-	"github.com/h44z/wg-portal/internal/domain"
 )
 
 const maxListErrors = 10
 
-// ParsedList holds the entries of one routing list.
-type ParsedList struct {
+// Kind says what happens to the traffic of a list's entries.
+type Kind string
+
+const (
+	Blackhole Kind = "blackhole" // dropped, and its names do not resolve
+	Bypass    Kind = "bypass"    // leaves from the jumper instead of the exit
+	Direct    Kind = "direct"    // leaves from the client itself, beside the tunnel
+)
+
+// List holds the entries of one routing list.
+type List struct {
 	Prefixes []netip.Prefix // masked, IPv4 unmapped
 	Domains  []string       // lower case, no leading "*." or "." and no trailing dot
 }
 
-func (l ParsedList) Count() int { return len(l.Prefixes) + len(l.Domains) }
+func (l List) Count() int { return len(l.Prefixes) + len(l.Domains) }
 
 // hosts file sink addresses: "0.0.0.0 ads.example.com" blocks ads.example.com
 var hostsSinks = map[string]bool{"0.0.0.0": true, "127.0.0.1": true, "::": true, "::1": true}
 
-// ParseList parses one entry per line: an IP, a CIDR or a domain (matches itself and its subdomains, a
+// Parse parses one entry per line: an IP, a CIDR or a domain (matches itself and its subdomains, a
 // leading "*." or "." is accepted). "#" starts a comment. Hosts file lines take the domain names, so public
 // blocklists upload as-is; hosts lines of other addresses ("255.255.255.255 broadcasthost") and dotless
 // names ("localhost") are ignored. Any invalid line rejects the whole list with the first 10 errors.
-func ParseList(content string) (ParsedList, error) {
-	var list ParsedList
+func Parse(content string) (List, error) {
+	var list List
 	var errs []string
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -55,13 +64,13 @@ func ParseList(content string) (ParsedList, error) {
 		if total > maxListErrors {
 			errs = errs[:maxListErrors]
 		}
-		return ParsedList{}, fmt.Errorf("%w: list rejected, %d invalid line(s):\n%s", domain.ErrInvalidData, total,
+		return List{}, fmt.Errorf("list rejected, %d invalid line(s):\n%s", total,
 			strings.Join(errs, "\n"))
 	}
 	return list, nil
 }
 
-func (l *ParsedList) addEntry(entry string) error {
+func (l *List) addEntry(entry string) error {
 	if strings.Contains(entry, "/") {
 		prefix, err := netip.ParsePrefix(entry)
 		if err != nil {
@@ -81,7 +90,7 @@ func (l *ParsedList) addEntry(entry string) error {
 	return nil
 }
 
-func (l *ParsedList) addPrefix(prefix netip.Prefix) error {
+func (l *List) addPrefix(prefix netip.Prefix) error {
 	if !prefix.IsValid() || prefix.Bits() == 0 {
 		return fmt.Errorf("default route %s is not allowed", prefix)
 	}
@@ -89,7 +98,7 @@ func (l *ParsedList) addPrefix(prefix netip.Prefix) error {
 	return nil
 }
 
-func (l *ParsedList) addHostsLine(fields []string) error {
+func (l *List) addHostsLine(fields []string) error {
 	addr, err := netip.ParseAddr(fields[0])
 	if err != nil {
 		if strings.Contains(fields[0], "%") { // e.g. "fe80::1%lo0 localhost"

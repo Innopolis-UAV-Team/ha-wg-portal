@@ -11,7 +11,9 @@ import (
 	"net/netip"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -23,7 +25,7 @@ import (
 )
 
 // Client mode on Linux: one WireGuard interface (wgp0 unless the host names it) by netlink + wgctrl, the allowed IPs
-// as routes in the main table, DNS by resolvectl. Without WireGuard in the kernel, or when asked, the interface is a
+// as routes in the main table (direct_linux.go: other tables while something is direct), DNS by resolvectl. Without WireGuard in the kernel, or when asked, the interface is a
 // tun device run by wireguard-go in this process; wgctrl reaches it through its socket in /var/run/wireguard, so
 // everything else stays the same.
 //
@@ -35,6 +37,13 @@ type linuxTunnel struct {
 	userspace bool        // always wireguard-go
 	last      *TunnelSpec // what was applied to the current interface
 	device    io.Closer   // the wireguard-go device of the current interface, nil for a kernel one
+
+	mu      sync.Mutex     // guards the rest: ApplyDirect also runs on the DNS forwarder's goroutines
+	allowed []netip.Prefix // of last
+	direct  Direct
+	dns     []string // the servers and domains set for the current interface, nil: none yet
+	chains  bool     // the iptables chains of the direct programs are in place
+	no6     bool     // this host cannot route IPv6 into the tunnel, already logged
 }
 
 func newTunnel(cfg *Config, name string, userspace bool) Tunnel {
@@ -85,15 +94,24 @@ func (t *linuxTunnel) Apply(s TunnelSpec, newSession bool) error {
 	if err := netlink.LinkSetUp(link); err != nil {
 		return fmt.Errorf("ip link set %s up: %w", t.name, err)
 	}
-	if err := setRoutes(link, s.AllowedIps); err != nil {
+	if err := t.applyRoutes(link, s.AllowedIps, created); err != nil {
 		return err
 	}
 	if created {
-		setDns(t.name, t.cfg.Dns)
 		t.runHooks("PostUp", t.cfg.PostUp)
 	}
 	t.last = &s
 	return nil
+}
+
+func (t *linuxTunnel) applyRoutes(link netlink.Link, allowed []netip.Prefix, created bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.allowed, t.no6 = allowed, false
+	if created {
+		t.dns = nil
+	}
+	return t.route(link, true, false)
 }
 
 // runHooks runs wg-quick style hooks with bash, %i replaced by the interface name. Unlike wg-quick a failing hook
@@ -182,35 +200,58 @@ func (t *linuxTunnel) closeDevice() {
 	}
 }
 
-// setRoutes keeps exactly the allowed IPs as routes dev <tunnel> in the main table.
-func setRoutes(link netlink.Link, allowed []netip.Prefix) error {
-	keep := map[string]bool{}
-	for _, p := range allowed {
-		dst := &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}
-		r := netlink.Route{LinkIndex: link.Attrs().Index, Dst: dst, Scope: unix.RT_SCOPE_LINK}
+// setRoutes keeps exactly these of the host's routes (have) in a table: tunnel ones dev <tunnel>, and others of type
+// typ, without a device. In the main table it touches only the tunnel's.
+func (t *linuxTunnel) setRoutes(link netlink.Link, have []netlink.Route, table int, tunnel, others []netip.Prefix,
+	typ int) error {
+	types := map[netip.Prefix]int{}
+	for _, p := range tunnel {
+		types[p] = unix.RTN_UNICAST
+	}
+	for _, p := range others {
+		types[p] = typ
+	}
+	index, present, old := link.Attrs().Index, map[netip.Prefix]bool{}, []netlink.Route(nil)
+	for _, r := range have {
+		if r.Table != table || r.Dst == nil ||
+			table == unix.RT_TABLE_MAIN && (r.LinkIndex != index || r.Protocol == unix.RTPROT_KERNEL) {
+			continue
+		}
+		ip, _ := netip.AddrFromSlice(r.Dst.IP)
+		ones, _ := r.Dst.Mask.Size()
+		p := netip.PrefixFrom(ip, ones)
+		if want, ok := types[p]; !ok {
+			old = append(old, r)
+		} else if r.Type == want && (want != unix.RTN_UNICAST || r.LinkIndex == index) {
+			present[p] = true
+		}
+	}
+	for _, p := range slices.Concat(tunnel, others) {
+		if present[p] || p.Addr().Is6() && t.no6 {
+			continue
+		}
+		present[p] = true
+		r := netlink.Route{LinkIndex: index, Dst: ipNet(p), Table: table, Scope: unix.RT_SCOPE_LINK}
+		if types[p] != unix.RTN_UNICAST {
+			r = netlink.Route{Dst: ipNet(p), Table: table, Type: types[p]}
+		}
 		if err := netlink.RouteReplace(&r); err != nil {
 			if p.Addr().Is6() {
+				t.no6 = true
 				slog.Warn("ip -6 route failed, IPv6 is not tunnelled", "route", p, "error", err)
 				continue
 			}
-			return fmt.Errorf("ip route replace %s dev %s: %w", p, link.Attrs().Name, err)
+			return fmt.Errorf("ip route replace %s dev %s table %d: %w", p, link.Attrs().Name, table, err)
 		}
-		keep[dst.String()] = true
 	}
-	routes, err := netlink.RouteList(link, netlink.FAMILY_ALL)
-	if err != nil {
-		return fmt.Errorf("ip route list dev %s: %w", link.Attrs().Name, err)
-	}
-	for _, r := range routes {
-		if r.Dst != nil && r.Protocol != unix.RTPROT_KERNEL && !keep[r.Dst.String()] {
-			_ = netlink.RouteDel(&r)
-		}
+	for _, r := range old {
+		_ = netlink.RouteDel(&r)
 	}
 	return nil
 }
 
-// setDns makes the tunnel's DNS servers the default for every lookup (~.), as wg-quick does with resolvconf.
-func setDns(name string, dns []string) {
+// resolvectlDns makes the tunnel's DNS servers the default for every lookup (~.), as wg-quick does with resolvconf.
+func resolvectlDns(name string, dns []string) error {
 	var servers []string
 	domains := []string{"~."}
 	for _, d := range dns {
@@ -221,15 +262,15 @@ func setDns(name string, dns []string) {
 		}
 	}
 	if len(servers) == 0 {
-		return
+		return nil
 	}
 	for _, args := range [][]string{append([]string{"dns", name}, servers...),
 		append([]string{"domain", name}, domains...)} {
 		if out, err := exec.Command("resolvectl", args...).CombinedOutput(); err != nil {
-			slog.Warn("resolvectl failed, DNS is not set", "args", args, "error", err,
-				"output", strings.TrimSpace(string(out)))
+			return fmt.Errorf("resolvectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 		}
 	}
+	return nil
 }
 
 // Endpoint is the peer endpoint of the interface as WireGuard uses it now.
@@ -310,7 +351,7 @@ func (t *linuxTunnel) Remove() error {
 		if err != nil {
 			var notFound netlink.LinkNotFoundError
 			if errors.As(err, &notFound) {
-				return nil
+				return t.removeDirect()
 			}
 			return err
 		}
@@ -319,6 +360,13 @@ func (t *linuxTunnel) Remove() error {
 			return err
 		}
 	}
+	err := t.removeDirect() // after the interface: PreDown still sees a complete tunnel
 	t.runHooks("PostDown", t.cfg.PostDown)
-	return nil
+	return err
+}
+
+func (t *linuxTunnel) removeDirect() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.clearDirect()
 }

@@ -1,3 +1,8 @@
 192.168.77.59 direct.policy.test
 192.168.77.60 blocked.policy.test
 192.168.77.61 both.policy.test
+# direct.ps1: off the lab LAN, which clients keep out of the tunnel anyway
+198.18.0.51 direct-site.policy.test
+198.18.0.57 new.direct-site.policy.test
+198.18.0.53 user-site.policy.test
+198.18.0.54 blocked-site.policy.test

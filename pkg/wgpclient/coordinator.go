@@ -209,9 +209,12 @@ func ChooseJumper(ctx context.Context, c *Coordinator, jumper string) (*clientap
 
 // call sends a signed request; on a signed "stale timestamp" answer it adopts the coordinator's clock and retries once.
 func (c *Coordinator) call(ctx context.Context, method, path string, in, out any) error {
-	body, err := json.Marshal(in)
-	if err != nil {
-		return err
+	var body []byte
+	if in != nil { // a GET has no body
+		var err error
+		if body, err = json.Marshal(in); err != nil {
+			return err
+		}
 	}
 	for attempt := 0; ; attempt++ {
 		status, respBody, serverTs, err := c.do(ctx, method, path, body)
@@ -246,7 +249,7 @@ func (c *Coordinator) do(ctx context.Context, method, path string, body []byte) 
 		return 0, nil, 0, err
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return 0, nil, 0, err
 	}

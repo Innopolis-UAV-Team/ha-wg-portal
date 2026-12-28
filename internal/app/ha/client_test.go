@@ -97,7 +97,29 @@ func TestClientApi(t *testing.T) {
 		JumperIp:        "10.11.12.1",
 		CoordinatorIps:  []string{"198.51.100.1"},
 		Subnets:         []string{"10.11.12.0/24"},
+		DirectRules:     resp.DirectRules,
 	}, resp)
+	require.NotEmpty(t, resp.DirectRules) // also without any list: the client must know that nothing is blackholed
+
+	// the direct rules: what is blackholed is not direct, bypass lists and disabled ones are none of the client's business
+	for i, l := range []domain.RoutingList{
+		{Kind: domain.RoutingListDirect, Enabled: true, Content: "b.test\na.test\nads.blocked.test\n203.0.113.0/24"},
+		{Kind: domain.RoutingListDirect, Enabled: true, Content: "a.test"},
+		{Kind: domain.RoutingListBlackhole, Enabled: true, Content: "blocked.test\n203.0.113.7"},
+		{Kind: domain.RoutingListBypass, Enabled: true, Content: "bypass.test"},
+		{Kind: domain.RoutingListDirect, Content: "disabled.test"},
+	} {
+		l.Id, l.UpdatedAt = string(rune('a'+i)), time.Now()
+		require.NoError(t, repo.SaveRoutingList(ctx, &l))
+	}
+	rules, err := m.ClientDirectRules(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, &clientapi.DirectRules{Domains: []string{"a.test", "b.test"}, Prefixes: []string{"203.0.113.0/24"},
+		Blackhole: []string{"203.0.113.7/32"}}, rules)
+	before := resp.DirectRules
+	resp, err = m.ClientPoll(ctx, clientId, "1.2.3", "192.0.2.2")
+	require.NoError(t, err)
+	assert.NotEqual(t, before, resp.DirectRules)
 	cs, err := repo.GetClientState(ctx, clientId)
 	require.NoError(t, err)
 	assert.True(t, cs.Managed)

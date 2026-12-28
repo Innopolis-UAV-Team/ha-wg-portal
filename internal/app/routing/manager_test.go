@@ -11,12 +11,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/dns/dnsmessage"
 	"gorm.io/gorm/schema"
 
 	"github.com/h44z/wg-portal/internal/adapters"
 	"github.com/h44z/wg-portal/internal/app"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
+	"github.com/h44z/wg-portal/pkg/routelist"
 )
 
 func init() {
@@ -28,6 +30,7 @@ type fakePolicy struct {
 	err    error
 	usable map[int]bool
 	kernel []domain.HaPeerSession
+	dns    []uint32 // timeouts of the added DNS entries
 }
 
 func (f *fakePolicy) Apply(_ context.Context, s domain.PolicySpec) error {
@@ -39,7 +42,8 @@ func (f *fakePolicy) UsableExitSlots(context.Context) map[int]bool    { return f
 func (f *fakePolicy) KernelSessions(context.Context, []string) ([]domain.HaPeerSession, error) {
 	return f.kernel, nil
 }
-func (f *fakePolicy) AddDnsEntry(domain.RoutingListKind, netip.Addr, uint32) error {
+func (f *fakePolicy) AddDnsEntry(_ domain.RoutingListKind, _ netip.Addr, timeout uint32) error {
+	f.dns = append(f.dns, timeout)
 	return nil
 }
 
@@ -244,8 +248,28 @@ func TestExitSelectionAndApply(t *testing.T) {
 	spec := policy.specs[len(policy.specs)-1]
 	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.58/32")}, spec.Block)
 	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.57/32")}, spec.Bypass)
-	kind, _ := m.matcher.Load().match("www.both.test.")
+	kind, _ := m.matcher.Load().Match("www.both.test.")
 	assert.Equal(t, domain.RoutingListBlackhole, kind)
+
+	// the clients' lists change nothing on the jumpers
+	key := m.listsKey
+	_, err = m.SaveList(ctx, "", ListRequest{Name: "direct", Kind: domain.RoutingListDirect, Enabled: true,
+		Content: ptr("192.0.2.56\nclient.test\n")})
+	require.NoError(t, err)
+	require.NoError(t, m.Apply(ctx))
+	assert.Equal(t, key, m.listsKey)
+
+	// a blackholed name does not resolve, any other answer passes unchanged
+	query := func(name string) []byte {
+		raw, err := (&dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{
+			{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}).Pack()
+		require.NoError(t, err)
+		return raw
+	}
+	var refused dnsmessage.Message
+	require.NoError(t, refused.Unpack(m.answer(query("www.both.test."))))
+	assert.Equal(t, dnsmessage.RCodeNameError, refused.RCode)
+	assert.Equal(t, query("direct.test."), m.answer(query("direct.test.")))
 
 	// disabling a list (content kept) drops its domains and flushes their learned addresses
 	_, err = m.SaveList(ctx, block.Id, ListRequest{Name: "block", Kind: domain.RoutingListBlackhole})
@@ -520,6 +544,24 @@ func TestApplyFailureKeepsOldMatcher(t *testing.T) {
 	policy.err = nil
 	require.NoError(t, m.Apply(ctx))
 	assert.NotNil(t, m.matcher.Load())
+}
+
+// Names share addresses: a short answer for one must not end the bypass for clients that cached a longer one.
+func TestLearnNeverShortens(t *testing.T) {
+	m, _, policy, _ := newTestManager(t)
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	learn := func(timeout uint32) {
+		m.learn(domain.RoutingListBypass, []routelist.Hit{{Addr: netip.MustParseAddr("192.0.2.1"), Timeout: timeout}})
+	}
+	learn(1000)
+	now = now.Add(100 * time.Second)
+	learn(600) // 900 s are left
+	learn(950)
+	now = now.Add(2000 * time.Second)
+	learn(600) // the old one expired
+	assert.Equal(t, []uint32{1000, 900, 950, 600}, policy.dns)
+	assert.Len(t, m.learned, 1)
 }
 
 func TestMoveExitMarker(t *testing.T) {

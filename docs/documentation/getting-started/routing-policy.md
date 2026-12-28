@@ -151,8 +151,12 @@ such networks to a bypass list.
 
 ## Lists
 
-Lists are uploaded on the *Routing* page, one file per list, or pasted. Each list is a **bypass** or a
-**blackhole** list and can be disabled without deleting it. Lists apply to all server interfaces.
+Lists are uploaded on the *Routing* page, one file per list, or pasted. Each list is a **bypass**, a
+**blackhole** or a **direct** list and can be disabled without deleting it. Lists apply to all server interfaces.
+
+A **direct** list is for sites that refuse the addresses of servers: InnoAccess sends this traffic out from the
+user's own address, beside the VPN. Users can add their own entries and ignore these lists. Other clients, and nodes,
+ignore them. **Update every node before you save the first direct list:** older ones treat it as a bypass list.
 
 Format, one entry per line:
 
@@ -170,8 +174,8 @@ Public blocklists in hosts file format can be uploaded as-is: hosts lines of oth
 invalid, the whole list is rejected, and the first 10 errors are shown with their line numbers.
 `0.0.0.0/0` and `::/0` are not allowed in lists.
 
-**Blackhole wins.** An address in both kinds is rejected. A domain in a blackhole list is never bypassed,
-even if a bypass list contains it or one of its parents.
+**Blackhole wins.** An address in both kinds is rejected. A domain in a blackhole list is never bypassed or direct,
+even if another list, or a user's own rule, contains it or one of its parents.
 
 ## Domain rules: the DNS forwarder
 
@@ -193,7 +197,9 @@ flushed; clients that still cache an answer are routed normally until they query
 Limits:
 
 - Clients that use DNS over HTTPS or a hardcoded DNS server bypass domain rules (IP and CIDR rules still apply).
-- A blackholed domain still resolves; its connections are rejected.
+- A blackholed domain does not resolve (NXDOMAIN), and connections to its learned addresses are rejected. InnoAccess
+  does not know these addresses: a user who enters one by hand as a direct rule gets through. Blackhole the network too
+  where that matters.
 
 ### Pi-hole as upstream
 

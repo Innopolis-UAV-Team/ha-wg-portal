@@ -60,6 +60,10 @@ func (s *stubClientService) ClientSetExit(_ context.Context, _ domain.PeerIdenti
 	return &clientapi.PollResponse{Mode: clientapi.ModeClient, AssignedExit: exit}, nil
 }
 
+func (s *stubClientService) ClientDirectRules(context.Context) (*clientapi.DirectRules, error) {
+	return &clientapi.DirectRules{}, nil
+}
+
 func (s *stubClientService) ClientSetJumper(_ context.Context, _ domain.PeerIdentifier, jumper string) (
 	*clientapi.PollResponse,
 	error,

@@ -183,6 +183,13 @@ type SetJumperRequest struct {
 	Jumper string // "" = any, or a node id
 }
 
+// DirectRules answers GET /api/v1/client/direct, see docs/design/client-routing.md.
+type DirectRules struct {
+	Domains   []string // these and their subdomains leave from the client itself, beside the tunnel
+	Prefixes  []string // likewise
+	Blackhole []string // networks that never do, whatever the user sets; blackholed domains do not resolve at all
+}
+
 // PollResponse answers the poll and a set exit or jumper.
 type PollResponse struct {
 	Mode            string // ModeExit if the peer is an exit candidate, else ModeClient
@@ -197,5 +204,6 @@ type PollResponse struct {
 	Subnets         []string // the server interface's networks
 	ExitPort        int      // exit mode: the jumpers' wgx port (51900 + slot), 0 until a slot is allocated
 	TunnelIp        string   // exit mode: the exit's own tunnel address
+	DirectRules     string   // hash of the DirectRules, which the client fetches when it changes; "" = an old coordinator
 	Probe           *Probe   `json:",omitempty"` // only for our own hosts (statistics.own_hosts) that can probe
 }

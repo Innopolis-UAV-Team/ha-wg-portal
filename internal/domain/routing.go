@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/h44z/wg-portal/pkg/clientapi"
+	"github.com/h44z/wg-portal/pkg/routelist"
 )
 
 // ExitCandidate is a peer of a server interface that may become the exit node of that interface. An
@@ -88,14 +89,16 @@ type ClientState struct {
 
 const ClientExitNone = clientapi.ExitNone
 
-type RoutingListKind string
+type RoutingListKind = routelist.Kind
 
 const (
-	RoutingListBlackhole RoutingListKind = "blackhole"
-	RoutingListBypass    RoutingListKind = "bypass"
+	RoutingListBlackhole = routelist.Blackhole
+	RoutingListBypass    = routelist.Bypass
+	RoutingListDirect    = routelist.Direct // for the clients, the jumpers ignore it
 )
 
-// RoutingList is an uploaded list of IPs, CIDRs and domains that are blackholed or bypass the exit node.
+// RoutingList is an uploaded list of IPs, CIDRs and domains that are blackholed, bypass the exit node, or leave from
+// the client itself.
 type RoutingList struct {
 	Id         string `gorm:"primaryKey"` // random hex, no auto increment (Galera)
 	Name       string

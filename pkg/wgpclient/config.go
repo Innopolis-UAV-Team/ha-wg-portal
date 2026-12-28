@@ -38,8 +38,9 @@ type Config struct {
 	Jumpers    []clientapi.Jumper
 	JumperIp   string // their tunnel address, for the health pings
 	Transports []clientapi.Transport
-	Strategy   string // the transport to use, written by transport-set; "" = plain
-	ShareStats bool   // "# wgp-stats = on": the user shares the connection quality (StatsDisclaimer)
+	Strategy   string     // the transport to use, written by transport-set; "" = plain
+	ShareStats bool       // "# wgp-stats = on": the user shares the connection quality (StatsDisclaimer)
+	Direct     UserDirect // "# wgp-direct = <domain, IP or CIDR>", "# wgp-direct-app = <path>", "# wgp-direct-list = off"
 }
 
 // PublicKey returns the public key of the config's private key.
@@ -110,6 +111,12 @@ func ParseConfig(r io.Reader) (*Config, error) {
 				c.Strategy = v
 			case "stats":
 				c.ShareStats = v == "on"
+			case "direct": // checked where they are used: a wrong one must not stop the VPN
+				c.Direct.Entries = append(c.Direct.Entries, v)
+			case "direct-app":
+				c.Direct.Apps = append(c.Direct.Apps, v)
+			case "direct-list":
+				c.Direct.IgnoreAdmin = v == "off"
 			}
 			continue
 		}

@@ -1,7 +1,6 @@
-package routing
+package routelist
 
 import (
-	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -9,12 +8,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/h44z/wg-portal/internal/domain"
 )
 
-func TestParseList(t *testing.T) {
-	list, err := ParseList(`# comment
+func TestParse(t *testing.T) {
+	list, err := Parse(`# comment
 192.0.2.1
 198.51.100.0/24   # trailing comment
 10.1.2.3/8
@@ -50,9 +47,8 @@ fe80::1%lo0 localhost
 }
 
 func TestParseListErrors(t *testing.T) {
-	_, err := ParseList("192.0.2.1\nbad_entry!\n10.0.0.0/33\n0.0.0.0/0\n300.1.1.1\ntwo words\n")
+	_, err := Parse("192.0.2.1\nbad_entry!\n10.0.0.0/33\n0.0.0.0/0\n300.1.1.1\ntwo words\n")
 	require.Error(t, err)
-	assert.True(t, errors.Is(err, domain.ErrInvalidData))
 	msg := err.Error()
 	assert.Contains(t, msg, "5 invalid line(s)")
 	for _, want := range []string{"line 2:", "line 3:", "line 4: default route", "line 5:", "line 6:"} {
@@ -64,7 +60,7 @@ func TestParseListErrors(t *testing.T) {
 	for i := range 15 {
 		fmt.Fprintf(&many, "bad entry %d!\n", i)
 	}
-	_, err = ParseList(many.String())
+	_, err = Parse(many.String())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "15 invalid line(s)")
 	assert.Contains(t, err.Error(), "line 10:")
