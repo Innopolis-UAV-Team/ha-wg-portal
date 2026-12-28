@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -82,14 +83,16 @@ func (r *SqlRepo) TouchHaNodeHeartbeat(ctx context.Context, id string, at time.T
 		}
 		columns["mesh_handshakes"], columns["mesh_reported_at"] = string(handshakes), at
 	}
-	res := r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).Updates(columns)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
+	return retryDeadlock(func() error {
+		res := r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).Updates(columns)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return domain.ErrNotFound
+		}
+		return nil
+	})
 }
 
 // AllocateHaNodeMeshIndex gives the node the lowest free mesh index if it has none yet. The unique index makes
@@ -131,12 +134,14 @@ func (r *SqlRepo) UpdateHaNodeProbe(ctx context.Context, id string, ok bool, res
 	if ok {
 		fails = gorm.Expr("0")
 	}
-	return r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).Updates(map[string]any{
-		"last_probe_at":     at,
-		"last_probe_ok":     ok,
-		"last_probe_result": result,
-		"consecutive_fails": fails,
-	}).Error
+	return retryDeadlock(func() error {
+		return r.db.WithContext(ctx).Model(&domain.HaNode{}).Where("node_id = ?", id).Updates(map[string]any{
+			"last_probe_at":     at,
+			"last_probe_ok":     ok,
+			"last_probe_result": result,
+			"consecutive_fails": fails,
+		}).Error
+	})
 }
 
 // UpdateHaNodeSettings only updates the admin's columns, so heartbeats and probe results are never overwritten.
@@ -217,18 +222,20 @@ func (r *SqlRepo) ReplaceHaPeerSessions(ctx context.Context, nodeId string, sess
 
 // SyncHaPeerSessions upserts the given sessions of the node and deletes its other rows, in one transaction.
 func (r *SqlRepo) SyncHaPeerSessions(ctx context.Context, nodeId string, sessions []domain.HaPeerSession) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if len(sessions) == 0 {
-			return tx.Delete(&domain.HaPeerSession{}, "node_id = ?", nodeId).Error
-		}
-		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&sessions).Error; err != nil {
-			return err
-		}
-		ids := make([]domain.PeerIdentifier, len(sessions))
-		for i, s := range sessions {
-			ids[i] = s.PeerIdentifier
-		}
-		return tx.Delete(&domain.HaPeerSession{}, "node_id = ? AND peer_identifier NOT IN ?", nodeId, ids).Error
+	return retryDeadlock(func() error {
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if len(sessions) == 0 {
+				return tx.Delete(&domain.HaPeerSession{}, "node_id = ?", nodeId).Error
+			}
+			if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&sessions).Error; err != nil {
+				return err
+			}
+			ids := make([]domain.PeerIdentifier, len(sessions))
+			for i, s := range sessions {
+				ids[i] = s.PeerIdentifier
+			}
+			return tx.Delete(&domain.HaPeerSession{}, "node_id = ? AND peer_identifier NOT IN ?", nodeId, ids).Error
+		})
 	})
 }
 
@@ -241,6 +248,21 @@ func (r *SqlRepo) GetHaPeerSessions(ctx context.Context, nodeId string) ([]domai
 	}
 	err := q.Find(&sessions).Error
 	return sessions, err
+}
+
+// retryDeadlock repeats a write that lost against a write to the same rows on another Galera member, which MariaDB
+// reports as a deadlock after it rolled the losing transaction back.
+func retryDeadlock(write func() error) error {
+	var err error
+	for range 3 {
+		err = write()
+		var dbErr *mysql.MySQLError
+		if !errors.As(err, &dbErr) || dbErr.Number != 1213 {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond) // an immediate repeat often meets the same write again
+	}
+	return err
 }
 
 // endregion ha
