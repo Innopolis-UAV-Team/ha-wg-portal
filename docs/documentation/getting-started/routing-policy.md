@@ -197,7 +197,7 @@ flushed; clients that still cache an answer are routed normally until they query
 Limits:
 
 - Clients that use DNS over HTTPS or a hardcoded DNS server bypass domain rules (IP and CIDR rules still apply).
-- A blackholed domain does not resolve (NXDOMAIN), and connections to its learned addresses are rejected. InnoAccess
+- A blackholed domain does not resolve (an empty answer), and connections to its learned addresses are rejected. InnoAccess
   does not know these addresses: a user who enters one by hand as a direct rule gets through. Blackhole the network too
   where that matters.
 

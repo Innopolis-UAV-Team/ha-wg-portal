@@ -36,6 +36,8 @@ var globalV6 = netip.MustParsePrefix("2000::/3")
 type Direct struct {
 	// Prefixes are direct for every program. They do not overlap Keep.
 	Prefixes []netip.Prefix
+	// Websites: there are rules for names, so Prefixes grow whenever one is looked up.
+	Websites bool
 	// AppsAllowed: programs may be direct. Apps are the user's (executable paths on Windows); on Linux they are started
 	// with a command instead.
 	AppsAllowed bool
@@ -118,6 +120,8 @@ type director struct {
 	dns   *routelist.Forwarder
 	saved savedRules // the coordinator's; Rules nil: none yet, nothing is direct
 
+	noNXDomain bool // Hooks.NoNXDomain
+
 	mu      sync.Mutex // guards everything below; the forwarder learns while the client loop syncs
 	inputs  string     // what the fields up to problem were built from
 	matcher routelist.Matcher
@@ -159,7 +163,7 @@ func (d *director) sync(n directNets) {
 
 	// the forwarder answers before the system asks it, and until the system asks another one
 	var addr netip.Addr
-	if len(d.matcher) > 0 {
+	if len(d.matcher) > 0 || d.noNXDomain && len(d.cfg.Addresses) > 0 && len(d.upstreams()) > 0 {
 		addr = d.cfg.Addresses[0].Addr()
 		d.dns.Sync([]netip.Addr{addr}, d.upstreams())
 	}
@@ -168,7 +172,7 @@ func (d *director) sync(n directNets) {
 		d.state.Dns = addr
 	}
 	d.push()
-	if len(d.matcher) == 0 {
+	if !addr.IsValid() {
 		d.dns.Sync(nil, nil)
 	}
 	if flush {
@@ -223,7 +227,7 @@ func (d *director) build(n directNets, user UserDirect) bool {
 	blackhole := prefixes(d.saved.Rules.Blackhole)
 	d.never = slices.Concat(vpn, blackhole, n.local)
 	d.no6 = !slices.ContainsFunc(n.local, func(p netip.Prefix) bool { return globalV6.Overlaps(p) })
-	d.state = Direct{Prefixes: subtractMany(list.Prefixes, d.never), AppsAllowed: true, Apps: user.Apps,
+	d.state = Direct{Prefixes: subtractMany(list.Prefixes, d.never), Websites: len(d.matcher) > 0, AppsAllowed: true, Apps: user.Apps,
 		Keep: append(vpn, subtractMany(blackhole, n.local)...)}
 
 	for a := range d.learned { // the rule it came from may be gone, open connections live on
@@ -287,6 +291,10 @@ func (d *director) push() {
 
 // answer sees every DNS answer before the program that asked: the addresses of a direct website are direct by then.
 func (d *director) answer(resp []byte) []byte {
+	var p dnsmessage.Parser
+	if h, err := p.Start(resp); d.noNXDomain && err == nil && h.RCode == dnsmessage.RCodeNameError {
+		return routelist.Empty(resp)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	kind, hits := routelist.Answer(resp, d.matcher)
@@ -312,7 +320,7 @@ func (d *director) answer(resp []byte) []byte {
 	// HTTPS records (RFC 9460) carry addresses of their own; without them browsers use the A and AAAA records. An IPv6
 	// address the host cannot reach itself would go into the tunnel.
 	if q := queryType(resp); q == 65 || q == dnsmessage.TypeAAAA && d.no6 {
-		return routelist.Empty(resp, dnsmessage.RCodeSuccess)
+		return routelist.Empty(resp)
 	}
 	return resp
 }

@@ -45,19 +45,21 @@ Confirmed 2026-12-28:
 
 ### Blackholes
 The node drops blackholed traffic, but direct traffic never reaches it. So:
-- **Names:** the node's DNS forwarder answers NXDOMAIN for a blackholed name (it used to give the address and only drop
-  the traffic). It still learns the addresses, for clients that resolve elsewhere. This is new for every client, also
-  plain WireGuard ones: a blocked site fails at once instead of timing out.
+- **Names:** the node's DNS forwarder answers a blackholed name without any address (it used to give the
+  address, and connections were rejected). It still learns the addresses, for clients that resolve elsewhere. This is new
+  for every client, also plain WireGuard ones. Not NXDOMAIN: Windows then waits 12 s for the DNS servers of its other
+  network cards, which the DNS lock silences (lab).
 - **Networks:** the client gets the blackholed networks with the direct rules. It cuts them out of the direct networks
   and learned addresses, and keeps them in the tunnel for direct apps (`Direct.Keep`), where the node drops them.
 - **Fail closed:** without the coordinator's rules (first start, an old coordinator) nothing is direct.
 
 What is left: the client does not know the *addresses* of blackholed *names*. A user who enters such an address by hand,
-or a direct app that looks names up with its own DNS over HTTPS, gets through.
+or a direct app that looks names up with its own DNS over HTTPS, gets through. Accepted 2026-12-28, rather than
+forbidding users' networks and apps; where it matters, blackhole the network too.
 
 ## Server
 - `RoutingListKind` gets `direct`, in `SaveList`, the REST API and the *Routing* page.
-- **Nodes must ignore `direct` lists.** Today `kindIndex` maps every unknown kind to `bypass`, so an older node would send
+- **Nodes must ignore `direct` lists.** An older one takes every unknown kind for `bypass` and would send
   these sites out from its own address. Update all nodes before the first `direct` list is saved.
 - **Its own endpoint.** The client polls every 30 s, so the rules do not go into the poll. `PollResponse.DirectRules` is
   their hash, `""` only from an old coordinator. When it changes, the client fetches `GET /api/v1/client/direct`, signed
@@ -74,7 +76,10 @@ or a direct app that looks names up with its own DNS over HTTPS, gets through.
    (type 65) of a direct domain come back empty: they carry addresses of their own, and browsers fall back to A and AAAA.
    AAAA records come back empty too if the host has no IPv6 of its own: the address would go to the exit. The forwarder
    answers this host only, as its address is open to the whole VPN.
-   Without domain rules nothing changes: DNS goes to the config's servers.
+   Without domain rules nothing changes: DNS goes to the config's servers. Except on Windows, where the forwarder always
+   runs and turns NXDOMAIN into an empty answer (`Hooks.NoNXDomain`): Windows asks the DNS servers of all network cards,
+   and after NXDOMAIN it waits 12 s for those the DNS lock blocks. An empty answer is final at once. An NRPT rule would
+   work too, but it stays in the registry after a crash, and the computer then resolves nothing.
 3. **`DirectTunnel`** (`direct.go`) is what a platform implements: `ApplyDirect(Direct)` with the direct prefixes (static
    and learned), the apps, what direct apps must keep in the tunnel, and the DNS server to set; and `FlushDns`.
 
@@ -187,9 +192,11 @@ where it does not answer; `a.exe` and `b.exe` are copies of one test program.
 "Direct" means TCP, connected UDP and unconnected UDP all got their answers; TCP and connected UDP showed the uplink's
 source address. A connection opened under a policy kept working after the policy was removed.
 
-Not tested: IPv6, a full tunnel of InnoAccess with its DNS lock, policies added after the service dropped its privileges,
-thousands of policies, Store apps, a build before 24H2. That the API needs 24H2 is the claim of another project
+That the API needs 24H2 is the claim of another project
 ([nf-switcher](https://github.com/Nasseralenezd/nf-switcher)); Microsoft's page names no version.
+
+With the InnoAccess service itself: policies and *Route Policies* can be set after the privilege drop, the DNS lock holds,
+5,006 policies take 0.5 s and one more 2 ms.
 
 ### Linux
 Network namespaces on kernel 5.10, two plain links in place of the uplink and the tunnel, one open TCP connection:
@@ -199,23 +206,31 @@ Network namespaces on kernel 5.10, two plain links in place of the uplink and th
 | Its address becomes direct | dies | **survives** |
 | Its direct address expires | dies | **survives** |
 
-Not tested: a real WireGuard interface, IPv6, a change of the host's address, app rules.
+### The whole feature
+`test/ha-vagrant/direct.ps1`, client-linux3 and client-win against the redeployed coordinator, nodes and exits. On both:
+- an admin's site, its subdomain (first connection after the first lookup) and network leave from the client, the rest
+  from the exit;
+- the user's own site; the admins' list off and on again; removed rules stop at once;
+- a blackholed network and name stay blocked against the user's site, network, a bigger network around it and a direct
+  program;
+- open downloads on either path survive rule changes; a direct one also a node failover and an exit switch;
+- the forwarder answers the client, not another peer;
+- after a restart with the coordinator down (Linux: after `kill -9`) the cached rules apply; without them (Linux) nothing is
+  direct;
+- after a disconnect no rule, route, iptables chain, cgroup or *Route Policies* option is left.
+
+Windows, a name that does not exist (`Hooks.NoNXDomain`): Edge gives up after 0.9 s instead of 12.0 s. Also checked: short names
+with a search domain, a split tunnel, port 53 taken by another program (the config's servers are used until it is free),
+the service killed (nothing is left).
+
+Not tested: IPv6 over a real tunnel, Windows before 24H2, Store apps, desktop programs on Linux, hybrid cgroups.
 
 ## Phases
-Each one is lab-verified before the next.
-
-0. **Settle the risks on client-win**, with a throwaway build of InnoAccess: policies after the privilege drop, the DNS lock
-   with a local forwarder, 5,000 policies, IPv6. The Linux risk, open connections, is settled.
-1. **Websites and networks**, Windows and Linux: the shared package, the forwarder, the `direct` lists and their endpoint, the
-   user's own rules. Nodes are updated first.
-2. **Apps**, Windows and Linux.
+1. **Websites and networks**, Windows and Linux: done.
+2. **Apps**, Windows and Linux: done.
 3. **Android, macOS, iOS** with their clients: the relay, and the app rules of Android and macOS.
 
-Lab scenarios for phase 1: a direct domain leaves from the client's address while another leaves from the exit; the first
-connection after a lookup is direct already; an open download survives the expiry of its address;
-a client with the admin's list turned off uses only its own rules; a node failover and an exit
-switch change nothing for direct sites; a `blackhole` domain in a `direct` list is not served; after the service is killed, no
-policy or rule is left.
+Rollout: every node before the first `direct` list is saved, then the clients.
 
 ## Sources
 - Windows: [FwpmConnectionPolicyAdd0](https://learn.microsoft.com/en-us/windows/win32/api/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0),

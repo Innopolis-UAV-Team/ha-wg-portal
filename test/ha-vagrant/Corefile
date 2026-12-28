@@ -10,6 +10,11 @@ lab.test:53 {
 # static names for the routing scenario (bypass / blackhole by domain), resolved by the nodes' DNS forwarder
 policy.test:53 {
     bind 192.168.77.53
+    # the hosts plugin answers SERVFAIL for an unknown name, real servers NXDOMAIN
+    template IN ANY missing.policy.test {
+        rcode NXDOMAIN
+        authority "policy.test. 60 IN SOA ns.policy.test. host.policy.test. (1 60 60 60 60)"
+    }
     hosts /dns/policy.hosts {
         ttl 10
     }

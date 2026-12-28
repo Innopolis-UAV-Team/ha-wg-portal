@@ -131,6 +131,39 @@ func TestDirector(t *testing.T) {
 	assert.Equal(t, Direct{}, tun.direct)
 }
 
+// Windows: the forwarder runs without any rule, and a missing name gets an empty answer; everything else passes
+func TestNoNXDomain(t *testing.T) {
+	tun := &fakeDirectTunnel{}
+	cfg := &Config{Addresses: pfx("127.0.0.1/32"), Dns: []string{"10.11.12.1"}}
+	d := newDirector(cfg, tun, time.Now)
+	missing := func(code dnsmessage.RCode) []byte {
+		raw, err := (&dnsmessage.Message{Header: dnsmessage.Header{ID: 9, Response: true, RCode: code}, Questions: []dnsmessage.Question{
+			{Name: dnsmessage.MustNewName("gone.test."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}).Pack()
+		require.NoError(t, err)
+		return raw
+	}
+	assert.Equal(t, missing(dnsmessage.RCodeNameError), d.answer(missing(dnsmessage.RCodeNameError)), "not asked for")
+
+	d.noNXDomain = true
+	assert.Equal(t, missing(dnsmessage.RCodeSuccess), d.answer(missing(dnsmessage.RCodeNameError)))
+	assert.Equal(t, missing(dnsmessage.RCodeServerFailure), d.answer(missing(dnsmessage.RCodeServerFailure)))
+
+	for _, full := range []bool{true, false} { // the DNS lock is on in a split tunnel too
+		d.sync(directNets{full: full})
+		if !d.dns.Listening(cfg.Addresses[0].Addr()) {
+			t.Skip("cannot listen on port 53 here")
+		}
+		assert.Equal(t, Direct{Dns: cfg.Addresses[0].Addr()}, tun.direct)
+	}
+	d.stop()
+	assert.Equal(t, Direct{}, tun.direct)
+	assert.False(t, d.dns.Listening(cfg.Addresses[0].Addr()))
+
+	cfg.Dns = []string{"lan"} // only a search domain: nobody to ask
+	d.sync(directNets{})
+	assert.Equal(t, Direct{}, tun.direct)
+}
+
 // the rules are cached for the next start
 func TestSavedDirectRules(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state-x.json")

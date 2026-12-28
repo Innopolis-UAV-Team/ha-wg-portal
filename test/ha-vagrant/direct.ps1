@@ -80,7 +80,7 @@ function Get-From($c, $target, [switch]$Direct) {
     else { Vwin "$(if ($Direct) { $directCurl } else { 'curl.exe' }) -s --max-time 4 $url; `"rc=`$LASTEXITCODE`"" }
     if ($out -match '(\d+\.\d+\.\d+\.\d+)\s*rc=0') { $Matches[1] } elseif ($out -match 'rc=\d+') { $Matches[0] } else { "? $out" }
 }
-function Cli($c, $cmd) {
+function Client-Cmd($c, $cmd) {
     $out = if ($c -eq 'linux') { Vssh client-linux3 "sudo innoaccess $cmd 2>&1; echo rc=`$?" } else { Vwin "$wcli $cmd 2>&1; `"rc=`$LASTEXITCODE`"" }
     if ($out -notmatch 'rc=0\s*$') { Fail "${c}: ${cmd}: $out" }
     $out
@@ -104,7 +104,7 @@ function Expect($timeoutSec, $what, $paths) {
 function Stream-Start($c, $name, $target) {
     if ($c -eq 'linux') { Vssh client-linux3 "nohup curl -sN --max-time 1500 http://${target}:8090/ >/tmp/stream-$name 2>&1 </dev/null & echo" | Out-Null }
     # by WMI: it would end with the PowerShell session otherwise
-    else { Vwin "Invoke-CimMethod Win32_Process Create @{ CommandLine = 'curl.exe -sN --max-time 1500 -o C:\Windows\Temp\stream-$name http://${target}:8090/' }" | Out-Null }
+    else { Vwin "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'curl.exe -sN --max-time 1500 -o C:\Windows\Temp\stream-$name http://${target}:8090/' }" | Out-Null }
 }
 function Stream-Read($c, $name) {
     $out = if ($c -eq 'linux') { Vssh client-linux3 "cat /tmp/stream-$name" } else { Vwin "Get-Content C:\Windows\Temp\stream-$name" }
@@ -139,9 +139,11 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 http.server.ThreadingHTTPServer(("", 8090), H).serve_forever()
 '@.Replace("`r`n", "`n"))
-Vscp infra @("$here\policy.hosts", "$here\.cache\stream.py") /tmp/
-Vssh infra ('for i in $(seq 50 57); do sudo ip addr replace 198.18.0.$i/32 dev lo; done; sudo cp /tmp/policy.hosts /srv/dns/ && sudo docker restart coredns >/dev/null; ' +
-    'pkill -f /tmp/stream.py; nohup python3 /tmp/stream.py >/dev/null 2>&1 </dev/null & echo') | Out-Null
+Vscp infra @("$here\Corefile", "$here\policy.hosts", "$here\.cache\stream.py") /tmp/
+Vssh infra ('for i in $(seq 50 57); do sudo ip addr replace 198.18.0.$i/32 dev lo; done; sudo cp /tmp/Corefile /tmp/policy.hosts /srv/dns/ && sudo docker restart coredns >/dev/null; ' +
+    'pkill -f ''[s]tream.py''') | Out-Null
+Vssh infra 'nohup python3 /tmp/stream.py >/dev/null 2>&1 </dev/null & echo' | Out-Null
+Wait-For 20 'the download server answers' { (Vssh infra 'curl -sN --max-time 2 http://198.18.0.50:8090/') -match 'tick' }
 foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo ip route replace 198.18.0.0/24 via 192.168.77.50' | Out-Null }
 Unblock
 Clear-Lists
@@ -174,17 +176,21 @@ if ('win' -in $clients) {
     Copy-Item "$here\win-managed.ps1" 'C:\Windows\Temp\win-managed.ps1' -ToSession $session -Force
     Remove-PSSession $session
     Vwin "Get-Process curl, direct-curl -ErrorAction SilentlyContinue | Stop-Process -Force; Copy-Item C:\Windows\System32\curl.exe $directCurl -Force" | Out-Null
-    $netshBefore = Vwin 'netsh interface ipv4 show global store=active; netsh interface ipv6 show global store=active'
     $out = Vwin 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\win-managed.ps1 -Mode managed'
     if ($out -notmatch 'done managed') { Fail "InnoAccess install on client-win: $out" }
 }
 foreach ($c in $clients) {
     Wait-For 90 "$c is on a node" { Node-Of $c }
-    Cli $c 'exit-set default' | Out-Null
+    Client-Cmd $c 'exit-set default' | Out-Null
 }
 $echo = '198.18.0.50'
 Expect 180 'no direct rules' ([ordered]@{ $echo = 'exit'; 'direct-site.policy.test' = 'exit'; '198.18.0.52' = 'exit'
         '198.18.0.55' = 'rc=7'; 'blocked-site.policy.test' = 'rc=6' })
+Expect 0 'a name that does not exist fails at once' ([ordered]@{ 'n1.missing.policy.test' = 'rc=6'; 'n2.missing.policy.test' = 'rc=6' })
+if ('win' -in $clients) {
+    if ((Vwin 'netsh interface ipv4 show global store=active') -notmatch 'Route Policies\s+: disabled') { Fail 'windows: Route Policies on without a rule' }
+    Ok 'windows: Route Policies stay off without a rule'
+}
 
 Log 'ADMIN RULES: a site (with its subdomains) and a network leave from the client itself, all else from the exit'
 $streams = @{ linux = @{}; win = @{} }
@@ -199,16 +205,16 @@ foreach ($c in $clients) { # one try, a name nobody looked up before
 }
 
 Log 'USER RULES: own site and network, without the admins'' list, and back; open downloads keep their path'
-foreach ($c in $clients) { Cli $c 'direct-add user-site.policy.test' | Out-Null }
+foreach ($c in $clients) { Client-Cmd $c 'direct-add user-site.policy.test' | Out-Null }
 Expect 45 'own site added' ([ordered]@{ 'user-site.policy.test' = 'direct'; $echo = 'exit' })
-foreach ($c in $clients) { Cli $c 'direct-admin-set off' | Out-Null }
+foreach ($c in $clients) { Client-Cmd $c 'direct-admin-set off' | Out-Null }
 Expect 45 'admins'' list off' ([ordered]@{ 'direct-site.policy.test' = 'exit'; '198.18.0.52' = 'exit'; 'user-site.policy.test' = 'direct' })
 Assert-Streams 'after the rule changes'
 
 Log 'BLACKHOLE WINS over the user''s site, network (also a bigger one around it) and program, with the admins'' list off'
-foreach ($c in $clients) { foreach ($e in 'blocked-site.policy.test', '198.18.0.55', '198.18.0.52/30') { Cli $c "direct-add $e" | Out-Null } }
+foreach ($c in $clients) { foreach ($e in 'blocked-site.policy.test', '198.18.0.55', '198.18.0.52/30') { Client-Cmd $c "direct-add $e" | Out-Null } }
 Expect 45 'user against blackhole' ([ordered]@{ '198.18.0.52' = 'direct'; '198.18.0.55' = 'rc=7'; 'blocked-site.policy.test' = 'rc=6' })
-if ('win' -in $clients) { Cli win "direct-add $directCurl" | Out-Null }
+if ('win' -in $clients) { Client-Cmd win "direct-add $directCurl" | Out-Null }
 foreach ($c in $clients) {
     Wait-For 45 "$c`: a direct program leaves from the client itself" { (Path-Of $c (Get-From $c $echo -Direct)) -eq 'direct' }
     foreach ($t in @{ '198.18.0.55' = 'rc=7'; 'blocked-site.policy.test' = 'rc=6' }.GetEnumerator()) {
@@ -220,8 +226,8 @@ Expect 0 'other programs beside the direct one' ([ordered]@{ $echo = 'exit' })
 # known limit: a blackholed NAME has no addresses on the coordinator, so its address typed in by hand is not recognised
 foreach ($c in $clients) { Write-Host "info: $c to the address of the blackholed name, inside the user's network: $(Path-Of $c (Get-From $c '198.18.0.54'))" }
 foreach ($c in $clients) {
-    foreach ($e in @('blocked-site.policy.test', '198.18.0.55', '198.18.0.52/30', 'user-site.policy.test') + $(if ($c -eq 'win') { $directCurl })) { Cli $c "direct-remove $e" | Out-Null }
-    Cli $c 'direct-admin-set on' | Out-Null
+    foreach ($e in @('blocked-site.policy.test', '198.18.0.55', '198.18.0.52/30', 'user-site.policy.test') + $(if ($c -eq 'win') { $directCurl })) { Client-Cmd $c "direct-remove $e" | Out-Null }
+    Client-Cmd $c 'direct-admin-set on' | Out-Null
 }
 Expect 45 'own rules removed, admins'' list on' ([ordered]@{ 'user-site.policy.test' = 'exit'; 'direct-site.policy.test' = 'direct'; '198.18.0.52' = 'direct' })
 
@@ -251,7 +257,7 @@ foreach ($c in $clients) {
 
 Log 'COORDINATOR DOWN, CLIENT RESTARTED: the cached rules apply; without rules nothing is direct'
 Vssh orchestrator "$orch stop wg-portal >/dev/null 2>&1" | Out-Null
-Cli linux 'direct-add user-site.policy.test' | Out-Null
+Client-Cmd linux 'direct-add user-site.policy.test' | Out-Null
 Vssh client-linux3 'sudo systemctl kill -s KILL innoaccess@dr; sleep 1; sudo systemctl restart innoaccess@dr' | Out-Null
 if ('win' -in $clients) { Vwin "$wcli direct-add user-site.policy.test; $wcli disconnect; $wcli connect" | Out-Null }
 Expect 90 'from the cache' ([ordered]@{ 'direct-site.policy.test' = 'direct'; 'user-site.policy.test' = 'direct'; $echo = 'exit'; '198.18.0.55' = 'rc=7'; 'blocked-site.policy.test' = 'rc=6' })
@@ -273,11 +279,10 @@ if ($left.Trim()) { Fail "linux: left behind: $left" }
 Ok 'linux: no rules, routes, iptables chains or cgroup'
 if ('win' -in $clients) {
     Vwin "Get-Process curl -ErrorAction SilentlyContinue | Stop-Process -Force; $wcli disconnect" | Out-Null
-    # without the counters, which move
-    $opt = { param($s) ($s -split "`n" | Where-Object { $_ -match 'olicies|Routing|Forwarding|Weak|Strong|Metric' }) -join "`n" }
-    $after = Vwin 'netsh interface ipv4 show global store=active; netsh interface ipv6 show global store=active'
-    if ((& $opt $after) -ne (& $opt $netshBefore)) { Fail "windows: the TCP/IP options changed:`n$(& $opt $netshBefore)`n--`n$(& $opt $after)" }
-    Ok "windows: TCP/IP options as before: $((& $opt $after) -replace '\s+', ' ')"
+    # the TCP/IP option behind the policies is off by default
+    $on = Vwin 'netsh interface ipv4 show global store=active; netsh interface ipv6 show global store=active'
+    if (([regex]::Matches($on, 'Route Policies\s+: disabled')).Count -ne 2) { Fail "windows: Route Policies stayed on: $on" }
+    Ok 'windows: Route Policies off again'
     Wait-For 20 'windows: the echo is reached without the tunnel' { (Get-From win $echo) -eq $own.win }
 }
 
@@ -292,5 +297,5 @@ Clear-Lists
 V0 PUT '/routing/exits/wg0/active' @{ PeerIdentifier = '' } | Out-Null
 V0 PUT '/routing/exits/wg0/candidates' @() | Out-Null
 foreach ($vm in 'exit-a', 'exit-b') { Vssh $vm 'sudo ip route del 198.18.0.0/24 via 192.168.77.50' | Out-Null }
-Vssh infra 'pkill -f /tmp/stream.py; for i in $(seq 51 57); do sudo ip addr del 198.18.0.$i/32 dev lo; done' | Out-Null
+Vssh infra 'pkill -f ''[s]tream.py''; for i in $(seq 51 57); do sudo ip addr del 198.18.0.$i/32 dev lo; done' | Out-Null
 Log 'ALL DIRECT SCENARIOS PASSED'

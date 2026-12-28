@@ -50,11 +50,14 @@ type Hooks struct {
 	// nil = as the config says
 	ShareStats func() bool
 	// Direct: the user's own direct rules, asked every round; nil = as the config says
-	Direct    func() UserDirect
-	Probe     Prober // runs the transport probes if this is one of our own hosts (tunprobe.Measure); nil = cannot
-	Tunnel    Tunnel // the tunnel to drive; nil = a WireGuard interface of this host (Linux)
-	Interface string // its name; "" = wgp0
-	Userspace bool   // WireGuard in this process (wireguard-go) even if the kernel has it
+	Direct func() UserDirect
+	// NoNXDomain: the DNS forwarder always runs, and a name that does not exist gets an empty answer. For Windows: after
+	// NXDOMAIN it waits 12 s for the DNS servers of the other network cards, which the DNS lock blocks.
+	NoNXDomain bool
+	Probe      Prober // runs the transport probes if this is one of our own hosts (tunprobe.Measure); nil = cannot
+	Tunnel     Tunnel // the tunnel to drive; nil = a WireGuard interface of this host (Linux)
+	Interface  string // its name; "" = wgp0
+	Userspace  bool   // WireGuard in this process (wireguard-go) even if the kernel has it
 }
 
 // ExitLinkPrefix names an exit host's links to the jumpers: wgpj<MeshIndex>.
@@ -89,6 +92,7 @@ func (h Hooks) client(cfg *Config, pickExit bool) *client {
 	if h.Direct != nil {
 		c.direct.user = h.Direct
 	}
+	c.direct.noNXDomain = h.NoNXDomain
 	return c
 }
 

@@ -259,7 +259,7 @@ func TestExitSelectionAndApply(t *testing.T) {
 	require.NoError(t, m.Apply(ctx))
 	assert.Equal(t, key, m.listsKey)
 
-	// a blackholed name does not resolve, any other answer passes unchanged
+	// a blackholed name has no address, any other answer passes unchanged
 	query := func(name string) []byte {
 		raw, err := (&dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{
 			{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}).Pack()
@@ -268,7 +268,7 @@ func TestExitSelectionAndApply(t *testing.T) {
 	}
 	var refused dnsmessage.Message
 	require.NoError(t, refused.Unpack(m.answer(query("www.both.test."))))
-	assert.Equal(t, dnsmessage.RCodeNameError, refused.RCode)
+	assert.Equal(t, dnsmessage.RCodeSuccess, refused.RCode)
 	assert.Equal(t, query("direct.test."), m.answer(query("direct.test.")))
 
 	// disabling a list (content kept) drops its domains and flushes their learned addresses

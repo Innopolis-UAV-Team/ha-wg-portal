@@ -16,8 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/net/dns/dnsmessage"
-
 	"github.com/h44z/wg-portal/internal/app"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
@@ -489,7 +487,7 @@ func newDomainMatcher(block, bypass []string) routelist.Matcher {
 	return m
 }
 
-// answer learns the addresses of a DNS answer for a listed domain. A blackholed name does not resolve: a client with
+// answer learns the addresses of a DNS answer for a listed domain. A blackholed name has no address: a client with
 // direct rules must not get an address it could reach beside the tunnel. Its addresses are learned nevertheless, for
 // the clients that resolve it elsewhere.
 func (m *Manager) answer(resp []byte) []byte {
@@ -502,7 +500,8 @@ func (m *Manager) answer(resp []byte) []byte {
 		m.learn(kind, hits)
 	}
 	if kind == domain.RoutingListBlackhole {
-		return routelist.Empty(resp, dnsmessage.RCodeNameError)
+		// not NXDOMAIN: Windows then waits 12 s for the DNS servers of its other interfaces, which the DNS lock blocks
+		return routelist.Empty(resp)
 	}
 	return resp
 }

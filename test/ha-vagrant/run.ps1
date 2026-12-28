@@ -80,9 +80,9 @@ function Egress-Linux($url = 'http://192.168.77.50:8080/') {
 function Rejected-Linux($url) {
     (Vssh client-linux "sudo resolvectl flush-caches; curl -s --max-time 3 -o /dev/null $url; echo rc=`$?").Trim() -eq 'rc=7'
 }
-# a blackholed name does not exist for a client of the nodes' DNS forwarder (no answer at all is SERVFAIL)
-function NoSuchName-Linux($name) {
-    (Vssh client-linux "sudo resolvectl flush-caches; resolvectl query $name 2>&1") -match "$([regex]::Escape($name))' not found"
+# a blackholed name has no address for a client of the nodes' DNS forwarder (no answer at all is SERVFAIL)
+function NoAddress-Linux($name) {
+    (Vssh client-linux "sudo resolvectl flush-caches; resolvectl query $name 2>&1") -match "$([regex]::Escape($name))' does not have any RR"
 }
 function V0-Login {
     $token = Invoke-RestMethod "$apiV0/csrf" -SessionVariable session
@@ -491,8 +491,8 @@ Ok 'other traffic still via exit-a'
 Wait-For 90 'blackhole 192.168.77.58: rejected' { Rejected-Linux 'http://192.168.77.58:8080/' }
 Wait-For 90 'bypass direct.policy.test: egress via node-a' {
     (Egress-Linux 'http://direct.policy.test:8080/') -eq '192.168.77.11' }
-Wait-For 90 'blackhole blocked.policy.test: no such name' { NoSuchName-Linux 'blocked.policy.test' }
-Wait-For 90 'both.policy.test: no such name (blackhole wins over bypass)' { NoSuchName-Linux 'both.policy.test' }
+Wait-For 90 'blackhole blocked.policy.test: no address' { NoAddress-Linux 'blocked.policy.test' }
+Wait-For 90 'both.policy.test: no address (blackhole wins over bypass)' { NoAddress-Linux 'both.policy.test' }
 # asked before the list, or from another DNS server: the addresses are rejected as well
 foreach ($ip in '192.168.77.60', '192.168.77.61') { Wait-For 30 "the address of the blackholed name, ${ip}: rejected" { Rejected-Linux "http://${ip}:8080/" } }
 

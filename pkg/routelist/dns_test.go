@@ -105,8 +105,8 @@ func TestAnswer(t *testing.T) {
 	assert.Equal(t, Blackhole, kind)
 	var refused dnsmessage.Message
 	require.NoError(t, refused.Unpack(Empty(buildResponse(t, "blocked.test.", dnsmessage.RCodeSuccess,
-		testRR{name: "blocked.test.", ttl: 60, addr: "192.0.2.2"}), dnsmessage.RCodeNameError)))
-	assert.Equal(t, dnsmessage.RCodeNameError, refused.RCode)
+		testRR{name: "blocked.test.", ttl: 60, addr: "192.0.2.2"}))))
+	assert.Equal(t, dnsmessage.RCodeSuccess, refused.RCode)
 	assert.Equal(t, uint16(7), refused.ID)
 	assert.Len(t, refused.Questions, 1)
 	assert.Empty(t, refused.Answers)

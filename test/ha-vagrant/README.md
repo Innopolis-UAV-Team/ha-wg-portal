@@ -53,6 +53,7 @@ Then, as your normal user:
 .\test\ha-vagrant\run.ps1 -Destroy      # remove the VMs (setup-hyperv.ps1 -Remove deletes the switch)
 .\test\ha-vagrant\run.ps1 -InnoAccess <dir> -Linux <dir>   # other client checkouts (default: next to this repository)
 .\test\ha-vagrant\innoaccess-linux.ps1   # InnoAccess for Linux on its own: host, containers, exit container, arm64
+.\test\ha-vagrant\direct.ps1             # direct sites, networks and programs on client-linux3 and client-win, after run.ps1
 ```
 
 `run.ps1` builds the clients against this core through a Go workspace (`.cache\go.work`), so client changes and core

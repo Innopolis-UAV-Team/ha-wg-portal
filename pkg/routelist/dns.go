@@ -116,9 +116,9 @@ func Answer(msg []byte, m Matcher) (Kind, []Hit) {
 	return kind, hits
 }
 
-// Empty returns resp without its records and with the given code; nil (no answer) if it cannot be read.
-func Empty(resp []byte, code dnsmessage.RCode) []byte {
-	return questionOnly(resp, func(h *dnsmessage.Header) { h.RCode = code })
+// Empty returns resp without its records: the name exists, but not with this type. nil (no answer) if it cannot be read.
+func Empty(resp []byte) []byte {
+	return questionOnly(resp, func(h *dnsmessage.Header) { h.RCode = dnsmessage.RCodeSuccess })
 }
 
 // questionOnly returns the header, changed by mod, and the question of resp, or nil.
