@@ -191,3 +191,26 @@ func TestForwardTriesFailedUpstreamLast(t *testing.T) {
 	assert.Nil(t, f.forward([]byte("q"), "udp"))
 	assert.Equal(t, 3, deadHits)
 }
+
+func TestForwardKeepsUpstreamThatFailedOneQuery(t *testing.T) {
+	pihole := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q, _ := io.ReadAll(r.Body); string(q) == "slow external" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte("internal"))
+	}))
+	defer pihole.Close()
+	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("public")) }))
+	defer public.Close()
+
+	f := newDnsForwarder(nil, &atomic.Pointer[domainMatcher]{})
+	f.upstreams.Store(&[]string{pihole.URL, public.URL})
+	assert.Equal(t, "internal", string(f.forward([]byte("name"), "udp")))
+	assert.Equal(t, "public", string(f.forward([]byte("slow external"), "udp")))
+	assert.Equal(t, "internal", string(f.forward([]byte("name"), "udp")), "one failed query must not move the others")
+
+	f.answered.Store(pihole.URL, time.Now().Add(-upstreamRetry)) // silent for long enough: now it counts as down
+	assert.Equal(t, "public", string(f.forward([]byte("slow external"), "udp")))
+	assert.Equal(t, "public", string(f.forward([]byte("name"), "udp")))
+}

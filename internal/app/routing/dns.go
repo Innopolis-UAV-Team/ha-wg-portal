@@ -23,7 +23,7 @@ import (
 
 const (
 	upstreamTimeout = 2 * time.Second
-	upstreamRetry   = 10 * time.Second // short: a single lost UDP packet also moves queries off the Pi-hole
+	upstreamRetry   = 10 * time.Second // short: until then all queries go to the next upstream, which has no internal names
 	minDnsTimeout   = 60
 	maxDnsTimeout   = 24 * 60 * 60
 )
@@ -140,6 +140,7 @@ type dnsForwarder struct {
 	matcher   *atomic.Pointer[domainMatcher]
 	upstreams atomic.Pointer[[]string]
 	failed    sync.Map // upstream -> time.Time until which it is tried last
+	answered  sync.Map // upstream -> time.Time of its last answer
 
 	mu        sync.Mutex
 	listeners map[netip.Addr]*dnsListener
@@ -246,7 +247,9 @@ func (f *dnsForwarder) serveTcp(l net.Listener) {
 }
 
 // forward tries the upstreams in order and returns the first answer, or nil if all failed. An upstream that failed
-// in the last upstreamRetry goes last, so an unreachable one does not cost every query the timeout.
+// in the last upstreamRetry goes last, so an unreachable one does not cost every query the timeout. One that answered
+// something else in that time is not unreachable, the Pi-hole only waited for one slow external name: it stays first,
+// as only the Pi-hole knows the internal names.
 func (f *dnsForwarder) forward(query []byte, network string) []byte {
 	upstreams := *f.upstreams.Load()
 	now := time.Now()
@@ -258,11 +261,16 @@ func (f *dnsForwarder) forward(query []byte, network string) []byte {
 			}
 			resp, err := Exchange(query, network, upstream)
 			if err != nil {
+				if at, ok := f.answered.Load(upstream); ok && time.Since(at.(time.Time)) < upstreamRetry {
+					slog.Debug("routing: dns upstream failed for one query", "upstream", upstream, "error", err)
+					continue
+				}
 				if _, was := f.failed.Swap(upstream, time.Now().Add(upstreamRetry)); !was {
 					slog.Warn("routing: dns upstream failed, using the next one", "upstream", upstream, "error", err)
 				}
 				continue
 			}
+			f.answered.Store(upstream, time.Now())
 			if _, was := f.failed.LoadAndDelete(upstream); was {
 				slog.Info("routing: dns upstream answers again", "upstream", upstream)
 			}
