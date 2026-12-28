@@ -64,13 +64,13 @@ func TestDomainMatcher(t *testing.T) {
 func TestExtractHits(t *testing.T) {
 	m := newDomainMatcher([]string{"blocked.test"}, []string{"video.example", "cdn.example"})
 
-	// direct match, TTL clamped to the 60s minimum
+	// direct match, TTL clamped to the 10 min minimum
 	hits := extractHits(buildResponse(t, "www.video.example.", dnsmessage.RCodeSuccess,
 		testRR{name: "www.video.example.", ttl: 5, addr: "192.0.2.1"},
-		testRR{name: "www.video.example.", ttl: 300, addr: "2001:db8::1"}), m)
+		testRR{name: "www.video.example.", ttl: 900, addr: "2001:db8::1"}), m)
 	assert.Equal(t, []dnsHit{
-		{Kind: domain.RoutingListBypass, Addr: netip.MustParseAddr("192.0.2.1"), Timeout: 60},
-		{Kind: domain.RoutingListBypass, Addr: netip.MustParseAddr("2001:db8::1"), Timeout: 300},
+		{Kind: domain.RoutingListBypass, Addr: netip.MustParseAddr("192.0.2.1"), Timeout: 600},
+		{Kind: domain.RoutingListBypass, Addr: netip.MustParseAddr("2001:db8::1"), Timeout: 900},
 	}, hits)
 
 	// the question does not match, but a CNAME owner in the chain does; TTL clamped to 1 day
@@ -213,4 +213,29 @@ func TestForwardKeepsUpstreamThatFailedOneQuery(t *testing.T) {
 	f.answered.Store(pihole.URL, time.Now().Add(-upstreamRetry)) // silent for long enough: now it counts as down
 	assert.Equal(t, "public", string(f.forward([]byte("slow external"), "udp")))
 	assert.Equal(t, "public", string(f.forward([]byte("name"), "udp")))
+}
+
+type fakeSets struct{ timeouts []uint32 }
+
+func (f *fakeSets) AddDnsEntry(_ domain.RoutingListKind, _ netip.Addr, timeout uint32) error {
+	f.timeouts = append(f.timeouts, timeout)
+	return nil
+}
+
+// Names share addresses: a short answer for one must not end the bypass for clients that cached a longer one.
+func TestLearnNeverShortens(t *testing.T) {
+	sets := &fakeSets{}
+	f := newDnsForwarder(sets, nil)
+	now := time.Now()
+	learn := func(timeout uint32) {
+		f.add([]dnsHit{{Kind: domain.RoutingListBypass, Addr: netip.MustParseAddr("192.0.2.1"), Timeout: timeout}}, now)
+	}
+	learn(1000)
+	now = now.Add(100 * time.Second)
+	learn(600) // 900 s are left
+	learn(950)
+	now = now.Add(2000 * time.Second)
+	learn(600) // the old one expired
+	assert.Equal(t, []uint32{1000, 900, 950, 600}, sets.timeouts)
+	assert.Len(t, f.learned, 1)
 }

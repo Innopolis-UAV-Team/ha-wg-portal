@@ -186,8 +186,8 @@ Domains work through the built-in DNS forwarder:
 
 The forwarder listens on UDP and TCP port 53 of every server interface address. When the question name, or any
 name in the CNAME chain of the answer, matches a list domain, the answer's A/AAAA records are added to the
-`wgp-bypass-dns` or `wgp-block-dns` set. Entries expire with the record TTL, at least 60 seconds and at most
-one day. When a domain is removed from a list (or its list is disabled), the learned addresses of that kind are
+`wgp-bypass-dns` or `wgp-block-dns` set. Entries expire with the record TTL, at least 10 minutes and at most
+one day; a later answer never shortens it. When a domain is removed from a list (or its list is disabled), the learned addresses of that kind are
 flushed; clients that still cache an answer are routed normally until they query again.
 
 Limits:
