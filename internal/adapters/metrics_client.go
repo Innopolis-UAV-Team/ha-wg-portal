@@ -69,6 +69,18 @@ func newClientMetrics(reg prometheus.Registerer) clientMetrics {
 // ObserveClientLink adds one window of one client. The caller has checked the values.
 func (m *MetricsServer) ObserveClientLink(os, asn string, s clientapi.LinkStats) {
 	c, l := m.client, []string{s.Jumper, s.Transport, os, asn}
+	// what happens rarely exists from the first report on: rate() misses the first event of a series that starts with it
+	for _, h := range []*prometheus.HistogramVec{c.speedTest, c.sessionSeconds, c.sessionBytes, c.peakRx, c.peakTx} {
+		h.WithLabelValues(l...)
+	}
+	for _, reason := range []string{clientapi.SessionPing, clientapi.SessionSwitch} {
+		c.sessionsEnded.WithLabelValues(append([]string{reason}, l...)...)
+	}
+	for _, to := range []string{clientapi.TransportPlain, clientapi.TransportAwg, clientapi.TransportTls} {
+		if to != s.Transport {
+			c.autoMoves.WithLabelValues(s.Transport, to, os, asn)
+		}
+	}
 	for _, ms := range s.RttMs {
 		c.rtt.WithLabelValues(l...).Observe(ms / 1000)
 	}

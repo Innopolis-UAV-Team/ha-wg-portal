@@ -882,7 +882,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Speed tests, median",
-      "description": "Run by users, mostly when something feels slow.",
+      "description": "Run by users, mostly when something feels slow. No line: nobody ran one within the window.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
