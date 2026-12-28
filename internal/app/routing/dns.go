@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -24,7 +25,7 @@ import (
 const (
 	upstreamTimeout = 2 * time.Second
 	upstreamRetry   = 10 * time.Second // short: until then all queries go to the next upstream, which has no internal names
-	minDnsTimeout   = 60
+	minDnsTimeout   = 10 * 60          // programs reuse an address after its record expired
 	maxDnsTimeout   = 24 * 60 * 60
 )
 
@@ -144,6 +145,14 @@ type dnsForwarder struct {
 
 	mu        sync.Mutex
 	listeners map[netip.Addr]*dnsListener
+
+	learnedMu sync.Mutex
+	learned   map[learnedKey]time.Time // until when each address stays in its DNS set
+}
+
+type learnedKey struct {
+	kind domain.RoutingListKind
+	addr netip.Addr
 }
 
 type dnsListener struct {
@@ -157,7 +166,8 @@ func (l *dnsListener) close() {
 }
 
 func newDnsForwarder(sets DnsEntryAdder, matcher *atomic.Pointer[domainMatcher]) *dnsForwarder {
-	return &dnsForwarder{sets: sets, matcher: matcher, listeners: map[netip.Addr]*dnsListener{}}
+	return &dnsForwarder{sets: sets, matcher: matcher, listeners: map[netip.Addr]*dnsListener{},
+		learned: map[learnedKey]time.Time{}}
 }
 
 // Sync listens on addrs and stops listening elsewhere. Addresses that cannot be bound yet (the interface
@@ -319,10 +329,28 @@ func (f *dnsForwarder) learn(resp []byte) {
 	if m == nil {
 		return
 	}
-	for _, hit := range extractHits(resp, *m) {
-		if err := f.sets.AddDnsEntry(hit.Kind, hit.Addr, hit.Timeout); err != nil {
-			slog.Warn("routing: failed to add dns entry", "kind", hit.Kind, "addr", hit.Addr, "error", err)
+	if hits := extractHits(resp, *m); len(hits) > 0 {
+		f.add(hits, time.Now())
+	}
+}
+
+// add stores the addresses in their DNS sets. Names share addresses (ozon.ru, m.ozon.ru), so an answer never shortens
+// what an earlier one with a longer TTL set: its clients still use the address.
+func (f *dnsForwarder) add(hits []dnsHit, now time.Time) {
+	f.learnedMu.Lock() // also over AddDnsEntry: the longest timeout must be the last one written
+	defer f.learnedMu.Unlock()
+	maps.DeleteFunc(f.learned, func(_ learnedKey, until time.Time) bool { return !until.After(now) })
+	for _, hit := range hits {
+		key := learnedKey{hit.Kind, hit.Addr}
+		until := now.Add(time.Duration(hit.Timeout) * time.Second)
+		if old := f.learned[key]; old.After(until) {
+			until = old
 		}
+		if err := f.sets.AddDnsEntry(hit.Kind, hit.Addr, uint32(until.Sub(now)/time.Second)); err != nil {
+			slog.Warn("routing: failed to add dns entry", "kind", hit.Kind, "addr", hit.Addr, "error", err)
+			continue
+		}
+		f.learned[key] = until
 	}
 }
 
