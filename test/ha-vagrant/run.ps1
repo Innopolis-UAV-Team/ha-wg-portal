@@ -315,7 +315,8 @@ Wait-For 60 'orchestrator API answers again' { Api-Up }
 Log 'ALL JUMPERS ACTIVE: both nodes serve, no promotion; the linux client uses the legacy vpn.lab.test (node-a)'
 # a repeated run starts from a clean state: no block, client-linux on vpn.lab.test
 # raw PREROUTING: Docker DNATs the published port to the node's container, so INPUT never sees the traffic
-$unblock = 'while sudo iptables -t raw -D PREROUTING -p udp --dport 51820 -j DROP 2>/dev/null; do :; done'
+$unblock = 'while sudo iptables -t raw -D PREROUTING -p udp --dport 51820 -j DROP 2>/dev/null; do :; done; ' +
+    'while sudo iptables -t raw -D PREROUTING -p udp -m multiport --dports 51820,51801 -j DROP 2>/dev/null; do :; done'
 # blocks per client: plain WireGuard from one address only, so the health probes and other clients keep working
 function Block-Plain($ip) { foreach ($vm in 'node-a', 'node-b') { Vssh $vm "sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -s $ip -j DROP" | Out-Null } }
 # a network that blocks UDP; packets to the nodes only, Windows also looks for names by multicast
@@ -395,7 +396,8 @@ if (-not $SkipHa) {
 
     Log 'BLACKLISTED JUMPER: node-a drops all incoming WireGuard traffic; no promotion, node-b unaffected'
     # blocked on the node itself: a Windows Firewall rule on the client does not stop WireGuard for Windows
-    Vssh node-a 'sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -j DROP' | Out-Null
+    # 51801 is AmneziaWG: the coordinator's probe uses it once wg0 offers it
+    Vssh node-a 'sudo iptables -t raw -I PREROUTING -p udp -m multiport --dports 51820,51801 -j DROP' | Out-Null
     Wait-For 120 'node-a probe fails, node-b healthy' { (-not (Node node-a).LastProbeOk) -and (Node node-b).LastProbeOk }
     Wait-For 60 'poll: node-a unhealthy for managed clients' { -not ((Poll).Jumpers | Where-Object NodeId -eq 'node-a').Healthy }
     if ((Resolve-Lab vpn.lab.test) -ne '192.168.77.11') { Fail 'vpn.lab.test changed: nothing may update DNS any more' }
@@ -821,7 +823,7 @@ $st = (V0 GET '/peer/iface/d2cw/stats').Stats.($exitId['exit-a'])
 Write-Host "info: exit-a's peer stats: transport '$($st.Transport)', endpoint '$($st.EndpointAddress)'"
 Vssh $j "sudo iptables -t raw -D PREROUTING $dropAll; sudo iptables -t raw -D PREROUTING $dropFlow" | Out-Null
 # the coordinator probes through each node's WireGuard: without it, the poll answer marks $j unhealthy
-$dropProbe = '-p udp -s 192.168.77.10 --dport 51820 -j DROP'
+$dropProbe = '-p udp -s 192.168.77.10 -m multiport --dports 51820,51801 -j DROP'
 $n0 = (Vssh exit-a 'date "+%Y-%m-%d %H:%M:%S"').Trim()
 Vssh $j "sudo iptables -t raw -I PREROUTING $dropProbe" | Out-Null
 Wait-For 180 "$j unhealthy: exit-a's link back on plain" { (ExitA-Endpoint) -match "^$([regex]::Escape($jIp)):" }

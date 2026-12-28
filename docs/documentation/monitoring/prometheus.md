@@ -28,7 +28,8 @@ reports it. One scrape target is therefore enough. An alert rule:
 ### Connection quality of managed clients
 
 InnoAccess clients whose users share quality statistics (off by default) report through their coordinator, which exposes
-aggregates labelled `jumper`, `transport`, `os` and `asn`, never a peer, a user or an address:
+aggregates labelled `jumper`, `transport`, `os` and `asn`, never a peer, a user or an address. The nodes do not have them:
+scrape the coordinator too, whose compose file publishes port 8787 on 127.0.0.1 only (`METRICS_BIND`), as it has no login:
 
 | Metric | Type | Description |
 |---|---|---|
