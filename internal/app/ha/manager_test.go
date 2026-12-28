@@ -238,6 +238,22 @@ func TestGetStatus_ConnectedPeers(t *testing.T) {
 		t.Fatalf("unexpected connected peers %v", s.ConnectedPeers)
 	}
 
+	cfg.Ha.HeartbeatTimeout = time.Minute
+	for id, beat := range map[string]*time.Time{"a": &now, "c": &old, "d": nil} {
+		if err := repo.SaveHaNode(ctx, &domain.HaNode{NodeId: id, LastHeartbeat: beat}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	health, err := m.Health(ctx)
+	if err != nil || len(health.Nodes) != 3 {
+		t.Fatalf("got %+v %v", health, err)
+	}
+	for _, n := range health.Nodes {
+		if isA := n.NodeId == "a"; n.Up != isA || (n.ConnectedPeers == 1) != isA {
+			t.Errorf("node %s: up %v, %d peers", n.NodeId, n.Up, n.ConnectedPeers)
+		}
+	}
+
 	if err := repo.SaveHaNode(ctx, &domain.HaNode{NodeId: "b", Draining: true}); err != nil {
 		t.Fatal(err)
 	}

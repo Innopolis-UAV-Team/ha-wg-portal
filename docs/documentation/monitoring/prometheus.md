@@ -11,11 +11,19 @@ By default, WG-Portal exposes Prometheus metrics on port `8787` if interface/pee
 | `wireguard_peer_sent_bytes_total`          | gauge | Bytes sent to the peer.                        |
 | `wireguard_peer_up`                        | gauge | Peer connection state (boolean: 1/0).          |
 
-### Mesh links of a cluster
+### Health of a cluster
 
-In a [cluster](../getting-started/high-availability.md) every node and the orchestrator export
-`wgportal_mesh_link_up` (gauge, labels `node_a` and `node_b`) for **all** links: 1 = up, 0 = down, or neither node
-reports it. One scrape target is therefore enough. An alert rule:
+In a [cluster](../getting-started/high-availability.md) every node and the orchestrator export the state of **all** nodes
+and links. One scrape target is therefore enough:
+
+| Metric | Type | Description |
+|---|---|---|
+| `wgportal_node_up` | gauge | By `node`: 1 = its heartbeat is current. |
+| `wgportal_node_probe_ok` | gauge | By `node`: 1 = the orchestrator's last test connection through it worked. |
+| `wgportal_node_connected_peers` | gauge | By `node`: connected peers. |
+| `wgportal_mesh_link_up` | gauge | By `node_a` and `node_b`: 1 = up, 0 = down, or neither node reports it. |
+
+Alert rules:
 
 ```yaml
 - alert: MeshLinkDown
@@ -23,6 +31,11 @@ reports it. One scrape target is therefore enough. An alert rule:
   for: 2m
   annotations:
     summary: "Clients on {{ $labels.node_a }} and {{ $labels.node_b }} cannot reach each other"
+- alert: NodeDown
+  expr: min by (node) (wgportal_node_up) == 0 or min by (node) (wgportal_node_probe_ok) == 0
+  for: 2m
+  annotations:
+    summary: "Node {{ $labels.node }} sends no heartbeat or fails the test connection"
 ```
 
 ### Connection quality of managed clients

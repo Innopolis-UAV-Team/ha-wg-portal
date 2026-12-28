@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
@@ -122,11 +123,17 @@ func TestClientMetrics(t *testing.T) {
 	}
 }
 
-func TestMeshLinkMetrics(t *testing.T) {
+func TestClusterHealthMetrics(t *testing.T) {
 	m := NewMetricsServer(&config.Config{})
 	links, readErr := []domain.MeshLink{{A: "a", B: "b", State: domain.MeshLinkUp},
 		{A: "a", B: "c", State: domain.MeshLinkDown}, {A: "b", B: "c", State: domain.MeshLinkUnknown}}, error(nil)
-	m.SetMeshLinks(func(context.Context) ([]domain.MeshLink, error) { return links, readErr })
+	probed := time.Now()
+	nodes := []domain.NodeHealth{
+		{HaNode: domain.HaNode{NodeId: "a", LastProbeAt: &probed, LastProbeOk: true}, Up: true, ConnectedPeers: 4},
+		{HaNode: domain.HaNode{NodeId: "b", LastProbeAt: &probed}}, {HaNode: domain.HaNode{NodeId: "new"}, Up: true}}
+	m.SetClusterHealth(func(context.Context) (domain.ClusterHealth, error) {
+		return domain.ClusterHealth{Nodes: nodes, Links: links}, readErr
+	})
 	scrape := func() (int, string) {
 		w := httptest.NewRecorder()
 		m.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
@@ -137,6 +144,15 @@ func TestMeshLinkMetrics(t *testing.T) {
 		if !strings.Contains(body, "wgportal_mesh_link_up"+want) {
 			t.Errorf("%s is missing in:\n%s", want, body)
 		}
+	}
+	for _, want := range []string{`up{node="a"} 1`, `up{node="b"} 0`, `probe_ok{node="a"} 1`, `probe_ok{node="b"} 0`,
+		`connected_peers{node="a"} 4`, `connected_peers{node="b"} 0`} {
+		if !strings.Contains(body, "wgportal_node_"+want+"\n") {
+			t.Errorf("%s is missing in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `wgportal_node_probe_ok{node="new"}`) {
+		t.Error("a node that was never probed must not count as failing")
 	}
 	links, readErr = nil, errors.New("no database")
 	if code, body := scrape(); code != 200 || strings.Contains(body, "wgportal_mesh_link_up{") {

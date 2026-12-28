@@ -135,7 +135,7 @@ func main() {
 	haManager := ha.NewManager(cfg, database, wireGuardManager)
 	haManager.SetMeshReader(policyController.MeshHandshakes)
 	if cfg.Ha.Enabled() {
-		metricsServer.SetMeshLinks(haManager.MeshLinks)
+		metricsServer.SetClusterHealth(haManager.Health)
 	}
 	if cfg.Statistics.ListeningAddress != "" {
 		haManager.SetStatsSink(metricsServer)

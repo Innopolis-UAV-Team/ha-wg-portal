@@ -430,10 +430,23 @@ type StatusNode struct {
 	EffectiveTlsHost  string // TlsHost, else the name in Endpoint; "" = no tls transport; read-only
 }
 
-// MeshLinks returns the state of the links between the nodes. Every party of the cluster knows all of them.
-func (m *Manager) MeshLinks(ctx context.Context) ([]domain.MeshLink, error) {
+// Health returns the state of the nodes and of the links between them. Every party of the cluster knows all of it.
+func (m *Manager) Health(ctx context.Context) (domain.ClusterHealth, error) {
 	nodes, err := m.repo.GetHaNodes(ctx)
-	return domain.MeshLinks(nodes, m.now(), m.cfg.Ha.HeartbeatTimeout), err
+	if err != nil {
+		return domain.ClusterHealth{}, err
+	}
+	connected, err := m.connectedPeers(ctx)
+	if err != nil {
+		return domain.ClusterHealth{}, err
+	}
+	now, timeout := m.now(), m.cfg.Ha.HeartbeatTimeout
+	health := domain.ClusterHealth{Links: domain.MeshLinks(nodes, now, timeout)}
+	for _, n := range nodes {
+		health.Nodes = append(health.Nodes, domain.NodeHealth{HaNode: n, ConnectedPeers: connected[n.NodeId],
+			Up: n.LastHeartbeat != nil && now.Sub(*n.LastHeartbeat) <= timeout})
+	}
+	return health, nil
 }
 
 func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {

@@ -117,29 +117,51 @@ func (m *MetricsServer) Run(ctx context.Context) {
 	}
 }
 
-// SetMeshLinks exports the state of the mesh links, which read returns at every scrape.
-func (m *MetricsServer) SetMeshLinks(read func(ctx context.Context) ([]domain.MeshLink, error)) {
-	m.reg.MustRegister(meshCollector(read))
+// SetClusterHealth exports the state of the nodes and mesh links, which read returns at every scrape.
+func (m *MetricsServer) SetClusterHealth(read func(ctx context.Context) (domain.ClusterHealth, error)) {
+	m.reg.MustRegister(clusterCollector(read))
 }
 
-type meshCollector func(ctx context.Context) ([]domain.MeshLink, error)
+type clusterCollector func(ctx context.Context) (domain.ClusterHealth, error)
 
-var meshLinkUp = prometheus.NewDesc("wgportal_mesh_link_up",
-	"Mesh link between two nodes (boolean: 1/0), 0 also if neither node reports it.", []string{"node_a", "node_b"}, nil)
+var (
+	meshLinkUp = prometheus.NewDesc("wgportal_mesh_link_up",
+		"Mesh link between two nodes (boolean: 1/0), 0 also if neither node reports it.", []string{"node_a", "node_b"}, nil)
+	nodeUp = prometheus.NewDesc("wgportal_node_up",
+		"The node's heartbeat is current (boolean: 1/0).", []string{"node"}, nil)
+	nodeProbeOk = prometheus.NewDesc("wgportal_node_probe_ok",
+		"The orchestrator's last test connection through the node worked (boolean: 1/0).", []string{"node"}, nil)
+	nodeConnectedPeers = prometheus.NewDesc("wgportal_node_connected_peers",
+		"Peers connected to the node, without the probes.", []string{"node"}, nil)
+)
 
-func (c meshCollector) Describe(ch chan<- *prometheus.Desc) { ch <- meshLinkUp }
+func (c clusterCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- meshLinkUp
+	ch <- nodeUp
+	ch <- nodeProbeOk
+	ch <- nodeConnectedPeers
+}
 
-func (c meshCollector) Collect(ch chan<- prometheus.Metric) {
+func (c clusterCollector) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	links, err := c(ctx)
+	health, err := c(ctx)
 	if err != nil { // the other metrics must still be served
-		slog.Warn("failed to read the mesh links for metrics", "error", err)
+		slog.Warn("failed to read the cluster health for metrics", "error", err)
 		return
 	}
-	for _, l := range links {
-		ch <- prometheus.MustNewConstMetric(meshLinkUp, prometheus.GaugeValue,
-			internal.BoolToFloat64(l.State == domain.MeshLinkUp), l.A, l.B)
+	gauge := func(desc *prometheus.Desc, value float64, labels ...string) {
+		ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, labels...)
+	}
+	for _, l := range health.Links {
+		gauge(meshLinkUp, internal.BoolToFloat64(l.State == domain.MeshLinkUp), l.A, l.B)
+	}
+	for _, n := range health.Nodes {
+		gauge(nodeUp, internal.BoolToFloat64(n.Up), n.NodeId)
+		if n.LastProbeAt != nil { // a new node is not failing, it was not probed yet
+			gauge(nodeProbeOk, internal.BoolToFloat64(n.LastProbeOk), n.NodeId)
+		}
+		gauge(nodeConnectedPeers, float64(n.ConnectedPeers), n.NodeId)
 	}
 }
 

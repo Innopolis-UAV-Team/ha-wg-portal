@@ -93,6 +93,18 @@ func MeshLinks(nodes []HaNode, now time.Time, timeout time.Duration) []MeshLink 
 	return links
 }
 
+// ClusterHealth is what the metrics export about the cluster itself.
+type ClusterHealth struct {
+	Nodes []NodeHealth
+	Links []MeshLink
+}
+
+type NodeHealth struct {
+	HaNode
+	Up             bool // its heartbeat is current
+	ConnectedPeers int  // without the probes
+}
+
 // EffectiveEndpoint returns Endpoint, or PublicIp:port when the admin set none.
 func (n HaNode) EffectiveEndpoint(port int) string {
 	if n.Endpoint != "" {
