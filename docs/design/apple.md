@@ -1,7 +1,8 @@
 # InnoAccess for iPhone and Mac
 
-Status: trial, started 2026-12-29. The Go half is written (`pkg/wgpclient/apple`), the app is not. Keep this file updated
-when the implementation diverges. It builds on `docs/design/jumpers.md` (the managed client), `docs/design/transports.md`
+Status: trial, started 2026-12-29. The Go half is in `pkg/wgpclient/apple`, the app in
+[InnoAccess-apple](https://github.com/Innopolis-UAV-Team/InnoAccess-apple). It has not run on a real device yet. Keep this file
+updated when the implementation diverges. It builds on `docs/design/jumpers.md` (the managed client), `docs/design/transports.md`
 and `docs/design/client-routing.md`; `docs/design/android.md` is the closest relative.
 
 ## Why
@@ -16,14 +17,15 @@ Confirmed 2026-12-29:
 | One app or two? | One project with a graphical app for each system | No separate terminal client for the Mac |
 | How is it signed? | By hand, on a Mac of the team | No App Store, see "Installing" |
 | Where do the Go tests run? | On GitHub's Macs, in the public wg-portal repo | `.github/workflows/apple.yml` |
+| Repository | `Innopolis-UAV-Team/InnoAccess-apple`, public | GitHub's Macs cost nothing there |
 
-Proposed:
+Chosen during the work:
 
-| Question | Proposal | Why |
-|----------|----------|-----|
+| Question | Choice | Why |
+|----------|--------|-----|
 | Base | A fork of `amnezia-vpn/amneziawg-apple` (MIT) | Kept up to date; WireGuard's own app has had no commit since February 2023 |
-| What goes out of it | Xray, and its AmneziaWG library | The core brings its own transports, and iOS limits the memory |
-| Repository | `Innopolis-UAV-Team/InnoAccess-apple` | As for the other systems |
+| What goes out of it | Xray | No Swift code used it, and iOS limits the memory |
+| What stays | Its AmneziaWG library, for configs without the `# wgp-` lines | The core brings the same library anyway |
 
 ## How it works
 ```
@@ -70,9 +72,11 @@ Only an organization may offer a VPN in the App Store
 
 ## Phases
 1. **Go half:** done. Test: two nodes and a coordinator in one process, on a real `utun` interface.
-2. **App, development build:** the fork with our library; one managed config, status, pickers for node, exit and transport.
-   On one Mac and one iPhone.
-3. **Release:** system extension, name and icon, updates, the managed lines in the portal's QR code.
+2. **App, development build:**
+   - The fork with our library runs a managed config: written, built on GitHub without signing.
+   - Status, pickers for node, exit and transport: not started.
+   - Trial on one Mac and one iPhone: not started.
+3. **Release:** system extension, updates, the managed lines in the portal's QR code.
 
 ## To find out on real devices
 - Memory on an iPhone, over each transport.
