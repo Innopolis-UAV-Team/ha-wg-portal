@@ -60,6 +60,11 @@ type Tunnel interface {
 	Remove() error
 }
 
+// OfflineTunnel is a Tunnel that knows when the host has no network at all.
+type OfflineTunnel interface {
+	Offline() bool
+}
+
 type client struct {
 	cfg  *Config
 	tun  Tunnel
@@ -176,6 +181,10 @@ func (c *client) tick(ctx context.Context) (string, bool) {
 		if !c.addr.IsValid() {
 			return "", false
 		}
+	}
+	if t, ok := c.tun.(OfflineTunnel); ok && t.Offline() { // says nothing about the jumper: a failover would break connections
+		c.jumperFails, c.downSince = 0, time.Time{}
+		return "", false
 	}
 	if ep, err := c.tun.Endpoint(); err == nil && ep.IsValid() && c.endpoint.IsValid() && ep != c.endpoint {
 		slog.Warn(fmt.Sprintf("endpoint roamed to %s, reset to %s", ep, c.endpoint))

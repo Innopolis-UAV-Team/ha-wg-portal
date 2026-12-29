@@ -227,8 +227,8 @@ func (d *director) build(n directNets, user UserDirect) bool {
 	blackhole := prefixes(d.saved.Rules.Blackhole)
 	d.never = slices.Concat(vpn, blackhole, n.local)
 	d.no6 = !slices.ContainsFunc(n.local, func(p netip.Prefix) bool { return globalV6.Overlaps(p) })
-	d.state = Direct{Prefixes: subtractMany(list.Prefixes, d.never), Websites: len(d.matcher) > 0, AppsAllowed: true, Apps: user.Apps,
-		Keep: append(vpn, subtractMany(blackhole, n.local)...)}
+	d.state = Direct{Prefixes: SubtractPrefixes(list.Prefixes, d.never), Websites: len(d.matcher) > 0, AppsAllowed: true, Apps: user.Apps,
+		Keep: append(vpn, SubtractPrefixes(blackhole, n.local)...)}
 
 	for a := range d.learned { // the rule it came from may be gone, open connections live on
 		if d.isNever(a) || !isSubset(old, d.matcher) {
@@ -369,8 +369,8 @@ func prefixes(ss []string) []netip.Prefix {
 	return out
 }
 
-// subtractMany is subtract for long lists: most of xs overlap no p.
-func subtractMany(ps, xs []netip.Prefix) []netip.Prefix {
+// SubtractPrefixes returns ps without xs. It is subtract for long lists: most of xs overlap no p.
+func SubtractPrefixes(ps, xs []netip.Prefix) []netip.Prefix {
 	var out []netip.Prefix
 	for _, p := range ps {
 		var overlapping []netip.Prefix

@@ -207,6 +207,33 @@ func TestJumperFailoverStartsNewSession(t *testing.T) {
 	assert.Equal(t, epA, l.tun.last().spec.Endpoint)
 }
 
+type offlineTunnel struct {
+	*fakeTunnel
+	offline bool
+}
+
+func (t *offlineTunnel) Offline() bool { return t.offline }
+
+func TestNoFailoverWhileOffline(t *testing.T) {
+	l := newLab(t, false)
+	tun := &offlineTunnel{fakeTunnel: l.tun}
+	l.c.tun = tun
+	l.c.update(pollResp())
+	l.down[epA.String()], l.down[epB.String()] = true, true
+	l.tick(2)
+	tun.offline = true
+	n := len(l.tun.applies)
+	l.tick(10)
+	assert.Len(t, l.tun.applies, n, "the tunnel waits for the network as it is")
+	assert.Equal(t, 0, l.tun.removes)
+
+	tun.offline = false
+	l.tick(2)
+	assert.Equal(t, epA, l.tun.last().spec.Endpoint, "the failures from before do not count")
+	l.tick(1)
+	assert.Equal(t, epB, l.tun.last().spec.Endpoint)
+}
+
 func TestEndpointPinning(t *testing.T) {
 	l := newLab(t, false)
 	l.c.update(pollResp())
