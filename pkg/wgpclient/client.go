@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -107,7 +108,7 @@ func pingICMP(ctx context.Context, ip netip.Addr) (time.Duration, bool) {
 	if err != nil {
 		return 0, false
 	}
-	p.SetPrivileged(true)
+	p.SetPrivileged(runtime.GOOS != "android") // apps there get no raw sockets, but may send pings
 	p.Count, p.Timeout = 1, pingTimeout
 	if err := p.RunWithContext(ctx); err != nil {
 		return 0, false
