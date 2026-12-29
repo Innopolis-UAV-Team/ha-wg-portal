@@ -65,6 +65,11 @@ type OfflineTunnel interface {
 	Offline() bool
 }
 
+// PingTunnel is a Tunnel that pings through itself. For Apple: what the VPN extension sends bypasses its own tunnel.
+type PingTunnel interface {
+	Ping(ctx context.Context, ip netip.Addr) (rtt time.Duration, ok bool)
+}
+
 type client struct {
 	cfg  *Config
 	tun  Tunnel
@@ -101,6 +106,9 @@ func newClient(cfg *Config, tun Tunnel, pickExit bool) *client {
 	c := &client{cfg: cfg, tun: tun, ping: pingICMP, now: time.Now, rng: rand.New(rand.NewPCG(rand.Uint64(), 0)),
 		pickExit: pickExit, failed: map[string]time.Time{}, exitFails: map[string]int{}, healBackoff: healMin,
 		strategy: func() string { return cfg.Strategy }}
+	if t, ok := tun.(PingTunnel); ok {
+		c.ping = t.Ping
+	}
 	c.direct = newDirector(cfg, tun, func() time.Time { return c.now() })
 	if len(cfg.Jumpers) > 0 { // what the config knows stands in for the first answer
 		c.resp = &clientapi.PollResponse{Jumpers: cfg.Jumpers, JumperIp: cfg.JumperIp, Transports: cfg.Transports}

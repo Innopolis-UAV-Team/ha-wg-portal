@@ -234,6 +234,16 @@ func TestNoFailoverWhileOffline(t *testing.T) {
 	assert.Equal(t, epB, l.tun.last().spec.Endpoint)
 }
 
+type pingTunnel struct{ *fakeTunnel }
+
+func (pingTunnel) Ping(context.Context, netip.Addr) (time.Duration, bool) { return time.Hour, true }
+
+func TestTunnelsOwnPing(t *testing.T) {
+	l := newLab(t, false)
+	rtt, ok := newClient(l.c.cfg, pingTunnel{l.tun}, false).ping(t.Context(), netip.MustParseAddr("192.0.2.1"))
+	assert.True(t, ok && rtt == time.Hour)
+}
+
 func TestEndpointPinning(t *testing.T) {
 	l := newLab(t, false)
 	l.c.update(pollResp())

@@ -10,7 +10,7 @@ import (
 // On its own, client mode runs on Linux only (client_linux.go); elsewhere the host brings the tunnel (Hooks.Tunnel).
 type noTunnel struct{}
 
-var errNoClientMode = errors.New("client mode runs on Linux only; on Windows and Android use InnoAccess")
+var errNoClientMode = errors.New("client mode runs on Linux only; elsewhere use InnoAccess")
 
 func newTunnel(*Config, string, bool) Tunnel { return noTunnel{} }
 

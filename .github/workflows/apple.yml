@@ -1,0 +1,53 @@
+name: Apple
+
+# The managed client for iPhone and Mac (docs/design/apple.md): its tests on a real utun interface, and whether it builds
+# for iOS. The app itself is in another repo.
+on:
+  push:
+    branches: [ha-routing, apple-client]
+    paths: ['pkg/**', 'internal/awg/**', 'internal/tlsws/**', 'go.mod', '.github/workflows/apple.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Tests, as root for the interface
+        run: go test -v -exec sudo ./pkg/wgpclient/... ./pkg/routelist/... ./internal/awg/... ./internal/tlsws/...
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build a library for iPhones
+        env:
+          GOOS: ios
+          GOARCH: arm64
+          CGO_ENABLED: 1
+        run: |
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          export CC="$(xcrun --sdk iphoneos --find clang)" CGO_CFLAGS="-isysroot $sdk -arch arm64 -miphoneos-version-min=15.0"
+          export CGO_LDFLAGS="$CGO_CFLAGS"
+          mkdir -p cmd/ioscheck
+          printf '%s\n' 'package main' 'import "C"' 'import "github.com/h44z/wg-portal/pkg/wgpclient/apple"' \
+            '//export start' 'func start() { s, _ := apple.Start("", "", ""); s.Stop() }' 'func main() {}' > cmd/ioscheck/main.go
+          go build -trimpath -ldflags=-w -buildmode c-archive -o ioscheck.a ./cmd/ioscheck
+          ls -lh ioscheck.a
