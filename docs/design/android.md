@@ -77,11 +77,30 @@ We cannot hide these; Android provides them.
 
 - **Blackholes:** an excluded app reaches blackholed addresses, over the user's own connection. Accepted 2026-12-29. The
   coordinator's `direct` lists have no apps, so the admin has no say in it.
-- **It must not use the tunnel on purpose.** An excluded app can bind a socket to `tun0` and so learn the exit's public
-  address. Before more people get the app, drop packets from apps outside the VPN where Go reads them from the interface
-  (`getConnectionOwnerUid`), as AmneziaVPN does in
-  [amneziawg-go#199](https://github.com/amnezia-vpn/amneziawg-go/pull/199). ICMP has no owner to ask for.
+- **It cannot use the tunnel on purpose.** Android lets any app bind a socket to `tun0`, and so learn the exit's public
+  address. The app drops such packets, see "The filter".
 - **The relay is no substitute:** a relayed app keeps the VPN as its own network, so it sees more, not less.
+
+### The filter
+`appfilter` in InnoAccess-android wraps the interface from which wireguard-go reads. It asks Android who owns each new flow
+(`getConnectionOwnerUid`), which names an owner only for apps inside our VPN. Everything else is dropped. The idea and most
+traps come from [amneziawg-go#199](https://github.com/amnezia-vpn/amneziawg-go/pull/199) and its
+[notes](https://github.com/amnezia-tun0-fix/strict-split-tunneling-notes).
+
+- **When:** apps are excluded or included, or the phone has another profile (work profile), which the VPN does not cover.
+- **TCP:** each connection is judged when it opens. Later packets pass: a socket the app has closed has no owner any more.
+- **UDP:** a flow in use is judged again every 2 s, as another app may get its port.
+- **While Android answers** (milliseconds), only that flow's packets wait, so an app that floods `tun0` slows nobody down.
+- **Ping** has no owner, so with the filter on it only goes to private addresses. The core pings its node there.
+
+What it costs while it is on, also for apps inside the VPN:
+- no ping to public addresses, no protocols besides TCP, UDP and that ping;
+- no TCP for an app that itself binds to `tun0` (Android does not find the owner). Ordinary apps do not;
+- a UDP packet is lost if its socket is closed right after sending;
+- with "only these apps" and a Private DNS host name set in Android, names probably do not resolve, as in AmneziaVPN: the
+  system's own resolver is outside the VPN then. Not tested. Android's default, "Automatic", works.
+
+Plain WireGuard configs (not managed) have no filter.
 
 ## Battery
 The core pings its node every 5 s and polls every 30 s, and WireGuard sends a keepalive every 25 s. While the phone sleeps
@@ -114,8 +133,8 @@ SHA-256 sums (the key of the Windows and Linux clients).
    - Wi-Fi to mobile data and back: do open connections survive the new interface?
    - a night of battery use;
    - an excluded app, checked with a detector app.
-2. **First release** (v0.9.0): node picker, signed updates, CI. Before more people get it: the filter for excluded apps, the
-   managed lines in the portal's QR code (it strips them today), the final icon.
+2. **First release** (v0.9.0): node picker, signed updates, CI. Before more people get it: the filter for excluded apps (built and tested
+   2026-12-29), the managed lines in the portal's QR code (it strips them today), the final icon.
 3. **Later:** direct websites through the relay, quality statistics, 32-bit phones if anybody has one.
 
 ## Trial results
@@ -134,7 +153,12 @@ SHA-256 sums (the key of the Windows and Linux clients).
 | Preferred node changed | the other node after 3 to 8 s, the exit stays |
 | Exit changed to another one, to none and back | applies in 2 to 4 s; also when chosen while disconnected |
 | Excluded address | leaves with the phone's own address, the rest through the exit |
-| Excluded app looks for the VPN | **sees `tun` and can ping through it**: the filter is needed |
+| Excluded app looks for the VPN | sees `tun` |
+| Excluded app binds to `tun0`, v0.9.0 | **gets out through the exit** with TCP, UDP and ping |
+| The same with the filter | no TCP, UDP or public ping; private addresses inside the VPN still answer its pings |
+| "Only these apps", with the filter | the listed app uses the exit, also DNS and connections from outside; the others are blocked |
+| Excluded app floods `tun0`, 3000 flows/s | other apps still connect in 4 ms, none of 60 fail |
+| VPN switched off and on during a flood | no crash |
 
 `tls` was tested with the lab's CA mounted into the emulator's CA directory.
 
