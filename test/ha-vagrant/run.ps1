@@ -583,6 +583,13 @@ Wait-For 30 'still full tunnel through exit-a' { (Egress-L3) -eq '192.168.77.20'
 Log "MANAGED FAILOVER: the managed client's jumper drops WireGuard; new session on the other jumper, no flap back"
 $j1 = Jumper-L3; $j2 = Other $j1; $since = Since-L3
 $port = (Vssh client-linux3 'sudo wg show ia-l3 listen-port').Trim()
+# a download, on which the client sends nothing: the exit goes on answering over the old jumper, which passes it on
+Vscp infra "$here\stream.py" /tmp/
+Vssh infra 'pkill -f ''[s]tream.py''' | Out-Null # on its own: it would match a shell that starts it too
+Vssh infra 'nohup python3 /tmp/stream.py >/dev/null 2>&1 </dev/null & echo' | Out-Null
+function Ticks-L3 { [int](Vssh client-linux3 'grep -c tick /tmp/stream-l3') }
+Vssh client-linux3 'nohup curl -sN --max-time 300 http://198.18.0.50:8090/ >/tmp/stream-l3 2>&1 </dev/null & echo' | Out-Null
+Wait-For 20 'the download runs' { (Ticks-L3) -gt 3 }
 Vssh $j1 'sudo iptables -t raw -I PREROUTING -p udp --dport 51820 -j DROP' | Out-Null
 $start = Get-Date
 Wait-For 60 "switched to $j2" { (Jumper-L3) -eq $j2 }
@@ -592,6 +599,8 @@ Ok 'new session (new listen port)'
 if ((Log-L3 $since) -notmatch "FAILOVER jumper $j1") { Fail "no 'FAILOVER jumper $j1' log line" }
 Ok 'logged: FAILOVER'
 Wait-For 30 "full tunnel through exit-a via $j2" { (Egress-L3) -eq '192.168.77.20' }
+$n = Ticks-L3 # TCP tries again later and later: about 30 s after a failover of 15 s
+Wait-For 60 "the download goes on via $j2" { (Ticks-L3) -gt $n + 5 }
 Vssh $j1 $unblock | Out-Null
 Start-Sleep -Seconds 30
 if ((Jumper-L3) -ne $j2) { Fail "flapped back to $j1 after the unblock" }

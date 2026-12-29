@@ -127,7 +127,7 @@ the remote `/32`s.
 - shortcut: one 5215 rule per such client. Switch to ipset + fwmark per exit above about
   1000 such clients.
 - `WGP-FWD` ends, after the blackhole REJECT rules, with ACCEPT rules per server interface X: `-i X -o wgx+`,
-  `-i wgx+ -o X`, `-i X -o wgm+`, `-i wgm+ -o X`. Never `X→X` or `X→Y`, so the admin's own isolation rules still
+  `-i wgx+ -o X`, `-i X -o wgm+`, `-i wgm+ -o X`, and once `-i wgx+ -o wgm+`. Never `X→X` or `X→Y`, so the admin's own isolation rules still
   apply. Docker's `FORWARD DROP` would drop these paths otherwise.
 - **Client isolation** has to be written as `-s <subnet> -d <subnet> -j DROP`: `-i X -o X` does not cover clients
   on other jumpers, whose traffic arrives through `wgm`. The HA guide says so.
@@ -156,7 +156,9 @@ the remote `/32`s.
   - the interface's private key (all jumpers share it);
   - listen port `exit_port_base + slot`;
   - one peer: the exit's public key and PSK, allowed IPs `0.0.0.0/0` (and `::/0`), no endpoint (the exit initiates
-    and keeps the tunnel alive).
+    and keeps the tunnel alive);
+  - address `169.254.87.<own mesh index>/32`, as on every `wgm`. The loose `rp_filter` drops what comes in by an
+    interface without an address and leaves by `wgm<n>`, see "Mesh" (lab, 2026-12-29).
 - The exit peer also stays in `wg0`, so no peer save path changes. It never handshakes there, and rule 5100 routes its
   tunnel IP to `wgx<slot>`.
 - **Exit health is per (exit, jumper).**
@@ -188,7 +190,8 @@ the remote `/32`s.
 - Jumper i has `wgm<j>` for every other jumper j:
   - listen port 51700 + j;
   - one peer: j's mesh key, endpoint `j.PublicIp:51700 + i`, allowed IPs `0.0.0.0/0` and `::/0`, keepalive 25 s;
-  - no addresses. Routes use `dev`, and the overlay table decides.
+  - address `169.254.87.<own index>/32`, the source of the jumper's own traffic (rule 5100). Routes use `dev`, and the
+    overlay table decides.
 - **Disguise (2026-12-23):** providers drop WireGuard between two jumpers too, so a link between two jumpers that
   support it is AmneziaWG on the wire. `internal/awg` translates at both ends (`awg.DialMesh`), as for clients.
   - The profile comes from the X25519 secret of the two mesh keys (`awg.MeshProfile`): nothing to configure or store,
@@ -201,8 +204,10 @@ the remote `/32`s.
     (`recvmmsg`/`sendmmsg`) if client↔client traffic between jumpers needs more.
 - Full mesh, no multi-hop: if the A↔B link itself is blocked, client↔client traffic between clients on A and B fails.
   shortcut: add a routing daemon (Babel) when partial mesh links become real.
-- The mesh carries client↔client traffic only. Internet traffic never crosses it, because every exit connects to every
-  jumper and sends replies to the jumper the client's latest packet came through.
+- The mesh carries client↔client traffic. Internet traffic does not cross it, because every exit connects to every
+  jumper and sends replies to the jumper the client's latest packet came through. The exception: after a client moved,
+  the replies on a connection on which it sends nothing (a download) come to its old jumper, which passes them on
+  (`wgx` to `wgm`) until the client sends on that connection again.
 
 ## Exit mode (`wgp-client`, Ubuntu only)
 - The coordinator sets the mode: the poll answer says `Mode: exit` when the peer is an admitted exit. The cached

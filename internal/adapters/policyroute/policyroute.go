@@ -321,6 +321,8 @@ func chainRules(spec domain.PolicySpec, f family) (fwd, acl, mark [][]string) {
 				fwd = append(fwd, []string{"-i", io[0], "-o", io[1], "-j", "ACCEPT"})
 			}
 		}
+		// an exit answers over the jumper it heard the client on, until the client sends on that connection again
+		fwd = append(fwd, []string{"-i", wgx, "-o", wgm, "-j", "ACCEPT"})
 	}
 	return fwd, acl, mark
 }

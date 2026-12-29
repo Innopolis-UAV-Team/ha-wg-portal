@@ -41,6 +41,13 @@ func (c *Controller) applyExitLinks(spec domain.PolicySpec, links map[string]net
 				if err != nil {
 					return nil, fmt.Errorf("exit interface %s: %w", exitLinkName(e.Slot), err)
 				}
+				// Replies to a client that moved to another jumper leave through wgm. Even the loose rp_filter drops
+				// them if the interface they came in by has no address.
+				if spec.MeshIndex > 0 {
+					if err := setMeshSource(link, spec.MeshIndex); err != nil {
+						return nil, err
+					}
+				}
 				exitLinks[e.Slot] = link
 			}
 		}

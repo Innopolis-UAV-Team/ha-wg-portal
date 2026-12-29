@@ -128,18 +128,7 @@ $orch = 'cd /opt/wg-portal && sudo docker compose -f docker-compose.ha-orchestra
 function Clear-Lists { foreach ($l in (V0 GET '/routing/lists')) { if ($l.Name -like 'lab-*') { V0 DELETE "/routing/lists/$($l.Id)" | Out-Null } } }
 
 Log 'SETUP: targets 198.18.0.50-57 behind infra, exit-a the default exit, both clients managed with the VPN''s DNS'
-[IO.File]::WriteAllText("$here\.cache\stream.py", @'
-import http.server, time
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200); self.end_headers()
-        self.wfile.write((self.client_address[0] + "\n").encode())
-        while True:
-            self.wfile.write(b"tick\n"); self.wfile.flush(); time.sleep(1)
-    def log_message(self, *a): pass
-http.server.ThreadingHTTPServer(("", 8090), H).serve_forever()
-'@.Replace("`r`n", "`n"))
-Vscp infra @("$here\Corefile", "$here\policy.hosts", "$here\.cache\stream.py") /tmp/
+Vscp infra @("$here\Corefile", "$here\policy.hosts", "$here\stream.py") /tmp/
 Vssh infra ('for i in $(seq 50 57); do sudo ip addr replace 198.18.0.$i/32 dev lo; done; sudo cp /tmp/Corefile /tmp/policy.hosts /srv/dns/ && sudo docker restart coredns >/dev/null; ' +
     'pkill -f ''[s]tream.py''') | Out-Null
 Vssh infra 'nohup python3 /tmp/stream.py >/dev/null 2>&1 </dev/null & echo' | Out-Null

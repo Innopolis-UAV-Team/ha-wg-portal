@@ -204,6 +204,8 @@ func TestRealmChains(t *testing.T) {
 	fwd, acl, _ := chainRules(spec, families[0])
 	assert.Empty(t, acl)
 	assert.NotContains(t, fwd, []string{"-j", chainAcl})
+	assert.Equal(t, []string{"-i", "wgx+", "-o", "wgm+", "-j", "ACCEPT"}, fwd[len(fwd)-1])
+	assert.NotContains(t, fwd, []string{"-i", "wgm+", "-o", "wgx+", "-j", "ACCEPT"}, "the way out is the client's own jumper")
 
 	spec.Realms = []domain.PolicyRealm{{Id: "ab"}}
 	spec.Masquerade = []netip.Prefix{netip.MustParsePrefix("10.69.2.0/24")}
