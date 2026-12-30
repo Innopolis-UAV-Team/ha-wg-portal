@@ -141,6 +141,10 @@ func TestSession(t *testing.T) {
 
 	k, err := clientapi.DeriveKey(coordKey.String(), clientKey.PublicKey().String())
 	require.NoError(t, err)
+	var preferred, assigned atomic.Value
+	preferred.Store("a")
+	assigned.Store("")
+	speeds := make(chan clientapi.SpeedStats, 1)
 	coordinator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		auth, err := clientapi.ParseAuthorization(r.Header.Get("Authorization"))
@@ -148,8 +152,24 @@ func TestSession(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		switch r.URL.Path {
+		case "/api/v1/client/jumper":
+			var req clientapi.SetJumperRequest
+			assert.NoError(t, json.Unmarshal(body, &req))
+			preferred.Store(req.Jumper)
+		case "/api/v1/client/exit":
+			var req clientapi.SetExitRequest
+			assert.NoError(t, json.Unmarshal(body, &req))
+			assigned.Store(req.Exit)
+		default:
+			var req clientapi.PollRequest
+			assert.NoError(t, json.Unmarshal(body, &req))
+			if req.Stats != nil && req.Stats.SpeedTest != nil {
+				speeds <- *req.Stats.SpeedTest
+			}
+		}
 		out, _ := json.Marshal(clientapi.PollResponse{Mode: clientapi.ModeClient, JumperIp: nodeIp.String(),
-			PreferredJumper: "a", Subnets: []string{"10.99.0.0/24"}, Jumpers: []clientapi.Jumper{
+			PreferredJumper: preferred.Load().(string), AssignedExit: assigned.Load().(string), Subnets: []string{"10.99.0.0/24"}, Jumpers: []clientapi.Jumper{
 				{NodeId: "a", Ip: "127.0.0.1", Port: portA, Healthy: true},
 				{NodeId: "b", Ip: "127.0.0.1", Port: portB, Healthy: true}}})
 		w.Header().Set(clientapi.HeaderResponseSig, clientapi.SignResponse(k, auth.Sig, time.Now().Unix(), out))
@@ -162,6 +182,7 @@ func TestSession(t *testing.T) {
 # wgp-coordinator = %s
 # wgp-coordinator-ip = 127.0.0.1
 # wgp-coordinator-key = %s
+# wgp-stats = on
 Address = %s/32
 PrivateKey = %s
 DNS = 10.99.0.1, example.com
@@ -201,6 +222,24 @@ AllowedIPs = 10.99.0.0/24
 	s.NetworkChanged(false)
 	s.NetworkChanged(true)
 	require.Eventually(t, ownPing, 10*time.Second, 50*time.Millisecond, "after another network")
+
+	require.NoError(t, s.Choose("node", "b"))
+	require.Eventually(t, on("b"), 5*time.Second, 50*time.Millisecond, "the chosen node, without waiting for the next poll")
+	require.NoError(t, s.Choose("node", "any"))
+	assert.Empty(t, preferred.Load())
+	require.NoError(t, s.Choose("exit", clientapi.ExitNone))
+	require.Eventually(t, func() bool { return s.Live().AssignedExit == clientapi.ExitNone }, 5*time.Second, 50*time.Millisecond)
+	assert.Error(t, s.Choose("exit", "nobody"))
+	require.NoError(t, s.Choose("node", "a"))
+	require.Eventually(t, on("a"), 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, ownPing, 10*time.Second, 50*time.Millisecond)
+
+	speed := clientapi.SpeedStats{Jumper: "a", Transport: clientapi.TransportPlain, Bps: 1e8}
+	require.NoError(t, s.ReportSpeed(speed))
+	assert.Equal(t, speed, <-speeds)
+	s.cfg.ShareStats = false
+	require.NoError(t, s.ReportSpeed(speed))
+	assert.Empty(t, speeds, "not shared")
 
 	start := time.Now()
 	nodeA.Close()

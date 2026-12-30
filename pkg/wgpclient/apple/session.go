@@ -55,6 +55,7 @@ type Session struct {
 	give    chan int
 	pollNow chan struct{}
 	cfg     *wgpclient.Config
+	version string
 	offline atomic.Bool
 	live    atomic.Pointer[wgpclient.Live]
 	ping    atomic.Pointer[pinger] // nil: no interface yet
@@ -79,7 +80,7 @@ func Start(config, statePath, version string) (*Session, error) {
 		return nil, errors.New("not a managed config")
 	}
 	s := &Session{done: make(chan struct{}), want: make(chan Settings), give: make(chan int, 1),
-		pollNow: make(chan struct{}, 1), cfg: cfg}
+		pollNow: make(chan struct{}, 1), cfg: cfg, version: version}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	go func() {
 		defer close(s.done)
@@ -123,12 +124,46 @@ func (s *Session) Give(fd int) {
 	}
 }
 
-// PollNow asks the coordinator at once, after the user chose another node or exit.
-func (s *Session) PollNow() {
+// Choose tells the coordinator the user's choice and has the tunnel follow it at once. what is "node" (a node id or "any")
+// or "exit" (a peer id, "none" or "default").
+func (s *Session) Choose(what, choice string) error {
+	co, err := wgpclient.NewCoordinator(s.cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+	switch what {
+	case "node":
+		_, err = wgpclient.ChooseJumper(ctx, co, choice)
+	case "exit":
+		_, err = wgpclient.ChooseExit(ctx, co, s.version, choice)
+	default:
+		err = fmt.Errorf("cannot choose %q", what)
+	}
+	if err != nil {
+		return err
+	}
 	select {
 	case s.pollNow <- struct{}{}:
 	default:
 	}
+	return nil
+}
+
+// ReportSpeed sends the result of the app's speed test to the coordinator, if the user shares the statistics. The test
+// itself cannot run here: it would bypass the tunnel.
+func (s *Session) ReportSpeed(speed clientapi.SpeedStats) error {
+	if !s.cfg.ShareStats {
+		return nil
+	}
+	co, err := wgpclient.NewCoordinator(s.cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+	defer cancel()
+	return co.ReportSpeed(ctx, s.version, speed)
 }
 
 // Live is what the tunnel does now, nil before the first round.
