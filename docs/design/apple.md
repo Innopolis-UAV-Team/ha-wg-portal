@@ -49,6 +49,8 @@ app (Swift)  <-- messages -->  VPN extension
 - **The app asks the extension** with messages (`ManagedMessage`): what the tunnel does now, and to choose a node or an exit.
   Only while it is connected: there is no extension to ask before. Transport and statistics are lines of the config, so they
   can be changed at any time; a running tunnel restarts with them.
+- **Importing a plain config** (file or QR code) asks for the portal's address and makes the config managed; empty: it stays
+  plain. The app asks the portal for its key itself, because our library is only in the extension. HTTPS only: iOS refuses more.
 - **No deadline for the first answer:** the base ends an iPhone tunnel that has no WireGuard answer within 12 s. Not a managed
   one: failover takes longer.
 - **No network:** Swift reports it (`NetworkChanged`), and the health check pauses.
@@ -81,6 +83,8 @@ Only an organization may offer a VPN in the App Store
 2. **App, development build:**
    - The fork with our library runs a managed config: written, built on GitHub without signing.
    - Node in use, pickers for node, exit and transport, statistics and speed test: written.
+   - v0.1.1, tagged 2026-12-30: a pre-release on GitHub with both apps, **unsigned**, made by `build.yml`. It is a state to
+     sign and try, not one to install; the Mac app still has the app extension.
    - Trial on one Mac and one iPhone: not started.
 3. **Release:** system extension, updates, the managed lines in the portal's QR code.
 
