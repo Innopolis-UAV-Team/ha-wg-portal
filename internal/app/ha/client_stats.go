@@ -18,6 +18,9 @@ const (
 	maxMs, maxBps = 10_000, 10e9
 )
 
+// statsOs are the systems of our clients, as runtime.GOOS names them.
+var statsOs = []string{"windows", "linux", "android", "ios", "darwin"}
+
 var statsTransports = []string{clientapi.TransportPlain, clientapi.TransportAwg, clientapi.TransportTls}
 
 // ClientStats passes the quality figures of a poll on to the metrics, without the peer and its address. Any admitted peer can send
@@ -62,7 +65,7 @@ func (m *Manager) ClientStats(ctx context.Context, id domain.PeerIdentifier, cli
 	}
 	asn := m.clientNetwork(peer, clientIp)
 	os := s.Os
-	if os != "windows" && os != "linux" {
+	if !slices.Contains(statsOs, os) {
 		os = "other"
 	}
 	if s.SpeedTest != nil {

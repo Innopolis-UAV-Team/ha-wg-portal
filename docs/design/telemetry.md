@@ -95,7 +95,7 @@ How it works:
   `_runs_total{result}` (`ok`, `connect_failed`, `download_failed`).
 
 ### Tier 3: speed test on demand
-"Test speed" in InnoAccess for Windows, `speed-test` in both command lines (`wgpclient.SpeedTest`): one download from the
+"Test speed" in InnoAccess for Windows and Android, `speed-test` in both command lines (`wgpclient.SpeedTest`): one download from the
 current node through the tunnel, up to 10 s or 100 MB, from the listener of Tier 2. The user sees the result. If sharing
 is on, it is also reported, once, in a signed poll of its own: `Stats.SpeedTest` (`Jumper`, `Transport`, `Bps`). Such a
 report has its own rate limit on the server, as it comes between two regular ones, and nothing else in it counts. Metric:
@@ -126,7 +126,7 @@ No single "interference index": it would hide which part moved. The dashboard sh
   - at most one report per peer per 10 s, the rest dropped (redials and "poll now" bring honest polls closer than 30 s);
   - at most 10 links and 20 samples per list, values clamped (RTT 0-10 000 ms, session 0-7 days, rates 0-10 Gbit/s);
   - `Jumper` must be a known node id and `Transport` a known kind, else the report is dropped;
-  - `Os` is mapped to `windows`, `linux` or `other`.
+  - `Os` is `windows`, `linux`, `android`, `ios` or `darwin` (Mac); anything else becomes `other`.
 - Metrics, labels `jumper, transport, os, asn` (no peer, user or IP):
   - histograms `wgportal_client_rtt_seconds`, `_control_rtt_seconds`, `_session_seconds`, `_session_bytes`,
     `_peak_rx_bps`, `_peak_tx_bps`, with fixed exponential buckets: changing them breaks the graphs;
@@ -152,7 +152,7 @@ No single "interference index": it would hide which part moved. The dashboard sh
 ## Client side
 - Config line `# wgp-stats = on`, off by default. InnoAccess for Windows: "Quality statistics" in the tunnel's view, and
   `innoaccess-cli stats-set on|off`; InnoAccess for Linux: `innoaccess stats-set on|off`. A running tunnel follows without
-  a restart. A newly downloaded config has it off again.
+  a restart. InnoAccess for Android: "Share quality statistics" on the tunnel's screen, which restarts the tunnel. A newly downloaded config has it off again.
 - Turning it on shows this disclaimer (`wgpclient.StatsDisclaimer`), word for word:
 
   > When this is on, every 30 seconds the app sends connection quality figures to your VPN server: ping times,
@@ -174,4 +174,4 @@ No single "interference index": it would hide which part moved. The dashboard sh
    clients, the Grafana dashboard `docs/assets/client-quality-dashboard.json`.
 2. **Done 2026-12-23:** ASN lookup, the k-anonymity threshold and the list of our own hosts.
 3. **Done 2026-12-23:** Tier 2 probes on our own hosts, with the probe peer and the download. The nodes need the update too.
-4. **Done 2026-12-23:** Tier 3 speed test, in both clients.
+4. **Done 2026-12-23:** Tier 3 speed test, in both clients. Android has the setting and the speed test since 2026-12-30.

@@ -178,6 +178,19 @@ func TestManage(t *testing.T) {
 	assert.ErrorContains(t, err, "already managed")
 }
 
+func TestManageTextAddress(t *testing.T) {
+	plain := "[Interface]\nPrivateKey = x\n[Peer]\nPublicKey = y\n"
+	for _, base := range []string{"", "ftp://vpn.example.com", "https://"} {
+		_, err := ManageText(context.Background(), plain, base)
+		assert.ErrorContains(t, err, "not an http(s) URL", base)
+	}
+	// typed without its scheme: https, never plain http
+	managed := "# wgp-coordinator = https://vpn.example.com\n# wgp-coordinator-key = k\n" + plain
+	got, err := ManageText(context.Background(), managed, " vpn.example.com/ ")
+	require.NoError(t, err)
+	assert.Equal(t, managed, got)
+}
+
 type timeoutErr struct{}
 
 func (timeoutErr) Error() string   { return "i/o timeout" }

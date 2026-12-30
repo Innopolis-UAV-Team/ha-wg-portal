@@ -233,7 +233,8 @@ A config without those lines works too:
 - **`innoaccess install --coordinator https://<portal>`** makes it managed. It fetches the coordinator's public key
   (`GET /api/v1/client/key`, trusting the TLS certificate like the browser does) and writes the coordinator lines
   into its copy of the config, once.
-- **Without it**, the config is a plain tunnel: the config's endpoint, allowed IPs and DNS, kept up and recreated
+- **Without the flag**, `install` asks for the address if the config has no coordinator lines and there is a terminal. An empty
+  answer, `--coordinator none`, or no terminal leaves the config plain: the config's endpoint, allowed IPs and DNS, kept up and recreated
   if deleted, but without node failover or exits (there is no coordinator to ask).
 
 Install (the tunnel "office", started now and at boot); later, `innoaccess update` installs the latest release:
@@ -313,7 +314,8 @@ for Windows). It runs the same core as InnoAccess for Linux in its tunnel servic
 described above. There is no exit mode on Windows. Administrators only.
 
 Install the [latest MSI](https://api.minio.innospector.ru/wgp-client/innoaccess/windows/innoaccess-amd64-latest.msi); it works next to WireGuard for Windows and updates itself. Then
-*Import tunnel(s) from file*, pick the downloaded config and *Activate*. The status pane shows the node, the health of
+*Import tunnel(s) from file*, pick the downloaded config and *Activate*. A config without the coordinator lines, such as one downloaded before HA was set up, asks for the
+portal's address and becomes managed; with an empty address it stays a plain WireGuard tunnel. The status pane shows the node, the health of
 nodes and exits, and two drop-downs, usable before connecting too: *Connect over* (*Automatic*, the default, WireGuard, AmneziaWG or HTTPS) and *Exit*.
 
 `innoaccess-cli`, in an administrator console, does the same:

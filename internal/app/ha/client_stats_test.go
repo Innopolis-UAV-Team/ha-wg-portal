@@ -57,9 +57,9 @@ func TestClientStats(t *testing.T) {
 
 	sink := &fakeStatsSink{}
 	m.SetStatsSink(sink)
-	m.ClientStats(ctx, "p", "203.0.113.1", &clientapi.Stats{Os: "windows", Links: []clientapi.LinkStats{ok}})
+	m.ClientStats(ctx, "p", "203.0.113.1", &clientapi.Stats{Os: "android", Links: []clientapi.LinkStats{ok}})
 	assert.Equal(t, []clientapi.LinkStats{ok}, sink.links)
-	assert.Equal(t, []string{"windows"}, sink.os)
+	assert.Equal(t, []string{"android"}, sink.os)
 
 	m.ClientStats(ctx, "p", "203.0.113.1", &clientapi.Stats{Links: []clientapi.LinkStats{ok}})
 	assert.Len(t, sink.links, 1, "a second report at once is dropped")
