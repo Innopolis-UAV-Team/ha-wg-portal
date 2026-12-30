@@ -42,9 +42,15 @@ app (Swift)  <-- messages -->  VPN extension
   - *The health check* must go through the tunnel. `Session.Ping` puts its pings straight into WireGuard and takes the answers
     out again (`ping.go`, `wgpclient.PingTunnel`).
   - *The DNS forwarder* of direct websites cannot ask the VPN's DNS servers. So only addresses can be direct for now.
-  - *The speed test* cannot run in the extension.
+  - *The speed test* runs in the app, whose traffic does go through the tunnel. The extension only reports the result, if the
+    user shares the statistics.
 - **Routes:** a full tunnel is a default route with exceptions (the nodes, the coordinator, the local networks, direct
   addresses), so that the system treats the VPN as the main connection.
+- **The app asks the extension** with messages (`ManagedMessage`): what the tunnel does now, and to choose a node or an exit.
+  Only while it is connected: there is no extension to ask before. Transport and statistics are lines of the config, so they
+  can be changed at any time; a running tunnel restarts with them.
+- **No deadline for the first answer:** the base ends an iPhone tunnel that has no WireGuard answer within 12 s. Not a managed
+  one: failover takes longer.
 - **No network:** Swift reports it (`NetworkChanged`), and the health check pauses.
 - **Transport:** `auto` unless the config says otherwise, as on Windows and Android.
 
@@ -74,7 +80,7 @@ Only an organization may offer a VPN in the App Store
 1. **Go half:** done. Test: two nodes and a coordinator in one process, on a real `utun` interface.
 2. **App, development build:**
    - The fork with our library runs a managed config: written, built on GitHub without signing.
-   - Status, pickers for node, exit and transport: not started.
+   - Node in use, pickers for node, exit and transport, statistics and speed test: written.
    - Trial on one Mac and one iPhone: not started.
 3. **Release:** system extension, updates, the managed lines in the portal's QR code.
 
