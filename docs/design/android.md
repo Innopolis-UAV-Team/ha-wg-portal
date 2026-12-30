@@ -44,6 +44,10 @@ app process
 - **The tunnel's screen** has a row each for transport, preferred node, exit, applications and excluded addresses. Node and
   exit are set at the coordinator, also while disconnected, and apply without a restart; the others are saved in the config, which restarts
   the tunnel. For a managed config the editor no longer offers the applications.
+- **Statistics and speed test** (`telemetry.md`): a switch, off by default, that shows the disclaimer before it goes on, and
+  "Test speed" while connected. The switch is the `# wgp-stats` line, so it also restarts the tunnel.
+- **Importing a plain config**, from a file or a QR code (the portal's has no managed lines), asks for the coordinator's
+  address and makes the config managed (`wgpclient.ManageText`). An empty address keeps it plain.
 - **Excluded addresses** are the other clients' `# wgp-direct` lines, and follow the same rules: never the VPN's own networks
   or a blackhole. Go cuts them out of the routes (`ApplyDirect`), so a change makes a new interface. The coordinator's
   `direct` lists apply too, but only their addresses, not their names. If Android refuses the routes of a long list, the
@@ -134,8 +138,9 @@ SHA-256 sums (the key of the Windows and Linux clients).
    - a night of battery use;
    - an excluded app, checked with a detector app.
 2. **First release** (v0.9.0): node picker, signed updates, CI. Before more people get it: the filter for excluded apps (built and tested
-   2026-12-29), the managed lines in the portal's QR code (it strips them today), the final icon.
-3. **Later:** direct websites through the relay, quality statistics, 32-bit phones if anybody has one.
+   2026-12-29), the managed lines in the portal's QR code (it strips them today; since
+   v0.9.2 the app asks for the coordinator instead), the final icon.
+3. **Later:** direct websites through the relay, 32-bit phones if anybody has one.
 
 ## Trial results
 ### Emulator with Android 17 against the lab, 2026-12-29
@@ -159,6 +164,8 @@ SHA-256 sums (the key of the Windows and Linux clients).
 | "Only these apps", with the filter | the listed app uses the exit, also DNS and connections from outside; the others are blocked |
 | Excluded app floods `tun0`, 3000 flows/s | other apps still connect in 4 ms, none of 60 fail |
 | VPN switched off and on during a flood | no crash |
+| Statistics off: poll, speed test | the coordinator gets no figures |
+| Statistics on: poll, speed test | the regular figures, and the speed test once with the rate the app showed |
 
 `tls` was tested with the lab's CA mounted into the emulator's CA directory.
 
