@@ -80,3 +80,33 @@ func TestAuthenticationHandler_RequireNonDefaultPassword(t *testing.T) {
 		}
 	})
 }
+
+func TestAuthenticationHandler_AbortedRequestKeepsSession(t *testing.T) {
+	aborted, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tt := range []struct {
+		name         string
+		ctx          context.Context
+		wantLoggedIn bool
+	}{
+		{"account is gone", context.Background(), false},
+		{"request was aborted", aborted, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			session := &testSession{data: SessionData{LoggedIn: true, UserIdentifier: "bob"}}
+			handler := NewAuthenticationHandler(stubV0UserAuthenticator{valid: false}, session)
+			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("must not be called") })
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(tt.ctx)
+			res := httptest.NewRecorder()
+			handler.LoggedIn()(next).ServeHTTP(res, req)
+
+			if res.Code != http.StatusUnauthorized {
+				t.Errorf("expected status %d, got %d", http.StatusUnauthorized, res.Code)
+			}
+			if session.data.LoggedIn != tt.wantLoggedIn {
+				t.Errorf("expected logged in %t, got %t", tt.wantLoggedIn, session.data.LoggedIn)
+			}
+		})
+	}
+}

@@ -106,7 +106,9 @@ func (h AuthenticationHandler) refreshSession(ctx context.Context, session *Sess
 
 	user, valid := h.authenticator.GetValidUser(ctx, domain.UserIdentifier(session.UserIdentifier))
 	if !valid {
-		h.session.DestroyData(ctx)
+		if ctx.Err() == nil { // the user cannot be loaded for an aborted request, such as on a page reload
+			h.session.DestroyData(ctx)
+		}
 		return false
 	}
 	if session.IsAdmin != user.IsAdmin {
