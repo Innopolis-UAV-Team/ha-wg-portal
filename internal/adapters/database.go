@@ -235,7 +235,7 @@ func (r *SqlRepo) migrate() error {
 		&domain.HaJoinToken{}, &domain.HaProbePeer{}, &domain.HaPeerSession{}))
 	slog.Debug("running migration: routing", "result", r.db.AutoMigrate(&domain.ExitCandidate{},
 		&domain.RoutingList{}, &domain.RoutingSettings{}, &domain.ClientState{}, &domain.Realm{},
-		&domain.RealmUser{}))
+		&domain.RealmUser{}, &domain.PeerRequest{}))
 
 	var existingSysStat SysStat
 	var err error

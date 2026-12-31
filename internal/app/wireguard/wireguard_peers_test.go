@@ -68,6 +68,7 @@ type mockDB struct {
 	interfaces []domain.Interface
 	realms     []domain.Realm
 	users      []domain.User
+	requests   map[string]domain.PeerRequest
 }
 
 func (f *mockDB) GetInterface(ctx context.Context, id domain.InterfaceIdentifier) (*domain.Interface, error) {
@@ -149,6 +150,35 @@ func (f *mockDB) SaveRealm(_ context.Context, realm *domain.Realm) error {
 }
 func (f *mockDB) DeleteRealm(_ context.Context, id string) error {
 	f.realms = slices.DeleteFunc(f.realms, func(r domain.Realm) bool { return r.Id == id })
+	return nil
+}
+func (f *mockDB) GetPeerRequests(_ context.Context, user domain.UserIdentifier) ([]domain.PeerRequest, error) {
+	var out []domain.PeerRequest
+	for _, r := range f.requests {
+		if user == "" || r.UserIdentifier == user {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+func (f *mockDB) GetPeerRequest(_ context.Context, id string) (*domain.PeerRequest, error) {
+	if r, ok := f.requests[id]; ok {
+		return &r, nil
+	}
+	return nil, domain.ErrNotFound
+}
+func (f *mockDB) CreatePeerRequest(_ context.Context, r *domain.PeerRequest) error {
+	if f.requests == nil {
+		f.requests = make(map[string]domain.PeerRequest)
+	}
+	f.requests[r.Id] = *r
+	return nil
+}
+func (f *mockDB) UpdatePeerRequest(_ context.Context, r *domain.PeerRequest, from domain.PeerRequestStatus) error {
+	if f.requests[r.Id].Status != from {
+		return domain.ErrNotFound
+	}
+	f.requests[r.Id] = *r
 	return nil
 }
 func (f *mockDB) DeletePeer(ctx context.Context, id domain.PeerIdentifier) error { return nil }

@@ -1,10 +1,11 @@
 <script setup>
 import { RouterLink, RouterView } from 'vue-router';
 import router, { publicPages } from '@/router';
-import {computed, getCurrentInstance, nextTick, onMounted, ref} from "vue";
+import {computed, getCurrentInstance, nextTick, onMounted, ref, watch} from "vue";
 import { authStore } from "./stores/auth";
 import { securityStore } from "./stores/security";
 import { settingsStore } from "@/stores/settings";
+import { requestStore } from "@/stores/requests";
 import { Notifications } from "@kyvg/vue3-notification";
 import DefaultPasswordModal from "@/components/DefaultPasswordModal.vue";
 
@@ -12,6 +13,7 @@ const appGlobal = getCurrentInstance().appContext.config.globalProperties
 const auth = authStore()
 const sec = securityStore()
 const settings = settingsStore()
+const requests = requestStore()
 
 const currentTheme = ref("auto")
 
@@ -52,6 +54,11 @@ onMounted(async () => {
 
   console.log("WireGuard Portal ready!");
 })
+
+// the badge of the pending requests is refreshed on every page change
+watch(() => [auth.IsAuthenticated && auth.IsAdmin && !auth.DefaultPasswordInUse, router.currentRoute.value.path], ([admin]) => {
+  if (admin) requests.LoadAll().catch(e => console.log("Failed to load requests: ", e))
+}, { immediate: true })
 
 const switchLanguage = function (lang) {
   if (appGlobal.$i18n.locale !== lang) {
@@ -160,6 +167,11 @@ const userDisplayName = computed(() => {
           </li>
           <li v-if="auth.IsAuthenticated && auth.IsAdmin" class="nav-item">
             <RouterLink :to="{ name: 'realms' }" class="nav-link">Realms</RouterLink>
+          </li>
+          <li v-if="auth.IsAuthenticated && auth.IsAdmin" class="nav-item">
+            <RouterLink :to="{ name: 'requests' }" class="nav-link">Requests
+              <span v-if="requests.Pending.length" class="badge rounded-pill bg-danger" title="waiting for a decision">{{ requests.Pending.length }}</span>
+            </RouterLink>
           </li>
         </ul>
 

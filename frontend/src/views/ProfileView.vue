@@ -7,6 +7,7 @@ import { profileStore } from "@/stores/profile";
 import { peerStore } from "@/stores/peers";
 import UserPeerEditModal from "@/components/UserPeerEditModal.vue";
 import Pagination from "@/components/Pagination.vue";
+import PeerRequests from "@/components/PeerRequests.vue";
 import { settingsStore } from "@/stores/settings";
 import { humanFileSize } from "@/helpers/utils";
 
@@ -214,4 +215,7 @@ onMounted(async () => {
         </div>
       </div>
     </div>
-</div></template>
+</div>
+  <!-- users who may create peers themselves do not need requests -->
+  <PeerRequests v-if="!settings.Setting('SelfProvisioning')"></PeerRequests>
+</template>

@@ -159,7 +159,7 @@ func main() {
 	cfgFileManager, err := configfile.NewConfigFileManager(cfg, eventBus, database, database, cfgFileSystem)
 	internal.AssertNoError(err)
 
-	mailManager, err := mail.NewMailManager(cfg, mailer, cfgFileManager, database, database)
+	mailManager, err := mail.NewMailManager(cfg, eventBus, mailer, cfgFileManager, database, database)
 	internal.AssertNoError(err)
 
 	routeManager, err := route.NewRouteManager(cfg, eventBus, database, wireGuard)
@@ -210,6 +210,7 @@ func main() {
 	apiV0EndpointHa := handlersV0.NewHaEndpoint(cfg, apiV0Auth, haManager)
 	apiV0EndpointRouting := handlersV0.NewRoutingEndpoint(apiV0Auth, routingManager)
 	apiV0EndpointRealms := handlersV0.NewRealmEndpoint(apiV0Auth, wireGuardManager)
+	apiV0EndpointRequests := handlersV0.NewPeerRequestEndpoint(apiV0Auth, wireGuardManager)
 
 	apiFrontend := handlersV0.NewRestApi(apiV0Session,
 		apiV0EndpointAuth,
@@ -223,6 +224,7 @@ func main() {
 		apiV0EndpointHa,
 		apiV0EndpointRouting,
 		apiV0EndpointRealms,
+		apiV0EndpointRequests,
 	)
 
 	// endregion API v0 (SPA frontend)

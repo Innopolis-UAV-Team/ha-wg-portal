@@ -67,6 +67,9 @@ func (m Manager) connectToMessageBus() {
 	_ = m.bus.Subscribe(app.TopicPeerDeleted, m.handlePeerDeleteEvent)
 	_ = m.bus.Subscribe(app.TopicPeerStateChanged, m.handlePeerStateChangeEvent)
 
+	_ = m.bus.Subscribe(app.TopicPeerRequestCreated, m.handleRequestCreateEvent)
+	_ = m.bus.Subscribe(app.TopicPeerRequestUpdated, m.handleRequestUpdateEvent)
+
 	_ = m.bus.Subscribe(app.TopicInterfaceCreated, m.handleInterfaceCreateEvent)
 	_ = m.bus.Subscribe(app.TopicInterfaceUpdated, m.handleInterfaceUpdateEvent)
 	_ = m.bus.Subscribe(app.TopicInterfaceDeleted, m.handleInterfaceDeleteEvent)
@@ -123,6 +126,14 @@ func (m Manager) handlePeerUpdateEvent(peer domain.Peer) {
 
 func (m Manager) handlePeerDeleteEvent(peer domain.Peer) {
 	m.handleGenericEvent(WebhookEventDelete, models.NewPeer(peer))
+}
+
+func (m Manager) handleRequestCreateEvent(request domain.PeerRequest) {
+	m.handleGenericEvent(WebhookEventCreate, models.NewPeerRequest(request))
+}
+
+func (m Manager) handleRequestUpdateEvent(request domain.PeerRequest) {
+	m.handleGenericEvent(WebhookEventUpdate, models.NewPeerRequest(request))
 }
 
 func (m Manager) handleInterfaceCreateEvent(iface domain.Interface) {
@@ -187,6 +198,9 @@ func (m Manager) createWebhookData(action WebhookEvent, payload any) (*WebhookDa
 	case models.Interface:
 		d.Entity = WebhookEntityInterface
 		d.Identifier = v.Identifier
+	case models.PeerRequest:
+		d.Entity = WebhookEntityRequest
+		d.Identifier = v.Id
 	case models.PeerMetrics:
 		d.Entity = WebhookEntityPeerMetric
 		d.Identifier = v.Peer.Identifier

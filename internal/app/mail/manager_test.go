@@ -1,9 +1,11 @@
 package mail
 
 import (
+	"context"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
@@ -99,5 +101,43 @@ func Test_GetConfigMail_containsLink(t *testing.T) {
 	// The link mail must not reference the placeholder that was used before the fix.
 	if strings.Contains(string(txt), "deep link TBD") || strings.Contains(string(html), "deep link TBD") {
 		t.Errorf("link mail still contains the placeholder link")
+	}
+}
+
+type requestMocks struct {
+	UserDatabaseRepo
+	users   []domain.User
+	to      []string
+	subject string
+	body    string
+}
+
+func (f *requestMocks) GetAllUsers(context.Context) ([]domain.User, error) { return f.users, nil }
+
+func (f *requestMocks) Send(_ context.Context, subject, body string, to []string, _ *domain.MailOptions) error {
+	f.subject, f.body, f.to = subject, body, to
+	return nil
+}
+
+func Test_handleRequestCreatedEvent_mailsActiveAdmins(t *testing.T) {
+	now := time.Now()
+	mocks := &requestMocks{users: []domain.User{
+		{Identifier: "admin", IsAdmin: true, Email: "admin@example.com"},
+		{Identifier: "nomail", IsAdmin: true},
+		{Identifier: "disabled", IsAdmin: true, Email: "disabled@example.com", Disabled: &now},
+		{Identifier: "user", Email: "user@example.com"},
+	}}
+	cfg := &config.Config{}
+	cfg.Web.ExternalUrl = "https://wg.example.com"
+	Manager{cfg: cfg, mailer: mocks, users: mocks}.handleRequestCreatedEvent(
+		domain.PeerRequest{UserIdentifier: "bob", Name: "laptop", Purpose: "work"})
+
+	if len(mocks.to) != 1 || mocks.to[0] != "admin@example.com" {
+		t.Fatalf("unexpected recipients: %v", mocks.to)
+	}
+	for _, want := range []string{"bob", `"laptop"`, "work", "https://wg.example.com/app/#/requests"} {
+		if !strings.Contains(mocks.body, want) {
+			t.Errorf("%q is missing in the mail: %s", want, mocks.body)
+		}
 	}
 }

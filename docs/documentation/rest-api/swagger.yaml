@@ -7,6 +7,24 @@ definitions:
             To:
                 type: string
         type: object
+    clientapi.DirectRules:
+        properties:
+            Blackhole:
+                description: networks that never do, whatever the user sets; blackholed domains do not resolve at all
+                items:
+                    type: string
+                type: array
+            Domains:
+                description: these and their subdomains leave from the client itself, beside the tunnel
+                items:
+                    type: string
+                type: array
+            Prefixes:
+                description: likewise
+                items:
+                    type: string
+                type: array
+        type: object
     clientapi.Exit:
         properties:
             EgressIp:
@@ -119,6 +137,9 @@ definitions:
                 items:
                     type: string
                 type: array
+            DirectRules:
+                description: hash of the DirectRules, which the client fetches when it changes; "" = an old coordinator
+                type: string
             ExitPort:
                 description: 'exit mode: the jumpers'' wgx port (51900 + slot), 0 until a slot is allocated'
                 type: integer
@@ -1075,6 +1096,29 @@ info:
     title: WireGuard Portal Public API
     version: "1.0"
 paths:
+    /client/direct:
+        get:
+            operationId: client_handleDirectGet
+            parameters:
+                - description: WGP-HMAC peer=<public key>, ts=<unix>, sig=<base64>
+                  in: header
+                  name: Authorization
+                  required: true
+                  type: string
+            produces:
+                - application/json
+            responses:
+                "200":
+                    description: OK
+                    schema:
+                        $ref: '#/definitions/clientapi.DirectRules'
+                "401":
+                    description: Unauthorized
+                    schema:
+                        $ref: '#/definitions/models.Error'
+            summary: Get the direct rules, whose hash the poll carries (used by the managed clients).
+            tags:
+                - Client
     /client/dns-query:
         post:
             consumes:

@@ -42,6 +42,12 @@ type InterfaceAndPeerDatabaseRepo interface {
 	GetRealms(ctx context.Context) ([]domain.Realm, error)
 	SaveRealm(ctx context.Context, realm *domain.Realm) error
 	DeleteRealm(ctx context.Context, id string) error
+	// GetPeerRequests returns the requests of the user (empty: of all users), the newest first.
+	GetPeerRequests(ctx context.Context, user domain.UserIdentifier) ([]domain.PeerRequest, error)
+	GetPeerRequest(ctx context.Context, id string) (*domain.PeerRequest, error)
+	CreatePeerRequest(ctx context.Context, request *domain.PeerRequest) error
+	// UpdatePeerRequest returns domain.ErrNotFound if the saved request does not have the status from.
+	UpdatePeerRequest(ctx context.Context, request *domain.PeerRequest, from domain.PeerRequestStatus) error
 }
 
 type WgQuickController interface {

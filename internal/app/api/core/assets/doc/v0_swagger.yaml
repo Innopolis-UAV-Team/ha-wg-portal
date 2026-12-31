@@ -15,6 +15,13 @@ definitions:
       Port:
         type: integer
     type: object
+  model.ApprovePeerRequest:
+    properties:
+      InterfaceIdentifier:
+        type: string
+      RealmId:
+        type: string
+    type: object
   model.AuditEntry:
     properties:
       ContextUser:
@@ -388,6 +395,17 @@ definitions:
       Prefix:
         type: string
     type: object
+  model.NewPeerRequestRequest:
+    properties:
+      InterfaceIdentifier:
+        type: string
+      Name:
+        type: string
+      Purpose:
+        type: string
+      RealmId:
+        type: string
+    type: object
   model.Peer:
     properties:
       Addresses:
@@ -516,6 +534,40 @@ definitions:
       LinkOnly:
         type: boolean
     type: object
+  model.PeerRequest:
+    properties:
+      CreatedAt:
+        type: string
+      DecidedAt:
+        type: string
+      DecidedBy:
+        type: string
+      Id:
+        type: string
+      InterfaceIdentifier:
+        type: string
+      Name:
+        type: string
+      PeerIdentifier:
+        description: the created peer
+        type: string
+      Purpose:
+        type: string
+      RealmId:
+        description: 'empty: the main realm of the interface'
+        type: string
+      Reason:
+        description: why it was rejected
+        type: string
+      Status:
+        enum:
+        - pending
+        - approved
+        - rejected
+        type: string
+      UserIdentifier:
+        type: string
+    type: object
   model.PeerStatData:
     properties:
       BytesReceived:
@@ -587,6 +639,24 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  model.RejectPeerRequest:
+    properties:
+      Reason:
+        type: string
+    type: object
+  model.RequestRealm:
+    properties:
+      Id:
+        description: 'empty: the main realm of the interface'
+        type: string
+      InterfaceIdentifier:
+        type: string
+      Name:
+        type: string
+      Own:
+        description: the current user is assigned to it
+        type: boolean
     type: object
   model.RoutingActiveExitRequest:
     properties:
@@ -1980,6 +2050,135 @@ paths:
       summary: Create a realm, or change the name and users of one.
       tags:
       - Realms
+  /requests/{id}/approve:
+    post:
+      operationId: requests_handleApprovePost
+      parameters:
+      - description: The request id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: The realm of the peer
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/model.ApprovePeerRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.PeerRequest'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.Error'
+      summary: Approve a pending peer request (admins only). This creates the peer
+        in the given realm.
+      tags:
+      - Requests
+  /requests/{id}/reject:
+    post:
+      operationId: requests_handleRejectPost
+      parameters:
+      - description: The request id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: The reason, shown to the user
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/model.RejectPeerRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.PeerRequest'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.Error'
+      summary: Reject a pending peer request with a reason (admins only).
+      tags:
+      - Requests
+  /requests/all:
+    get:
+      operationId: requests_handleAllGet
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/model.PeerRequest'
+            type: array
+      summary: Get the peer requests of all users, the newest first (admins only).
+      tags:
+      - Requests
+  /requests/mine:
+    get:
+      operationId: requests_handleMineGet
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/model.PeerRequest'
+            type: array
+      summary: Get the peer requests of the current user, the newest first.
+      tags:
+      - Requests
+  /requests/new:
+    post:
+      operationId: requests_handleCreatePost
+      parameters:
+      - description: The request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/model.NewPeerRequestRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.PeerRequest'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.Error'
+      summary: Request a peer for the current user. An admin has to approve it.
+      tags:
+      - Requests
+  /requests/realms:
+    get:
+      operationId: requests_handleRealmsGet
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/model.RequestRealm'
+            type: array
+      summary: Get the realms a peer can be requested in, the main realm (empty Id)
+        of each interface first.
+      tags:
+      - Requests
   /routing/clients:
     get:
       operationId: routing_handleClientsGet
@@ -2116,7 +2315,7 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/model.RoutingList'
-      summary: Create or update a bypass or blackhole list.
+      summary: Create or update a bypass, blackhole or direct list.
       tags:
       - Routing
   /routing/lists/{id}:
@@ -2131,7 +2330,7 @@ paths:
       responses:
         "204":
           description: No content
-      summary: Delete a bypass or blackhole list.
+      summary: Delete a bypass, blackhole or direct list.
       tags:
       - Routing
     get:
@@ -2149,7 +2348,7 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/model.RoutingList'
-      summary: Get a bypass or blackhole list with its content.
+      summary: Get a bypass, blackhole or direct list with its content.
       tags:
       - Routing
     put:
@@ -2172,7 +2371,7 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/model.RoutingList'
-      summary: Create or update a bypass or blackhole list.
+      summary: Create or update a bypass, blackhole or direct list.
       tags:
       - Routing
   /routing/settings:

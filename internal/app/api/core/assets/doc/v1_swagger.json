@@ -15,6 +15,41 @@
     },
     "basePath": "/api/v1",
     "paths": {
+        "/client/direct": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Client"
+                ],
+                "summary": "Get the direct rules, whose hash the poll carries (used by the managed clients).",
+                "operationId": "client_handleDirectGet",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "WGP-HMAC peer=\u003cpublic key\u003e, ts=\u003cunix\u003e, sig=\u003cbase64\u003e",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/clientapi.DirectRules"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/client/dns-query": {
             "post": {
                 "consumes": [
@@ -1893,6 +1928,32 @@
                 }
             }
         },
+        "clientapi.DirectRules": {
+            "type": "object",
+            "properties": {
+                "Blackhole": {
+                    "description": "networks that never do, whatever the user sets; blackholed domains do not resolve at all",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "Domains": {
+                    "description": "these and their subdomains leave from the client itself, beside the tunnel",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "Prefixes": {
+                    "description": "likewise",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "clientapi.Exit": {
             "type": "object",
             "properties": {
@@ -2055,6 +2116,10 @@
                     "items": {
                         "type": "string"
                     }
+                },
+                "DirectRules": {
+                    "description": "hash of the DirectRules, which the client fetches when it changes; \"\" = an old coordinator",
+                    "type": "string"
                 },
                 "ExitPort": {
                     "description": "exit mode: the jumpers' wgx port (51900 + slot), 0 until a slot is allocated",

@@ -87,6 +87,11 @@ const router = createRouter({
       component: () => import('../views/RealmsView.vue')
     },
     {
+      path: '/requests',
+      name: 'requests',
+      component: () => import('../views/RequestsView.vue')
+    },
+    {
       path: '/key-generator',
       name: 'key-generator',
       // route level code-splitting

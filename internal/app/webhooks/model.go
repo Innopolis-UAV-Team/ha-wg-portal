@@ -38,6 +38,7 @@ const (
 	WebhookEntityPeer       WebhookEntity = "peer"
 	WebhookEntityPeerMetric WebhookEntity = "peer_metric"
 	WebhookEntityInterface  WebhookEntity = "interface"
+	WebhookEntityRequest    WebhookEntity = "peer_request"
 )
 
 type WebhookEvent = string

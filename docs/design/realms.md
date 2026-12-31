@@ -1,6 +1,6 @@
 # Realms, config requests, transfer and ACLs
 
-Status: designed 2026-12-23. Steps 1 (address checks, transfer) and 2 (realms) are implemented; steps 3 and 4 are not. It builds on
+Status: designed 2026-12-23. Steps 1 (address checks, transfer), 2 (realms) and 3 (requests) are implemented; step 4 is not. It builds on
 `docs/design/jumpers.md` (overlay, mesh, `WGP-FWD`). Keep this file updated when the implementation diverges.
 
 ## Why
@@ -86,16 +86,21 @@ peer's own addresses as source, so matching on addresses is safe.
   `RealmsEnforcedAt` with their heartbeat, and the realm page warns about those where it is behind (also after a rollback).
 - **Networks behind main peers** (`ExtraAllowedIPs`) are closed to the other realms too. The `PostUp` DROPs did not do that.
 
-## Step 3: requests
-`PeerRequest`: id, user, realm, name, purpose, status (`pending`, `approved`, `rejected`), decided by and at, reason, peer.
+## Step 3: requests (implemented)
+`PeerRequest`: id, user, interface, realm, name, purpose, status (`pending`, `approved`, `rejected`), decided by and at,
+reason, peer. The interface is needed because `main` has no id.
 
-- The user picks one of their realms and must state a purpose. The admin sees pending requests as a badge in the menu,
-  can change the realm, and approves or rejects with a reason.
+- The user picks a realm in the profile and must state a purpose. All realms of the server interfaces are offered, by
+  name only, with the user's own preselected. The admin sees pending requests as a badge in the menu, can change the
+  realm, and approves or rejects with a reason. The user sees the decision in the profile.
 - **The peer is only created on approval**, with keys and address. A disabled peer waiting for approval would not work:
   with self-provisioning on, a user can enable their own peers.
-- Mail to the admins if mail is set up, and a webhook event.
-- Needs OIDC on the coordinator. The user identifiers it returns must match the imported ones, otherwise people log in
-  as new users without configs (transfer fixes single cases).
+- **Decided once:** the decision is saved only if the request is still pending, before the peer is created. Two admins
+  who approve at the same time cannot create two peers. If creating the peer fails, the request is pending again.
+- At most 10 pending requests per user. The form is hidden with self-provisioning on.
+- Mail to the admins if mail is set up, and a webhook event (`peer_request`) for the request and the decision.
+- Users come from OIDC on the coordinator (since 2026-12-31). Its user identifiers must match the imported ones,
+  otherwise people log in as new users without configs (transfer fixes single cases).
 
 ## Step 4: ACLs
 Ordered rules, first match wins: `ALLOW | DENY`, source and destination each a peer or a realm. Without a match the realm

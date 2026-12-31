@@ -40,6 +40,8 @@ const TopicPeerInterfaceUpdated = "peer:interface:updated"
 const TopicPeerIdentifierUpdated = "peer:identifier:updated"
 const TopicPeerStateChanged = "peer:state:changed"
 const TopicPeerStatsUpdated = "peer:stats:updated"
+const TopicPeerRequestCreated = "peer:request:created"
+const TopicPeerRequestUpdated = "peer:request:updated" // approved or rejected
 
 // endregion peer-events
 

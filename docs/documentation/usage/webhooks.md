@@ -53,7 +53,7 @@ A common shell structure for webhook payloads is as follows:
 ```json
 {
   "event": "create", // The event type, e.g. "create", "update", "delete", "connect", "disconnect"
-  "entity": "user",  // The entity type, e.g. "user", "peer", "peer_metric", "interface"
+  "entity": "user",  // The entity type, e.g. "user", "peer", "peer_metric", "interface", "peer_request"
   "identifier": "the-user-identifier", // Unique identifier of the entity, e.g. user ID or peer ID
   "payload": {
     // The payload of the event, e.g. a Peer model.
@@ -176,6 +176,26 @@ All payload models are encoded as JSON objects. Fields with empty values might b
 | PeerDefPostUp              | string     | Default peer post-up command           |
 | PeerDefPreDown             | string     | Default peer pre-down command          |
 | PeerDefPostDown            | string     | Default peer post-down command         |
+
+
+#### Peer Request Payload (entity: `peer_request`)
+
+Sent with the event `create` for a new request and `update` when an admin approved or rejected it.
+
+| JSON Field          | Type       | Description                                     |
+|---------------------|------------|-------------------------------------------------|
+| Id                  | string     | Unique identifier                               |
+| UserIdentifier      | string     | The user who requests a peer                    |
+| InterfaceIdentifier | string     | Interface of the requested peer                 |
+| RealmId             | string     | Realm of the peer, empty for the main realm     |
+| Name                | string     | Display name of the peer                        |
+| Purpose             | string     | What the user needs it for                      |
+| CreatedAt           | time.Time  | Time of the request                             |
+| Status              | string     | `pending`, `approved` or `rejected`             |
+| DecidedBy           | string     | The admin who decided (optional)                |
+| DecidedAt           | *time.Time | Time of the decision (optional)                 |
+| Reason              | string     | Why it was rejected (optional)                  |
+| PeerIdentifier      | string     | Identifier of the created peer (optional)       |
 
 
 #### Peer Metrics Payload (entity: `peer_metric`)

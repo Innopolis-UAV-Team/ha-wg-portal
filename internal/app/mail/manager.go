@@ -8,6 +8,7 @@ import (
 	"net/mail"
 	"net/url"
 
+	"github.com/h44z/wg-portal/internal/app"
 	"github.com/h44z/wg-portal/internal/config"
 	"github.com/h44z/wg-portal/internal/domain"
 )
@@ -31,6 +32,13 @@ type ConfigFileManager interface {
 type UserDatabaseRepo interface {
 	// GetUser returns the user with the given identifier.
 	GetUser(ctx context.Context, id domain.UserIdentifier) (*domain.User, error)
+	// GetAllUsers returns all users.
+	GetAllUsers(ctx context.Context) ([]domain.User, error)
+}
+
+type EventBus interface {
+	// Subscribe subscribes to a topic
+	Subscribe(topic string, fn any) error
 }
 
 type WireguardDatabaseRepo interface {
@@ -68,6 +76,7 @@ type Manager struct {
 // NewMailManager creates a new mail manager.
 func NewMailManager(
 	cfg *config.Config,
+	bus EventBus,
 	mailer Mailer,
 	configFiles ConfigFileManager,
 	users UserDatabaseRepo,
@@ -87,7 +96,37 @@ func NewMailManager(
 		wg:          wg,
 	}
 
+	if err := bus.Subscribe(app.TopicPeerRequestCreated, m.handleRequestCreatedEvent); err != nil {
+		return nil, fmt.Errorf("failed to subscribe to %s: %w", app.TopicPeerRequestCreated, err)
+	}
+
 	return m, nil
+}
+
+// handleRequestCreatedEvent tells the admins about a new peer request.
+func (m Manager) handleRequestCreatedEvent(r domain.PeerRequest) {
+	ctx := domain.SetUserInfo(context.Background(), domain.SystemAdminContextUserInfo())
+	users, err := m.users.GetAllUsers(ctx)
+	if err != nil {
+		slog.Error("peer request email: failed to load the admins", "request", r.Id, "error", err)
+		return
+	}
+	var to []string
+	for _, u := range users {
+		if u.IsAdmin && u.Email != "" && !u.IsDisabled() && !u.IsLocked() {
+			to = append(to, u.Email)
+		}
+	}
+	if len(to) == 0 {
+		slog.Debug("peer request email: no admin has an email address", "request", r.Id)
+		return
+	}
+
+	body := fmt.Sprintf("%s requests the VPN config %q.\n\nPurpose: %s\n\nApprove or reject it:\n%s%s/app/#/requests\n",
+		r.UserIdentifier, r.Name, r.Purpose, m.cfg.Web.ExternalUrl, m.cfg.Web.BasePath)
+	if err := m.mailer.Send(ctx, "VPN config request from "+string(r.UserIdentifier), body, to, nil); err != nil {
+		slog.Warn("peer request email: not sent, is a mail server configured?", "request", r.Id, "error", err)
+	}
 }
 
 // SendPeerEmail sends an email to the user linked to the given peers.

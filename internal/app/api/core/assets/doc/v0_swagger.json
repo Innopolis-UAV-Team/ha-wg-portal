@@ -1760,6 +1760,200 @@
                 }
             }
         },
+        "/requests/all": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Requests"
+                ],
+                "summary": "Get the peer requests of all users, the newest first (admins only).",
+                "operationId": "requests_handleAllGet",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/model.PeerRequest"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/requests/mine": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Requests"
+                ],
+                "summary": "Get the peer requests of the current user, the newest first.",
+                "operationId": "requests_handleMineGet",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/model.PeerRequest"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/requests/new": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Requests"
+                ],
+                "summary": "Request a peer for the current user. An admin has to approve it.",
+                "operationId": "requests_handleCreatePost",
+                "parameters": [
+                    {
+                        "description": "The request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.NewPeerRequestRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.PeerRequest"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/requests/realms": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Requests"
+                ],
+                "summary": "Get the realms a peer can be requested in, the main realm (empty Id) of each interface first.",
+                "operationId": "requests_handleRealmsGet",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/model.RequestRealm"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/requests/{id}/approve": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Requests"
+                ],
+                "summary": "Approve a pending peer request (admins only). This creates the peer in the given realm.",
+                "operationId": "requests_handleApprovePost",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "The request id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "The realm of the peer",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.ApprovePeerRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.PeerRequest"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/requests/{id}/reject": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Requests"
+                ],
+                "summary": "Reject a pending peer request with a reason (admins only).",
+                "operationId": "requests_handleRejectPost",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "The request id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "The reason, shown to the user",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.RejectPeerRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.PeerRequest"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/routing/clients": {
             "get": {
                 "produces": [
@@ -1946,7 +2140,7 @@
                 "tags": [
                     "Routing"
                 ],
-                "summary": "Create or update a bypass or blackhole list.",
+                "summary": "Create or update a bypass, blackhole or direct list.",
                 "operationId": "routing_handleListSave",
                 "parameters": [
                     {
@@ -1977,7 +2171,7 @@
                 "tags": [
                     "Routing"
                 ],
-                "summary": "Get a bypass or blackhole list with its content.",
+                "summary": "Get a bypass, blackhole or direct list with its content.",
                 "operationId": "routing_handleListGet",
                 "parameters": [
                     {
@@ -2004,7 +2198,7 @@
                 "tags": [
                     "Routing"
                 ],
-                "summary": "Create or update a bypass or blackhole list.",
+                "summary": "Create or update a bypass, blackhole or direct list.",
                 "operationId": "routing_handleListSave",
                 "parameters": [
                     {
@@ -2036,7 +2230,7 @@
                 "tags": [
                     "Routing"
                 ],
-                "summary": "Delete a bypass or blackhole list.",
+                "summary": "Delete a bypass, blackhole or direct list.",
                 "operationId": "routing_handleListDelete",
                 "parameters": [
                     {
@@ -2743,6 +2937,17 @@
                 }
             }
         },
+        "model.ApprovePeerRequest": {
+            "type": "object",
+            "properties": {
+                "InterfaceIdentifier": {
+                    "type": "string"
+                },
+                "RealmId": {
+                    "type": "string"
+                }
+            }
+        },
         "model.AuditEntry": {
             "type": "object",
             "properties": {
@@ -3275,6 +3480,23 @@
                 }
             }
         },
+        "model.NewPeerRequestRequest": {
+            "type": "object",
+            "properties": {
+                "InterfaceIdentifier": {
+                    "type": "string"
+                },
+                "Name": {
+                    "type": "string"
+                },
+                "Purpose": {
+                    "type": "string"
+                },
+                "RealmId": {
+                    "type": "string"
+                }
+            }
+        },
         "model.Peer": {
             "type": "object",
             "properties": {
@@ -3483,6 +3705,55 @@
                 }
             }
         },
+        "model.PeerRequest": {
+            "type": "object",
+            "properties": {
+                "CreatedAt": {
+                    "type": "string"
+                },
+                "DecidedAt": {
+                    "type": "string"
+                },
+                "DecidedBy": {
+                    "type": "string"
+                },
+                "Id": {
+                    "type": "string"
+                },
+                "InterfaceIdentifier": {
+                    "type": "string"
+                },
+                "Name": {
+                    "type": "string"
+                },
+                "PeerIdentifier": {
+                    "description": "the created peer",
+                    "type": "string"
+                },
+                "Purpose": {
+                    "type": "string"
+                },
+                "RealmId": {
+                    "description": "empty: the main realm of the interface",
+                    "type": "string"
+                },
+                "Reason": {
+                    "description": "why it was rejected",
+                    "type": "string"
+                },
+                "Status": {
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "approved",
+                        "rejected"
+                    ]
+                },
+                "UserIdentifier": {
+                    "type": "string"
+                }
+            }
+        },
         "model.PeerStatData": {
             "type": "object",
             "properties": {
@@ -3586,6 +3857,33 @@
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "model.RejectPeerRequest": {
+            "type": "object",
+            "properties": {
+                "Reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.RequestRealm": {
+            "type": "object",
+            "properties": {
+                "Id": {
+                    "description": "empty: the main realm of the interface",
+                    "type": "string"
+                },
+                "InterfaceIdentifier": {
+                    "type": "string"
+                },
+                "Name": {
+                    "type": "string"
+                },
+                "Own": {
+                    "description": "the current user is assigned to it",
+                    "type": "boolean"
                 }
             }
         },

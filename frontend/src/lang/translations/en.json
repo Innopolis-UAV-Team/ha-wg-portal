@@ -206,6 +206,22 @@
     "admin": "User has administrator privileges",
     "no-admin": "User has no administrator privileges"
   },
+  "requests": {
+    "headline": "My Requests",
+    "none": "You have not requested any configs yet.",
+    "button-new": "Request a config",
+    "name": "Name",
+    "name-placeholder": "for example: work laptop",
+    "realm": "Realm",
+    "purpose": "Purpose",
+    "created": "Requested",
+    "status": "Status",
+    "hint": "What do you need the config for? An administrator reads this and decides.",
+    "send": "Send request",
+    "pending": "Waiting",
+    "approved": "Approved",
+    "rejected": "Rejected"
+  },
   "profile": {
     "headline": "My VPN Peers",
     "table-heading": {

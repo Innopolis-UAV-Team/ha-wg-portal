@@ -92,6 +92,8 @@ reaches the internet, the server itself and the tunnel addresses of the exits.
   default peer networks. To put existing peers into a realm, create it with their subnet: their configs stay valid.
 - New peers of a user get an address of the realm the user is assigned to. If you change the address of an existing
   peer, its device must download the config again.
+- Users who may not create peers themselves (`core.self_provisioning_allowed` is off) request them in their profile, with
+  a realm and a purpose. Admins decide on the *Requests* page and can change the realm. The peer is created on approval.
 - A full realm gets the next free subnet. Clients with a split tunnel only reach it after they download their config again.
 - Connections that are open when you create a realm stay open.
 - Realms are IPv4 only, and refused on interfaces with IPv6 addresses.

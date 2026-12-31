@@ -191,3 +191,41 @@ func (r *SqlRepo) RenameClientStatePeer(ctx context.Context, oldId, newId domain
 }
 
 // endregion routing
+
+// GetPeerRequests returns the requests of a user (empty: of all users), the newest first.
+func (r *SqlRepo) GetPeerRequests(ctx context.Context, user domain.UserIdentifier) ([]domain.PeerRequest, error) {
+	var requests []domain.PeerRequest
+	q := r.db.WithContext(ctx).Order("created_at desc, id")
+	if user != "" {
+		q = q.Where("user_identifier = ?", user)
+	}
+	err := q.Find(&requests).Error
+	return requests, err
+}
+
+func (r *SqlRepo) GetPeerRequest(ctx context.Context, id string) (*domain.PeerRequest, error) {
+	var request domain.PeerRequest
+	err := r.db.WithContext(ctx).Where("id = ?", id).First(&request).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &request, nil
+}
+
+func (r *SqlRepo) CreatePeerRequest(ctx context.Context, request *domain.PeerRequest) error {
+	return r.db.WithContext(ctx).Create(request).Error
+}
+
+// UpdatePeerRequest saves the request if its status in the database is still from, else it returns ErrNotFound.
+func (r *SqlRepo) UpdatePeerRequest(ctx context.Context, request *domain.PeerRequest,
+	from domain.PeerRequestStatus) error {
+	res := r.db.WithContext(ctx).Model(&domain.PeerRequest{}).Select("*").
+		Where("id = ? AND status = ?", request.Id, from).Updates(request)
+	if res.Error == nil && res.RowsAffected == 0 {
+		return domain.ErrNotFound
+	}
+	return res.Error
+}
