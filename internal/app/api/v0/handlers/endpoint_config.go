@@ -149,6 +149,7 @@ func (e ConfigEndpoint) handleSettingsGet() http.HandlerFunc {
 				LoginFormVisible:          !e.cfg.Auth.HideLoginForm || !hasSocialLogin,
 				CreateDefaultPeer:         e.cfg.DefaultPeerCreationEnabled(),
 				HaEnabled:                 e.cfg.Ha.IsOrchestrator(),
+				TrashRetentionSeconds:     int(e.cfg.Advanced.TrashRetention.Seconds()),
 			})
 		}
 	}

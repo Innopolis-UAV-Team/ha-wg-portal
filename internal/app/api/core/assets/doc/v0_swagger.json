@@ -973,7 +973,7 @@
                 "tags": [
                     "Peer"
                 ],
-                "summary": "Bulk delete selected peers.",
+                "summary": "Move selected peers to the trash.",
                 "operationId": "peers_handleBulkDelete",
                 "parameters": [
                     {
@@ -1058,6 +1058,86 @@
                 "parameters": [
                     {
                         "description": "A list of peer identifiers to enable",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.BulkPeerRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No content if action was successful"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/peer/bulk-purge": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Peer"
+                ],
+                "summary": "Delete selected peers for good, without the trash.",
+                "operationId": "peers_handleBulkPurge",
+                "parameters": [
+                    {
+                        "description": "A list of peer identifiers to delete",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.BulkPeerRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No content if deletion was successful"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/peer/bulk-restore": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Peer"
+                ],
+                "summary": "Restore selected peers from the trash.",
+                "operationId": "peers_handleBulkRestore",
+                "parameters": [
+                    {
+                        "description": "A list of peer identifiers to restore",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -1602,7 +1682,7 @@
                 "tags": [
                     "Peer"
                 ],
-                "summary": "Delete the peer record.",
+                "summary": "Move the peer to the trash.",
                 "operationId": "peers_handleDelete",
                 "parameters": [
                     {
@@ -3681,6 +3761,10 @@
                         }
                     ]
                 },
+                "TrashedAt": {
+                    "description": "when the peer went to the trash, null if it is not there",
+                    "type": "string"
+                },
                 "UserDisplayName": {
                     "description": "the owner display name",
                     "type": "string"
@@ -4120,6 +4204,10 @@
                 },
                 "SelfProvisioning": {
                     "type": "boolean"
+                },
+                "TrashRetentionSeconds": {
+                    "description": "0: peers are deleted at once",
+                    "type": "integer"
                 },
                 "WebAuthnEnabled": {
                     "type": "boolean"

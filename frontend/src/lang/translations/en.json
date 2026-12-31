@@ -131,8 +131,19 @@
       "user": "User",
       "ip": "IP's",
       "endpoint": "Endpoint",
-      "status": "Status"
+      "status": "Status",
+      "last-used": "Last Used",
+      "purge-date": "Deleted On"
     },
+    "trash": {
+      "abstract": "Peers in the trash still work: a device that uses one restores it. The others are permanently deleted on the date shown.",
+      "button-toggle": "Show or hide the trash",
+      "button-bulk-restore": "Restore selected peers",
+      "button-bulk-purge": "Permanently delete selected peers",
+      "confirm-bulk-purge": "Are you sure you want to permanently delete {count} peers? Their devices can no longer connect.",
+      "confirm-hint": "Deleted peers go to the trash and still work there: a device that uses one restores it. To cut a device off, permanently delete the peer in the trash."
+    },
+    "no-record": "No record",
     "interface": {
       "headline": "Interface status for",
       "backend": "Backend",

@@ -51,6 +51,7 @@ type Peer struct {
 	Disabled             *time.Time          `gorm:"column:disabled"`                   // if this field is set, the peer is disabled
 	DisabledReason       string              // the reason why the peer has been disabled
 	ExpiresAt            *time.Time          `gorm:"column:expires_at"`         // expiry dates for peers
+	TrashedAt            *time.Time          `gorm:"column:trashed_at"`         // set while the peer is in the trash, it still works there
 	Notes                string              `form:"notes" binding:"omitempty"` // a note field for peers
 	AutomaticallyCreated bool                `gorm:"column:auto_created"`       // specifies if the peer was automatically created
 
@@ -87,6 +88,10 @@ func (p *Peer) ValidateKeys() error {
 
 func (p *Peer) IsDisabled() bool {
 	return p.Disabled != nil
+}
+
+func (p *Peer) IsTrashed() bool {
+	return p.TrashedAt != nil
 }
 
 func (p *Peer) IsExpired() bool {

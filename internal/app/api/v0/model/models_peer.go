@@ -78,7 +78,8 @@ type Peer struct {
 
 	// Calculated values
 
-	Filename string `json:"Filename"` // the filename of the config file, for example: wg_peer_x.conf
+	Filename  string     `json:"Filename"`  // the filename of the config file, for example: wg_peer_x.conf
+	TrashedAt *time.Time `json:"TrashedAt"` // when the peer went to the trash, null if it is not there
 }
 
 func NewPeer(src *domain.Peer) *Peer {
@@ -113,6 +114,7 @@ func NewPeer(src *domain.Peer) *Peer {
 		PreDown:             ConfigOptionFromDomain(src.Interface.PreDown),
 		PostDown:            ConfigOptionFromDomain(src.Interface.PostDown),
 		Filename:            src.GetConfigFileName(),
+		TrashedAt:           src.TrashedAt,
 	}
 
 	if src.User != nil {

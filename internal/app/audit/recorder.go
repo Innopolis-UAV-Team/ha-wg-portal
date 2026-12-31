@@ -173,6 +173,12 @@ func (r *Recorder) peerEventToAuditEntry(event domain.AuditEventWrapper[PeerEven
 	case "transfer":
 		e.Message = fmt.Sprintf("%s (%s) transferred from user %q to %q", event.Event.Peer.Identifier,
 			event.Event.Peer.DisplayName, event.Event.PreviousOwner, event.Event.Peer.UserIdentifier)
+	case "trash":
+		e.Message = fmt.Sprintf("%s (%s) moved to the trash", event.Event.Peer.Identifier,
+			event.Event.Peer.DisplayName)
+	case "restore":
+		e.Message = fmt.Sprintf("%s (%s) restored from the trash", event.Event.Peer.Identifier,
+			event.Event.Peer.DisplayName)
 	default:
 		e.Message = fmt.Sprintf("%s: unknown action", event.Event.Peer.Identifier)
 	}

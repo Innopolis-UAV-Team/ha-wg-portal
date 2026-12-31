@@ -23,6 +23,7 @@ export const peerStore = defineStore('peers', {
     fetching: false,
     sortKey: 'IsConnected', // Default sort key
     sortOrder: -1, // 1 for ascending, -1 for descending
+    showTrash: false, // list the peers in the trash instead of the others
     trafficStats: {},
   }),
   getters: {
@@ -35,11 +36,9 @@ export const peerStore = defineStore('peers', {
     FilteredCount: (state) => state.Filtered.length,
     All: (state) => state.peers,
     Filtered: (state) => {
-      if (!state.filter) {
-        return state.peers
-      }
       return state.peers.filter((p) => {
-        return p.DisplayName.includes(state.filter) || p.Identifier.includes(state.filter)
+        return !!p.TrashedAt === state.showTrash &&
+          (p.DisplayName.includes(state.filter) || p.Identifier.includes(state.filter))
       })
     },
     Sorted: (state) => {
@@ -53,6 +52,10 @@ export const peerStore = defineStore('peers', {
         if (state.sortKey === 'IsConnected') {
           aValue = state.statsEnabled && state.stats[a.Identifier]?.IsConnected ? 1 : 0;
           bValue = state.statsEnabled && state.stats[b.Identifier]?.IsConnected ? 1 : 0;
+        }
+        if (state.sortKey === 'LastHandshake') { // no record: oldest
+          aValue = Date.parse(state.stats[a.Identifier]?.LastHandshake) || 0;
+          bValue = Date.parse(state.stats[b.Identifier]?.LastHandshake) || 0;
         }
         if (state.sortKey === 'Traffic') {
           aValue = state.statsEnabled ? (state.stats[a.Identifier].BytesReceived + state.stats[a.Identifier].BytesTransmitted) : 0;
@@ -86,6 +89,11 @@ export const peerStore = defineStore('peers', {
   actions: {
     afterPageSizeChange() {
       // reset pageOffset to avoid problems with new page sizes
+      this.pageOffset = 0
+    },
+    toggleTrash() {
+      this.showTrash = !this.showTrash
+      this.peers.forEach(p => p.IsSelected = false) // bulk actions must not hit peers that are not listed
       this.pageOffset = 0
     },
     gotoPage(page) {
@@ -216,8 +224,8 @@ export const peerStore = defineStore('peers', {
       this.fetching = true
       return apiWrapper.delete(`${baseUrl}/${base64_url_encode(id)}`)
         .then(() => {
-          this.peers = this.peers.filter(p => p.Identifier !== id)
           this.fetching = false
+          return this.LoadPeers()
         })
         .catch(error => {
           this.fetching = false
@@ -228,9 +236,9 @@ export const peerStore = defineStore('peers', {
     async BulkDelete(ids) {
       this.fetching = true
       return apiWrapper.post(`${baseUrl}/bulk-delete`, { Identifiers: ids })
-        .then(() => {
-          this.peers = this.peers.filter(p => !ids.includes(p.Identifier))
+        .then(async () => {
           this.fetching = false
+          await this.LoadPeers()
           notify({
             title: "Peers deleted",
             text: "Selected peers have been deleted!",
@@ -243,6 +251,52 @@ export const peerStore = defineStore('peers', {
           notify({
             title: "Backend Connection Failure",
             text: "Failed to delete selected peers!",
+            type: 'error',
+          })
+          throw new Error(error)
+        })
+    },
+    async BulkRestore(ids) {
+      this.fetching = true
+      return apiWrapper.post(`${baseUrl}/bulk-restore`, { Identifiers: ids })
+        .then(async () => {
+          this.fetching = false
+          await this.LoadPeers()
+          notify({
+            title: "Peers restored",
+            text: "Selected peers have been restored!",
+            type: 'success',
+          })
+        })
+        .catch(error => {
+          this.fetching = false
+          console.log("Failed to restore peers: ", error)
+          notify({
+            title: "Backend Connection Failure",
+            text: "Failed to restore selected peers!",
+            type: 'error',
+          })
+          throw new Error(error)
+        })
+    },
+    async BulkPurge(ids) {
+      this.fetching = true
+      return apiWrapper.post(`${baseUrl}/bulk-purge`, { Identifiers: ids })
+        .then(async () => {
+          this.fetching = false
+          await this.LoadPeers()
+          notify({
+            title: "Peers deleted",
+            text: "Selected peers have been permanently deleted!",
+            type: 'success',
+          })
+        })
+        .catch(error => {
+          this.fetching = false
+          console.log("Failed to permanently delete peers: ", error)
+          notify({
+            title: "Backend Connection Failure",
+            text: "Failed to permanently delete selected peers!",
             type: 'error',
           })
           throw new Error(error)

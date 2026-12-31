@@ -362,6 +362,34 @@ func (m Manager) runExpiredPeersCheck(ctx context.Context) {
 			}
 
 			m.checkExpiredPeers(ctx, peers)
+			m.checkTrashedPeers(ctx, peers)
+		}
+	}
+}
+
+// checkTrashedPeers restores the peers that were used since they went to the trash and deletes the ones that were
+// there longer than the retention time.
+func (m Manager) checkTrashedPeers(ctx context.Context, peers []domain.Peer) {
+	for _, peer := range peers {
+		if !peer.IsTrashed() {
+			continue
+		}
+
+		stats, err := m.db.GetPeersStats(ctx, peer.Identifier)
+		if err != nil { // the peer may be in use, do not delete it
+			slog.Error("failed to fetch status of trashed peer", "peer", peer.Identifier, "error", err)
+			continue
+		}
+
+		if len(stats) > 0 && stats[0].LastHandshake != nil && stats[0].LastHandshake.After(*peer.TrashedAt) {
+			slog.Info("trashed peer was used, restoring", "peer", peer.Identifier)
+			err = m.RestorePeer(ctx, peer.Identifier)
+		} else if time.Since(*peer.TrashedAt) > m.cfg.Advanced.TrashRetention {
+			slog.Info("deleting peer from the trash", "peer", peer.Identifier, "trashedAt", peer.TrashedAt)
+			err = m.DeletePeer(ctx, peer.Identifier)
+		}
+		if err != nil {
+			slog.Error("failed to process trashed peer", "peer", peer.Identifier, "error", err)
 		}
 	}
 }

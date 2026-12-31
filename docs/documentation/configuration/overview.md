@@ -41,6 +41,7 @@ advanced:
   use_ip_v6: true
   config_storage_path: ""
   expiry_check_interval: 15m
+  trash_retention: 720h
   rule_prio_offset: 20000
   route_table_offset: 20000
   api_admin_only: true
@@ -397,6 +398,12 @@ Additional or more specialized configuration options for logging and interface c
 - **Default:** `15m`
 - **Environment Variable:** `WG_PORTAL_ADVANCED_EXPIRY_CHECK_INTERVAL`
 - **Description:** Interval after which existing peers are checked if they are expired. Format uses `s`, `m`, `h`, `d` for seconds, minutes, hours, days, see [time.ParseDuration](https://golang.org/pkg/time/#ParseDuration).
+
+### `trash_retention`
+- **Default:** `720h` (30 days)
+- **Environment Variable:** `WG_PORTAL_ADVANCED_TRASH_RETENTION`
+- **Description:** How long a peer that was deleted in the web interface stays in the trash before it is deleted for good. `0` disables the trash: peers are deleted at once. Format uses `s`, `m`, `h`, see [time.ParseDuration](https://golang.org/pkg/time/#ParseDuration).
+  A peer in the trash still works. If a device uses it (a new WireGuard handshake), it is restored at the next check, see [`expiry_check_interval`](#expiry_check_interval). This needs [`collect_peer_data`](#collect_peer_data). To cut a device off, delete the peer permanently in the trash or disable it. The REST API (`/api/v1`) always deletes peers at once.
 
 ### `rule_prio_offset`
 - **Default:** `20000`

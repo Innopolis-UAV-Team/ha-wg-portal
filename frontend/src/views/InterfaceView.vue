@@ -121,7 +121,8 @@ async function saveConfig() {
 }
 
 async function bulkDelete() {
-  if (confirm(t('interfaces.confirm-bulk-delete', {count: selectedPeers.value.length}))) {
+  const hint = settings.Setting('TrashRetentionSeconds') ? '\n\n' + t('interfaces.trash.confirm-hint') : ''
+  if (confirm(t('interfaces.confirm-bulk-delete', {count: selectedPeers.value.length}) + hint)) {
     try {
       await peers.BulkDelete(selectedPeers.value)
       selectAll.value = false // reset selection
@@ -151,6 +152,40 @@ async function bulkDisable() {
       // notification is handled in store
     }
   }
+}
+
+async function bulkRestore() {
+  try {
+    await peers.BulkRestore(selectedPeers.value)
+    selectAll.value = false // reset selection
+  } catch (e) {
+    // notification is handled in store
+  }
+}
+
+async function bulkPurge() {
+  if (confirm(t('interfaces.trash.confirm-bulk-purge', {count: selectedPeers.value.length}))) {
+    try {
+      await peers.BulkPurge(selectedPeers.value)
+      selectAll.value = false // reset selection
+    } catch (e) {
+      // notification is handled in store
+    }
+  }
+}
+
+function toggleTrash() {
+  peers.toggleTrash()
+  selectAll.value = false
+}
+
+function purgeDate(peer) {
+  return new Date(Date.parse(peer.TrashedAt) + settings.Setting('TrashRetentionSeconds') * 1000).toLocaleString()
+}
+
+function lastUsed(peer) {
+  const handshake = peers.Statistics(peer.Identifier).LastHandshake
+  return handshake ? new Date(handshake).toLocaleString() : t('interfaces.no-record')
 }
 
 function toggleSelectAll() {
@@ -404,6 +439,7 @@ onMounted(async () => {
         <div class="input-group mb-3">
           <input v-model="peers.filter" class="form-control" :placeholder="$t('general.search.placeholder')" type="text" @keyup="peers.afterPageSizeChange">
           <button class="btn btn-primary" :title="$t('general.search.button')"><i class="fa-solid fa-search"></i></button>
+          <button class="btn btn-outline-primary" :class="{active: peers.showTrash}" :aria-pressed="peers.showTrash" :title="$t('interfaces.trash.button-toggle')" @click.prevent="toggleTrash"><i class="fa fa-trash-can"></i></button>
         </div>
       </div>
     </div>
@@ -412,7 +448,13 @@ onMounted(async () => {
       <a class="btn btn-primary ms-2" href="#" :title="$t('interfaces.button-add-peer')" @click.prevent="editPeerId='#NEW#'"><i class="fa fa-plus me-1"></i><i class="fa fa-user"></i></a>
     </div>
   </div>
-  <div class="row" v-if="selectedPeers.length > 0">
+  <div class="row" v-if="selectedPeers.length > 0 && peers.showTrash">
+    <div class="col-12 text-lg-end">
+      <a class="btn btn-outline-primary btn-sm ms-2" href="#" :title="$t('interfaces.trash.button-bulk-restore')" @click.prevent="bulkRestore"><i class="fa fa-trash-can-arrow-up"></i></a>
+      <a class="btn btn-outline-danger btn-sm ms-2" href="#" :title="$t('interfaces.trash.button-bulk-purge')" @click.prevent="bulkPurge"><i class="fa fa-trash-can"></i></a>
+    </div>
+  </div>
+  <div class="row" v-if="selectedPeers.length > 0 && !peers.showTrash">
     <div class="col-12 text-lg-end">
       <a class="btn btn-outline-primary btn-sm ms-2" href="#" :title="$t('interfaces.button-bulk-enable')" @click.prevent="bulkEnable"><i class="fa-regular fa-circle-check"></i></a>
       <a class="btn btn-outline-primary btn-sm ms-2" href="#" :title="$t('interfaces.button-bulk-disable')" @click.prevent="bulkDisable"><i class="fa fa-ban"></i></a>
@@ -421,6 +463,7 @@ onMounted(async () => {
     </div>
   </div>
   <div v-if="interfaces.Count!==0" class="mt-2 table-responsive">
+    <p v-if="peers.showTrash" class="text-muted">{{ $t('interfaces.trash.abstract') }}</p>
     <div v-if="peers.Count===0">
     <h4>{{ $t('interfaces.no-peer.headline') }}</h4>
     <p>{{ $t('interfaces.no-peer.abstract') }}</p>
@@ -454,6 +497,11 @@ onMounted(async () => {
         <th v-if="peers.hasStatistics" scope="col" @click="sortBy('Traffic')">RX/TX
           <i v-if="sortKey === 'Traffic'" :class="sortOrder === 1 ? 'asc' : 'desc'"></i>
         </th>
+        <th v-if="peers.hasStatistics" scope="col" @click="sortBy('LastHandshake')">
+          {{ $t("interfaces.table-heading.last-used") }}
+          <i v-if="sortKey === 'LastHandshake'" :class="sortOrder === 1 ? 'asc' : 'desc'"></i>
+        </th>
+        <th v-if="peers.showTrash" scope="col">{{ $t("interfaces.table-heading.purge-date") }}</th>
         <th scope="col"></th><!-- Actions -->
       </tr>
       </thead>
@@ -492,13 +540,15 @@ onMounted(async () => {
               </span>
             </div>
           </td>
+          <td v-if="peers.hasStatistics">{{ lastUsed(peer) }}</td>
+          <td v-if="peers.showTrash">{{ purgeDate(peer) }}</td>
           <td class="text-center">
             <a href="#" :title="$t('interfaces.button-show-peer')" @click.prevent="viewedPeerId=peer.Identifier"><i class="fas fa-eye me-2"></i></a>
             
             <span v-if="peer.IsDynamic" :title="$t('interfaces.peer-dynamic-no-edit')" class="text-muted" style="cursor: not-allowed;">
               <i class="fas fa-cog"></i>
             </span>
-            <a v-else href="#" :title="$t('interfaces.button-edit-peer')" @click.prevent="editPeerId=peer.Identifier">
+            <a v-else-if="!peers.showTrash" href="#" :title="$t('interfaces.button-edit-peer')" @click.prevent="editPeerId=peer.Identifier">
               <i class="fas fa-cog"></i>
             </a>
           </td>

@@ -23,6 +23,7 @@ export const profileStore = defineStore('profile', {
     fetching: false,
     sortKey: 'IsConnected', // Default sort key
     sortOrder: -1, // 1 for ascending, -1 for descending
+    showTrash: false, // list the peers in the trash instead of the others
   }),
   getters: {
     FindPeers: (state) => {
@@ -32,11 +33,9 @@ export const profileStore = defineStore('profile', {
     FilteredPeerCount: (state) => state.FilteredPeers.length,
     Peers: (state) => state.peers,
     FilteredPeers: (state) => {
-      if (!state.filter) {
-        return state.peers
-      }
       return state.peers.filter((p) => {
-        return p.DisplayName.includes(state.filter) || p.Identifier.includes(state.filter)
+        return !!p.TrashedAt === state.showTrash &&
+          (p.DisplayName.includes(state.filter) || p.Identifier.includes(state.filter))
       })
     },
     Sorted: (state) => {
@@ -50,6 +49,10 @@ export const profileStore = defineStore('profile', {
         if (state.sortKey === 'IsConnected') {
           aValue = state.statsEnabled && state.stats[a.Identifier]?.IsConnected ? 1 : 0;
           bValue = state.statsEnabled && state.stats[b.Identifier]?.IsConnected ? 1 : 0;
+        }
+        if (state.sortKey === 'LastHandshake') { // no record: oldest
+          aValue = Date.parse(state.stats[a.Identifier]?.LastHandshake) || 0;
+          bValue = Date.parse(state.stats[b.Identifier]?.LastHandshake) || 0;
         }
         if (state.sortKey === 'Traffic') {
           aValue = state.statsEnabled ? (state.stats[a.Identifier].BytesReceived + state.stats[a.Identifier].BytesTransmitted) : 0;
@@ -78,6 +81,11 @@ export const profileStore = defineStore('profile', {
   actions: {
     afterPageSizeChange() {
       // reset pageOffset to avoid problems with new page sizes
+      this.pageOffset = 0
+    },
+    toggleTrash() {
+      this.showTrash = !this.showTrash
+      this.peers.forEach(p => p.IsSelected = false) // bulk actions must not hit peers that are not listed
       this.pageOffset = 0
     },
     gotoPage(page) {
@@ -210,17 +218,16 @@ export const profileStore = defineStore('profile', {
           })
     },
     async BulkDelete(ids) {
-      this.fetching = true
-      const peers = peerStore()
-      return peers.BulkDelete(ids)
-        .then(() => {
-          this.peers = this.peers.filter(p => !ids.includes(p.Identifier))
-          this.fetching = false
-        })
-        .catch(error => {
-          this.fetching = false
-          throw new Error(error)
-        })
+      await peerStore().BulkDelete(ids)
+      await this.LoadPeers()
+    },
+    async BulkRestore(ids) {
+      await peerStore().BulkRestore(ids)
+      await this.LoadPeers()
+    },
+    async BulkPurge(ids) {
+      await peerStore().BulkPurge(ids)
+      await this.LoadPeers()
     },
   }
 })

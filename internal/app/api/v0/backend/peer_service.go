@@ -19,6 +19,8 @@ type PeerServicePeerManager interface {
 	PrepareRealmPeer(ctx context.Context, id domain.InterfaceIdentifier, realmId string) (*domain.Peer, error)
 	CreatePeer(ctx context.Context, peer *domain.Peer) (*domain.Peer, error)
 	UpdatePeer(ctx context.Context, peer *domain.Peer) (*domain.Peer, error)
+	TrashPeer(ctx context.Context, id domain.PeerIdentifier) error
+	RestorePeer(ctx context.Context, id domain.PeerIdentifier) error
 	DeletePeer(ctx context.Context, id domain.PeerIdentifier) error
 	TransferPeers(ctx context.Context, userId domain.UserIdentifier, ids ...domain.PeerIdentifier) error
 	CreateMultiplePeers(
@@ -100,7 +102,7 @@ func (p PeerService) UpdatePeer(ctx context.Context, peer *domain.Peer) (*domain
 }
 
 func (p PeerService) DeletePeer(ctx context.Context, id domain.PeerIdentifier) error {
-	return p.peers.DeletePeer(ctx, id)
+	return p.peers.TrashPeer(ctx, id)
 }
 
 func (p PeerService) GetPeerConfig(ctx context.Context, id domain.PeerIdentifier, style string) (io.Reader, error) {
@@ -132,6 +134,26 @@ func (p PeerService) GetPeerStats(
 }
 
 func (p PeerService) BulkDelete(ctx context.Context, ids []domain.PeerIdentifier) error {
+	for _, id := range ids {
+		if err := p.peers.TrashPeer(ctx, id); err != nil {
+			return fmt.Errorf("failed to delete peer %s: %w", id, err)
+		}
+	}
+
+	return nil
+}
+
+func (p PeerService) BulkRestore(ctx context.Context, ids []domain.PeerIdentifier) error {
+	for _, id := range ids {
+		if err := p.peers.RestorePeer(ctx, id); err != nil {
+			return fmt.Errorf("failed to restore peer %s: %w", id, err)
+		}
+	}
+
+	return nil
+}
+
+func (p PeerService) BulkPurge(ctx context.Context, ids []domain.PeerIdentifier) error {
 	for _, id := range ids {
 		if err := p.peers.DeletePeer(ctx, id); err != nil {
 			return fmt.Errorf("failed to delete peer %s: %w", id, err)

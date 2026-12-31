@@ -32,7 +32,7 @@ const title = computed(() => {
 })
 
 const userPeers = computed(() => {
-  return users.Peers
+  return users.Peers.filter(p => !p.TrashedAt)
 })
 
 // functions

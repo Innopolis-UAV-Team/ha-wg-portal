@@ -34,7 +34,7 @@ type PeerService interface {
 	) ([]domain.Peer, error)
 	// UpdatePeer updates the peer with the given id.
 	UpdatePeer(ctx context.Context, peer *domain.Peer) (*domain.Peer, error)
-	// DeletePeer deletes the peer with the given id.
+	// DeletePeer moves the peer with the given id to the trash.
 	DeletePeer(ctx context.Context, id domain.PeerIdentifier) error
 	// GetPeerConfig returns the peer configuration for the given id.
 	GetPeerConfig(ctx context.Context, id domain.PeerIdentifier, style string) (io.Reader, error)
@@ -44,8 +44,12 @@ type PeerService interface {
 	SendPeerEmail(ctx context.Context, linkOnly bool, style string, peers ...domain.PeerIdentifier) error
 	// GetPeerStats returns the peer stats for the given interface, as seen by the given HA node if set.
 	GetPeerStats(ctx context.Context, id domain.InterfaceIdentifier, nodeId string) ([]domain.PeerStatus, error)
-	// BulkDelete deletes multiple peers.
+	// BulkDelete moves multiple peers to the trash.
 	BulkDelete(context.Context, []domain.PeerIdentifier) error
+	// BulkRestore takes multiple peers out of the trash.
+	BulkRestore(context.Context, []domain.PeerIdentifier) error
+	// BulkPurge deletes multiple peers for good.
+	BulkPurge(context.Context, []domain.PeerIdentifier) error
 	// BulkUpdate modifies multiple peers.
 	BulkUpdate(context.Context, []domain.PeerIdentifier, func(*domain.Peer)) error
 	// BulkTransfer makes the given user the owner of multiple peers.
@@ -95,6 +99,8 @@ func (e PeerEndpoint) RegisterRoutes(g *routegroup.Bundle) {
 	apiGroup.HandleFunc("PUT /{id}", e.handleUpdatePut())
 	apiGroup.HandleFunc("DELETE /{id}", e.handleDelete())
 	apiGroup.HandleFunc("POST /bulk-delete", e.handleBulkDelete())
+	apiGroup.HandleFunc("POST /bulk-restore", e.handleBulkRestore())
+	apiGroup.HandleFunc("POST /bulk-purge", e.handleBulkPurge())
 	apiGroup.HandleFunc("POST /bulk-enable", e.handleBulkEnable())
 	apiGroup.HandleFunc("POST /bulk-disable", e.handleBulkDisable())
 	apiGroup.With(e.authenticator.LoggedIn(ScopeAdmin)).HandleFunc("POST /bulk-transfer", e.handleBulkTransfer())
@@ -344,7 +350,7 @@ func (e PeerEndpoint) handleUpdatePut() http.HandlerFunc {
 //
 // @ID peers_handleDelete
 // @Tags Peer
-// @Summary Delete the peer record.
+// @Summary Move the peer to the trash.
 // @Produce json
 // @Param id path string true "The peer identifier"
 // @Success 204 "No content if deletion was successful"
@@ -551,7 +557,7 @@ func (e PeerEndpoint) getConfigStyle(r *http.Request) string {
 //
 // @ID peers_handleBulkDelete
 // @Tags Peer
-// @Summary Bulk delete selected peers.
+// @Summary Move selected peers to the trash.
 // @Produce json
 // @Param request body model.BulkPeerRequest true "A list of peer identifiers to delete"
 // @Success 204 "No content if deletion was successful"
@@ -572,6 +578,76 @@ func (e PeerEndpoint) handleBulkDelete() http.HandlerFunc {
 		}
 
 		err := e.peerService.BulkDelete(r.Context(), ids)
+		if err != nil {
+			respond.JSON(w, http.StatusInternalServerError,
+				model.Error{Code: http.StatusInternalServerError, Message: err.Error()})
+			return
+		}
+
+		respond.Status(w, http.StatusNoContent)
+	}
+}
+
+// handleBulkRestore returns a gorm Handler function.
+//
+// @ID peers_handleBulkRestore
+// @Tags Peer
+// @Summary Restore selected peers from the trash.
+// @Produce json
+// @Param request body model.BulkPeerRequest true "A list of peer identifiers to restore"
+// @Success 204 "No content if action was successful"
+// @Failure 400 {object} model.Error
+// @Failure 500 {object} model.Error
+// @Router /peer/bulk-restore [post]
+func (e PeerEndpoint) handleBulkRestore() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req model.BulkPeerRequest
+		if err := request.BodyJson(r, &req); err != nil {
+			respond.JSON(w, http.StatusBadRequest, model.Error{Code: http.StatusBadRequest, Message: err.Error()})
+			return
+		}
+
+		ids := make([]domain.PeerIdentifier, len(req.Identifiers))
+		for i, id := range req.Identifiers {
+			ids[i] = domain.PeerIdentifier(id)
+		}
+
+		err := e.peerService.BulkRestore(r.Context(), ids)
+		if err != nil {
+			respond.JSON(w, http.StatusInternalServerError,
+				model.Error{Code: http.StatusInternalServerError, Message: err.Error()})
+			return
+		}
+
+		respond.Status(w, http.StatusNoContent)
+	}
+}
+
+// handleBulkPurge returns a gorm Handler function.
+//
+// @ID peers_handleBulkPurge
+// @Tags Peer
+// @Summary Delete selected peers for good, without the trash.
+// @Produce json
+// @Param request body model.BulkPeerRequest true "A list of peer identifiers to delete"
+// @Success 204 "No content if deletion was successful"
+// @Failure 400 {object} model.Error
+// @Failure 500 {object} model.Error
+// @Router /peer/bulk-purge [post]
+func (e PeerEndpoint) handleBulkPurge() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req model.BulkPeerRequest
+		if err := request.BodyJson(r, &req); err != nil {
+			respond.JSON(w, http.StatusBadRequest, model.Error{Code: http.StatusBadRequest, Message: err.Error()})
+			return
+		}
+
+		ids := make([]domain.PeerIdentifier, len(req.Identifiers))
+		for i, id := range req.Identifiers {
+			ids[i] = domain.PeerIdentifier(id)
+		}
+
+		err := e.peerService.BulkPurge(r.Context(), ids)
 		if err != nil {
 			respond.JSON(w, http.StatusInternalServerError,
 				model.Error{Code: http.StatusInternalServerError, Message: err.Error()})

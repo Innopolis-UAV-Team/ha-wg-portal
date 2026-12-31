@@ -11,6 +11,7 @@ import isCidr from "is-cidr";
 import { isIP } from 'is-ip';
 import { freshPeer, freshInterface } from '@/helpers/models';
 import { profileStore } from "@/stores/profile";
+import { settingsStore } from "@/stores/settings";
 import { apiWrapper } from "@/helpers/fetch-wrapper";
 import { base64_url_encode } from "@/helpers/encoding";
 
@@ -19,6 +20,7 @@ const { t } = useI18n()
 const peers = peerStore()
 const interfaces = interfaceStore()
 const profile = profileStore()
+const settings = settingsStore()
 
 const props = defineProps({
   peerId: String,
@@ -335,7 +337,8 @@ async function save() {
 
 async function del() {
   if (isDeleting.value) return
-  if (!confirm(t('modals.peer-edit.confirm-delete', {id: selectedPeer.value.Identifier}))) return
+  const hint = settings.Setting('TrashRetentionSeconds') ? '\n\n' + t('interfaces.trash.confirm-hint') : ''
+  if (!confirm(t('modals.peer-edit.confirm-delete', {id: selectedPeer.value.Identifier}) + hint)) return
   isDeleting.value = true
   try {
     await peers.DeletePeer(selectedPeer.value.Identifier)

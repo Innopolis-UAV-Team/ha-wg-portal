@@ -17,6 +17,7 @@ type Settings struct {
 	LoginFormVisible          bool                   `json:"LoginFormVisible"`
 	CreateDefaultPeer         bool                   `json:"CreateDefaultPeer"`
 	HaEnabled                 bool                   `json:"HaEnabled"`
+	TrashRetentionSeconds     int                    `json:"TrashRetentionSeconds"` // 0: peers are deleted at once
 }
 
 type SettingsBackendNames struct {

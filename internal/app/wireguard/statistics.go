@@ -264,7 +264,11 @@ func (c *StatisticsCollector) collectPeerData(ctx context.Context) {
 							if c.resolve != nil {
 								p.Endpoint, p.Transport = c.resolve(peer.Endpoint)
 							}
-							p.LastHandshake = lastHandshake
+							// only forward: the kernel forgets it on a restart, another HA node may have seen a newer one
+							if lastHandshake != nil &&
+								(p.LastHandshake == nil || lastHandshake.After(*p.LastHandshake)) {
+								p.LastHandshake = lastHandshake
+							}
 							p.CalcConnected(c.cfg.Backend.ReKeyTimeoutInterval)
 
 							if wasConnected != p.IsConnected {

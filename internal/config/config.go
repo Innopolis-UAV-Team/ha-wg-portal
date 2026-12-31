@@ -49,6 +49,7 @@ type Config struct {
 		UseIpV6                  bool          `yaml:"use_ip_v6"`
 		ConfigStoragePath        string        `yaml:"config_storage_path"` // keep empty to disable config export to file
 		ExpiryCheckInterval      time.Duration `yaml:"expiry_check_interval"`
+		TrashRetention           time.Duration `yaml:"trash_retention"` // 0: peers are deleted at once
 		RulePrioOffset           int           `yaml:"rule_prio_offset"`
 		RouteTableOffset         int           `yaml:"route_table_offset"`
 		ApiAdminOnly             bool          `yaml:"api_admin_only"` // if true, only admin users can access the API
@@ -200,6 +201,7 @@ func defaultConfig() *Config {
 	cfg.Advanced.UseIpV6 = getEnvBool("WG_PORTAL_ADVANCED_USE_IP_V6", true)
 	cfg.Advanced.ConfigStoragePath = getEnvStr("WG_PORTAL_ADVANCED_CONFIG_STORAGE_PATH", "")
 	cfg.Advanced.ExpiryCheckInterval = getEnvDuration("WG_PORTAL_ADVANCED_EXPIRY_CHECK_INTERVAL", 15*time.Minute)
+	cfg.Advanced.TrashRetention = getEnvDuration("WG_PORTAL_ADVANCED_TRASH_RETENTION", 30*24*time.Hour)
 	cfg.Advanced.RulePrioOffset = getEnvInt("WG_PORTAL_ADVANCED_RULE_PRIO_OFFSET", 20000)
 	cfg.Advanced.RouteTableOffset = getEnvInt("WG_PORTAL_ADVANCED_ROUTE_TABLE_OFFSET", 20000)
 	cfg.Advanced.ApiAdminOnly = getEnvBool("WG_PORTAL_ADVANCED_API_ADMIN_ONLY", true)

@@ -278,10 +278,10 @@ func (m Manager) CreatePeer(ctx context.Context, peer *domain.Peer) (*domain.Pee
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch peers for user %s: %w", peer.UserIdentifier, err)
 		}
-		// Count enabled peers (disabled IS NULL)
+		// Count enabled peers (disabled IS NULL) that are not in the trash
 		peerCount := 0
 		for _, p := range peers {
-			if !p.IsDisabled() {
+			if !p.IsDisabled() && !p.IsTrashed() {
 				peerCount++
 			}
 		}
@@ -407,6 +407,8 @@ func (m Manager) UpdatePeer(ctx context.Context, peer *domain.Peer) (*domain.Pee
 		peer = originalPeer
 	}
 
+	peer.TrashedAt = existingPeer.TrashedAt // only changed by TrashPeer and RestorePeer
+
 	if err := peer.ValidateKeys(); err != nil {
 		return nil, fmt.Errorf("update not allowed: %w", err)
 	}
@@ -491,23 +493,70 @@ func (m Manager) TransferPeers(ctx context.Context, userId domain.UserIdentifier
 	return nil
 }
 
-// DeletePeer deletes the peer with the given identifier.
-func (m Manager) DeletePeer(ctx context.Context, id domain.PeerIdentifier) error {
+// TrashPeer moves the peer to the trash. It stays on its interface: a device that still uses it restores it, otherwise
+// it is deleted after the retention time, see checkTrashedPeers. With a retention time of 0 it is deleted at once.
+func (m Manager) TrashPeer(ctx context.Context, id domain.PeerIdentifier) error {
+	if m.cfg.Advanced.TrashRetention <= 0 {
+		return m.DeletePeer(ctx, id)
+	}
+	now := time.Now()
+	return m.setTrashedAt(ctx, id, &now, "trash")
+}
+
+// RestorePeer takes the peer out of the trash.
+func (m Manager) RestorePeer(ctx context.Context, id domain.PeerIdentifier) error {
+	return m.setTrashedAt(ctx, id, nil, "restore")
+}
+
+func (m Manager) setTrashedAt(ctx context.Context, id domain.PeerIdentifier, at *time.Time, action string) error {
+	peer, err := m.getDeletablePeer(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	err = m.db.SavePeer(ctx, id, func(p *domain.Peer) (*domain.Peer, error) {
+		p.TrashedAt = at
+		return p, nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to %s peer %s: %w", action, id, err)
+	}
+
+	m.bus.Publish(app.TopicAuditPeerChanged, domain.AuditEventWrapper[audit.PeerEvent]{
+		Ctx:   ctx,
+		Event: audit.PeerEvent{Action: action, Peer: *peer},
+	})
+
+	return nil
+}
+
+// getDeletablePeer returns the peer if the current user is allowed to delete it.
+func (m Manager) getDeletablePeer(ctx context.Context, id domain.PeerIdentifier) (*domain.Peer, error) {
 	peer, err := m.db.GetPeer(ctx, id)
 	if err != nil {
-		return fmt.Errorf("unable to find peer %s: %w", id, err)
+		return nil, fmt.Errorf("unable to find peer %s: %w", id, err)
 	}
 
 	if err := domain.ValidateUserAccessRights(ctx, peer.UserIdentifier); err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := m.checkInterfaceAccess(ctx, peer.InterfaceIdentifier); err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := m.validatePeerDeletion(ctx, peer); err != nil {
-		return fmt.Errorf("delete not allowed: %w", err)
+		return nil, fmt.Errorf("delete not allowed: %w", err)
+	}
+
+	return peer, nil
+}
+
+// DeletePeer deletes the peer with the given identifier for good, also if it is not in the trash.
+func (m Manager) DeletePeer(ctx context.Context, id domain.PeerIdentifier) error {
+	peer, err := m.getDeletablePeer(ctx, id)
+	if err != nil {
+		return err
 	}
 
 	iface, err := m.db.GetInterface(ctx, peer.InterfaceIdentifier)
