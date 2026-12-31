@@ -58,17 +58,12 @@ function apiUrl() {
 // helper functions
 
 function getHeaders(method, url) {
-    // return auth header with jwt if user is logged in and request is to the api url
-    const auth = authStore();
     const sec = securityStore();
     const isApiUrl = url.startsWith(WGPORTAL_BACKEND_BASE_URL);
 
     let headers = {};
     if (isApiUrl && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
         headers["X-CSRF-TOKEN"] = sec.CsrfToken;
-    }
-    if (isApiUrl && auth.IsAuthenticated) {
-        headers["X-FRONTEND-UID"] = auth.UserIdentifier;
     }
 
     return headers;
